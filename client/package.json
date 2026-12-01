@@ -13,7 +13,7 @@
         "vscode": "^1.67.0"
     },
     "dependencies": {
-        "glob": "^14.0.2",
+        "glob": "^14.0.6",
         "vscode-languageclient": "^10.1.2",
         "xml2js": "^0.6.2"
     },
