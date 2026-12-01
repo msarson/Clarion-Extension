@@ -14,7 +14,7 @@
     },
     "dependencies": {
         "glob": "^14.0.2",
-        "vscode-languageclient": "^10.1.2",
+        "vscode-languageclient": "^12.0.0",
         "xml2js": "^0.6.2"
     },
     "devDependencies": {
