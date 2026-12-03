@@ -54,7 +54,11 @@ const perfLogger = LoggerManager.getLogger('StructureDeclarationIndexer.Perf', '
 // v10: a labelled ITEMIZE with an empty prefix (`Label ITEMIZE,PRE` / `,PRE()`) names its
 // members `Label:Name` (they were bare), and a member already spelled `Pre:Name` is no
 // longer prefixed a second time.
-const DISK_CACHE_VERSION = 11; // #879 — sources decoded as the editor decodes them (names, line content)
+// v11 (#879): sources decoded as the editor decodes them (names, line content).
+// v12: scanSourceForProcedures closes a one-line structure ended by END (`Inner GROUP(T) END`,
+// `Holder CLASS,TYPE END`). Left open, it kept its class open until the next END or period
+// line, and the procedures before that line were missing from the cached `procs`.
+const DISK_CACHE_VERSION = 12;
 
 interface SdiDiskCacheEntry {
     mtimeMs: number;
@@ -231,6 +235,17 @@ const TRAILING_TERMINATORS_PATTERN = /(?:\s*\.)+\s*$/;
 function countTrailingTerminators(t: string): number {
     const m = TRAILING_TERMINATORS_PATTERN.exec(t);
     return m ? (m[0].match(/\./g) as RegExpMatchArray).length : 0;
+}
+/**
+ * How many structures a structure header closes on its own line: `Rec GROUP,PRE(R).` or
+ * `Settings GROUP(SomeType) END`. `remainder` is the header after its label and keyword, so
+ * a label ending in END (`Backend GROUP`) is never read. Strings are blanked first. Shared by
+ * both scanners: scanSourceForProcedures once counted only the period form, which left the
+ * END form open.
+ */
+function sameLineCloses(remainder: string): number {
+    const code = remainder.replace(/'[^']*'/g, "''");
+    return countTrailingTerminators(code) + (/\bEND\s*$/i.test(code) ? 1 : 0);
 }
 // #362 — a column-0 label followed by PROCEDURE or FUNCTION. Captures the label
 // (bare or dotted `Class.Method`), the keyword, and the trailing signature.
@@ -462,9 +477,7 @@ export function scanSourceForDeclarations(
             else if (top) top.sawBody = true;   // a nested structure is part of its owner's body
             structureStack.push({ kind: keyword, isType, name, sawBody: false });
             // Closed on the same line: `Rec GROUP,PRE(R).`, `Settings GROUP(SomeType) END`.
-            // String literals are blanked first so NAME('x.') or NAME('END') cannot close it.
-            const code = remainder.replace(/'[^']*'/g, "''");
-            let closes = countTrailingTerminators(code) + (/\bEND\s*$/i.test(code) ? 1 : 0);
+            let closes = sameLineCloses(remainder);
             while (closes-- > 0 && structureStack.length > 0) structureStack.pop();
             continue;
         }
@@ -594,8 +607,15 @@ export function scanSourceForProcedures(
                 (dataOwner.localClasses ??= []).push(openLocalClass);
             }
             structureStack.push(typeMatch[2].toUpperCase());
-            // `Rec GROUP,PRE(R1).` — opens and closes on the same line.
-            let closes = countTrailingTerminators(t);
+            // Opens and closes on the same line: `Rec GROUP,PRE(R1).` or
+            // `Inner GROUP(PointType) END`. Counting only the period form left the
+            // END form open: the CLASS's own END popped the GROUP instead, and the
+            // CLASS stayed open until the next line that starts with END or ends with
+            // a period (in code, often the END of the next IF, LOOP or CASE). The
+            // procedures before that line were read as member prototypes. Outside a
+            // class the stale entry kept the stack from emptying, so a CLASS declared
+            // in a data section before such a line was not seen as local (#909).
+            let closes = sameLineCloses(t.substring(typeMatch[0].length));
             while (closes-- > 0 && structureStack.length > 0) structureStack.pop();
             continue;
         }

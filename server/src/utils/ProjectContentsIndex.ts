@@ -34,7 +34,10 @@ const perfLogger = LoggerManager.getLogger('ProjectContentsIndex.Perf', 'perf');
  */
 // The cache file is `{ version, project, files }`, where `files` maps a lower-cased path to
 // `{ mtimeMs, entries }` and each entry is an ImplementationEntry.
-const CACHE_VERSION = 5;
+// v6: a one-line `Inner GROUP(T) END` no longer stays on the scan's stack. Until the next END
+// or period line it hid the bodies after its class, and a local class declared in that
+// stretch was listed as module-level.
+const CACHE_VERSION = 6;
 /** The cache family: `%TEMP%\clarion-extension-projectcontents` (SourceText lists it as source-derived). */
 export const PROJECT_CONTENTS_CACHE_FAMILY = 'projectcontents';
 const BATCH_SIZE = 64;

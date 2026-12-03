@@ -424,8 +424,8 @@ suite('ProjectContentsIndex: classes local to a procedure (#909)', () => {
         await new ProjectContentsIndex(cacheDir).getContentsForFiles('P', [file]);
         const cacheFile = path.join(cacheDir, fs.readdirSync(cacheDir)[0]);
         const cached = JSON.parse(fs.readFileSync(cacheFile, 'utf8'));
-        assert.strictEqual(cached.version, 5, 'a local class carries its declaration line');
-        fs.writeFileSync(cacheFile, JSON.stringify({ ...cached, version: 4 }));
+        assert.strictEqual(cached.version, 6, 'a one-line structure closed by END no longer stays open');
+        fs.writeFileSync(cacheFile, JSON.stringify({ ...cached, version: 5 }));
 
         const next = new ProjectContentsIndex(cacheDir);
         await next.getContentsForFiles('P', [file]);
