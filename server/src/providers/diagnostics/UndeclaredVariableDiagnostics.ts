@@ -68,6 +68,8 @@ const BUILT_IN_IDENTIFIERS = new Set([
     'SELF', 'PARENT', 'NULL', 'TRUE', 'FALSE',
     'RECORDS', 'ERRORCODE', 'ERROR', 'ERRORFILE', 'ERRORLINE',
     'POINTER', 'POSITION', 'SIZE',
+    // Built-in property targets: PRINTER{PROPPRINT:Device}, TARGET{PROP:Text}, SYSTEM{PROP:Icon}.
+    'PRINTER', 'TARGET', 'SYSTEM',
 ]);
 
 interface ScopeRange {
