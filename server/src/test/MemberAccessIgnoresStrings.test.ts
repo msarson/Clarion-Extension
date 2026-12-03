@@ -18,7 +18,6 @@
  * the PRIVATE attribute, ignored".
  */
 import * as assert from 'assert';
-import { TextDocument } from 'vscode-languageserver-textdocument';
 import { CompletionProvider } from '../providers/CompletionProvider';
 import { TokenCache } from '../TokenCache';
 import { setServerInitialized } from '../serverState';
@@ -95,7 +94,7 @@ suite('Member access is read from the attribute list', () => {
             "Note          STRING(20),NAME('note|boolean|private')",    // 3
             "Label         STRING(20),NAME('label')",                   // 4
             '            END',                                          // 5
-            'Holder      CLASS,TYPE',                                   // 6
+            "Holder      CLASS,TYPE,MODULE('holder.clw')",              // 6
             'Items         &ItemQType',                                 // 7
             'Load          PROCEDURE()',                                // 8
             'SetMode       PROCEDURE(BYTE Private)',                    // 9
@@ -103,36 +102,43 @@ suite('Member access is read from the attribute list', () => {
             '              PRIVATE',                                    // 11
             '            END',                                          // 12
         ];
-        const CLW = [
+        // The class is implemented in its own module, so the program's code is outside the
+        // module PRIVATE is visible in.
+        const PROG = [
             '  PROGRAM',                                                // 0
-            '  MAP',                                                    // 1
-            '  END',                                                    // 2
-            "  INCLUDE('types.inc'),ONCE",                              // 3
+            "  INCLUDE('types.inc'),ONCE",                              // 1
+            '  MAP',                                                    // 2
+            '  END',                                                    // 3
             'H           Holder',                                       // 4
             '  CODE',                                                   // 5
             '  H.',                                                     // 6
-            'Holder.Load PROCEDURE()',                                  // 7
+        ];
+        const IMPL = [
+            "  MEMBER('prog.clw')",                                     // 0
+            "  INCLUDE('types.inc'),ONCE",                              // 1
+            '  MAP',                                                    // 2
+            '  END',                                                    // 3
+            'Holder.Load PROCEDURE()',                                  // 4
+            '  CODE',                                                   // 5
+            '  SELF.Items.',                                            // 6
+            'Holder.SetMode PROCEDURE(BYTE Private)',                   // 7
             '  CODE',                                                   // 8
-            '  SELF.Items.',                                            // 9
-            'Holder.SetMode PROCEDURE(BYTE Private)',                   // 10
-            '  CODE',                                                   // 11
         ];
 
         let fx: DiskSolution;
-        let doc: TextDocument;
 
         suiteSetup(() => {
             setServerInitialized(true);
-            fx = createDiskSolution({ 'types.inc': INC, 'prog.clw': CLW });
-            doc = fx.open('prog.clw');
-            TokenCache.getInstance().getTokens(doc);
+            fx = createDiskSolution({ 'types.inc': INC, 'prog.clw': PROG, 'holder.clw': IMPL });
         });
         suiteTeardown(() => fx.dispose());
 
-        async function namesAt(line: number): Promise<string[]> {
+        async function namesAt(file: string, lines: string[], line: number): Promise<string[]> {
+            const doc = fx.open(file);
+            TokenCache.getInstance().getTokens(doc);
             const items = await new CompletionProvider().onCompletion({
                 textDocument: { uri: doc.uri },
-                position: { line, character: CLW[line].length },
+                position: { line, character: lines[line].length },
                 context: { triggerKind: 2, triggerCharacter: '.' },
             } as never, doc);
             return [...new Set(items.map(i => String(i.label).split(/[\s(]/)[0].toUpperCase()))].sort();
@@ -140,12 +146,12 @@ suite('Member access is read from the attribute list', () => {
 
         test('a QUEUE type offers the fields whose NAME() carries |private', async function () {
             this.timeout(10000);
-            assert.deepStrictEqual(await namesAt(9), ['CODE', 'HIDDEN', 'LABEL', 'NOTE']);
+            assert.deepStrictEqual(await namesAt('holder.clw', IMPL, 6), ['CODE', 'HIDDEN', 'LABEL', 'NOTE']);
         });
 
         test('outside the class: a parameter named Private hides nothing, a continued PRIVATE does', async function () {
             this.timeout(10000);
-            assert.deepStrictEqual(await namesAt(6), ['ITEMS', 'LOAD', 'SETMODE']);
+            assert.deepStrictEqual(await namesAt('prog.clw', PROG, 6), ['ITEMS', 'LOAD', 'SETMODE']);
         });
     });
 });
