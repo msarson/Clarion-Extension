@@ -14,6 +14,7 @@ import { MapProcedureResolver } from '../utils/MapProcedureResolver';
 import { CrossFileResolver } from '../utils/CrossFileResolver';
 import { OmitCompileDetector } from '../utils/OmitCompileDetector';
 import { BuiltinFunctionService } from '../utils/BuiltinFunctionService';
+import { BuiltinVariableService } from '../utils/BuiltinVariableService';
 import { AttributeService } from '../utils/AttributeService';
 import { ControlService } from '../utils/ControlService';
 import { DataTypeService } from '../utils/DataTypeService';
@@ -360,6 +361,10 @@ export class HoverProvider {
                 mark('argumentReference(noScope)');
                 if (argRefHover) return argRefHover;
 
+                // Last: nothing declares this name, so it may be a built-in variable.
+                const builtinVarHover = this.builtinVariableHover(word);
+                if (builtinVarHover) return builtinVarHover;
+
                 return null;
             }
 
@@ -483,6 +488,10 @@ export class HoverProvider {
                 logger.info(`✅ HOVER-RETURN: Found procedure-reference hover for argument ${word}`);
                 return argRefHover;
             }
+
+            // Last: nothing declares this name, so it may be a built-in variable.
+            const builtinVarHover = this.builtinVariableHover(word);
+            if (builtinVarHover) return builtinVarHover;
 
             logger.info(`❌ HOVER-RETURN: No hover information found for ${word}`);
             return null;
@@ -1000,6 +1009,23 @@ export class HoverProvider {
     ): Promise<Hover | null> {
         if (word.lastIndexOf(':') <= 0) return null;
         return this.variableResolver.findInIncludesAndEquates(word, tokens, document);
+    }
+
+    /**
+     * The card for a built-in variable (TARGET, PRINTER, SYSTEM), or null. Callers ask only after
+     * every declaration lookup has missed: none of the three is a reserved word, so a program's
+     * own `System LONG` must keep its own card.
+     */
+    private builtinVariableHover(word: string): Hover | null {
+        const variable = BuiltinVariableService.getInstance().getVariable(word);
+        if (!variable) return null;
+        logger.info(`✅ HOVER-RETURN: ${variable.name} is a built-in variable (nothing declares it)`);
+        return this.formatter.formatKeyword({
+            name: variable.name,
+            category: 'Built-in variable',
+            description: variable.description,
+            syntax: variable.syntax
+        });
     }
 
     /** #606: the class card for a bare SELF or PARENT, in the shape of checkClassTypeHover's. */
