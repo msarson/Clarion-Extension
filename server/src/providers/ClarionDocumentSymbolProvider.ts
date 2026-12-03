@@ -15,6 +15,7 @@ import { RESERVED_WORDS as RESERVED_LABEL_WORDS } from '../utils/ReservedWords';
 import { TextDocument } from 'vscode-languageserver-textdocument';
 import { isBareExecutionMarker } from '../utils/ExecutionMarker';
 import { tokensOnLine } from '../utils/TokenLineIndex';
+import { DeclaredValueParser } from '../tokenizer/DeclaredValueParser';
 
 /**
  * Extended DocumentSymbol with Clarion-specific metadata
@@ -1714,13 +1715,8 @@ export class ClarionDocumentSymbolProvider {
             j++;
         }
 
-        // 🔧 Strip comment manually if present
-        const commentIndex = detail.indexOf("!");
-        if (commentIndex !== -1) {
-            detail = detail.substring(0, commentIndex);
-        }
-
-        detail = detail.trim();
+        // 🔧 Strip comment manually if present (a `!` inside a string starts none)
+        detail = DeclaredValueParser.stripTrailingComment(detail).trim();
 
         // CRITICAL FIX: Use the appropriate symbol kind based on the token's subType
         let symbolKind = ClarionSymbolKind.Property;
@@ -2149,15 +2145,9 @@ export class ClarionDocumentSymbolProvider {
             fullType = fullType.trim();
             fullDeclaration = fullDeclaration.trim();
 
-            // Remove any trailing comments
-            const commentIndex = fullType.indexOf("!");
-            if (commentIndex !== -1) {
-                fullType = fullType.substring(0, commentIndex).trim();
-            }
-            const declCommentIndex = fullDeclaration.indexOf("!");
-            if (declCommentIndex !== -1) {
-                fullDeclaration = fullDeclaration.substring(0, declCommentIndex).trim();
-            }
+            // Remove any trailing comments (a `!` inside a string starts none)
+            fullType = DeclaredValueParser.stripTrailingComment(fullType).trim();
+            fullDeclaration = DeclaredValueParser.stripTrailingComment(fullDeclaration).trim();
             fullType = fullType.trim();
             fullDeclaration = fullDeclaration.trim();
             
