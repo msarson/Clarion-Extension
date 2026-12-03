@@ -6,6 +6,7 @@ import { TokenCache } from '../TokenCache';
 import { TokenHelper } from './TokenHelper';
 import { resolveEnclosingClassName } from './EnclosingClassResolver';
 import { MemberLocatorService } from '../services/MemberLocatorService';
+import { stripDeclarationComment } from './ClassMemberScan';
 import LoggerManager from '../logger';
 
 const logger = LoggerManager.getLogger("ChainedPropertyResolver");
@@ -201,7 +202,7 @@ export class ChainedPropertyResolver {
             if (t.start !== 0 || inNested(t.line)) continue;
             if (t.type !== TokenType.Label && t.type !== TokenType.Variable) continue;
             if (t.value.toUpperCase() !== wanted) continue;
-            const type = (lines[t.line] ?? '').slice(t.value.length).replace(/!.*$/, '').trim();
+            const type = stripDeclarationComment((lines[t.line] ?? '').slice(t.value.length)).trim();
             return { type, className: owner.className, line: t.line, file: owner.file };
         }
         return null;

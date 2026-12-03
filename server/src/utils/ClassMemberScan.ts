@@ -18,6 +18,8 @@ import { ProcedureUtils } from './ProcedureUtils';
 import { pathToCanonicalUri } from './UriUtils';
 import { ClarionTokenizer } from '../ClarionTokenizer';
 import { readSourceText } from './SourceText'; // #879
+import { TokenCache } from '../TokenCache';
+import { DeclaredValueParser } from '../tokenizer/DeclaredValueParser';
 
 /**
  * A member's declaration with its `|` continuation lines joined in (the `|` dropped), so a
@@ -52,6 +54,15 @@ export function withContinuations(lines: string[], k: number): string {
  */
 export function logicalLine(lines: string[], k: number): string {
     return lines[k] === undefined ? '' : withContinuations(lines, k);
+}
+
+/**
+ * A declaration without its comment: cut at the first `!` outside a string, the string text
+ * kept, so the type text read from `Bang STRING(5),NAME('a!b'),PRIVATE` is all of
+ * `STRING(5),NAME('a!b'),PRIVATE`. Trailing whitespace, a '\r' included, is dropped.
+ */
+export function stripDeclarationComment(declaration: string): string {
+    return DeclaredValueParser.stripTrailingComment(declaration).trimEnd();
 }
 
 /**
@@ -122,7 +133,8 @@ export function scanClassBodyForAllMembers(
 
             for (let k = j + 1; k < lines.length; k++) {
                 const raw = lines[k];
-                const stripped = raw.replace(/!.*$/, '').trim();
+                // Strings blanked: a `!` in one starts no comment, so it cannot hide an END
+                const stripped = TokenCache.codePart(raw).trim();
 
                 if (/^(GROUP|QUEUE|RECORD)\b/i.test(stripped) ||
                     /^\w+\s+(GROUP|QUEUE|RECORD)\b/i.test(stripped)) {
@@ -148,8 +160,8 @@ export function scanClassBodyForAllMembers(
                 if (!memberMatch) continue;
 
                 const name = memberMatch[1];
-                const declMatch = withContinuations(lines, k).match(/^(\w+)\s+(.+?)(\s*!.*)?$/) ?? memberMatch;
-                const typeStr = (declMatch[2] || '').replace(/!.*$/, '').trim();
+                const declMatch = stripDeclarationComment(withContinuations(lines, k)).match(/^(\w+)\s+(.*)$/);
+                const typeStr = declMatch?.[2] ?? '';
                 const access = detectMemberAccess(raw);
                 // #247: PROCEDURE ≡ FUNCTION — both declare methods.
                 const kind: 'method' | 'property' = ProcedureUtils.startsWithProcedureKeyword(typeStr) ? 'method' : 'property';
@@ -219,7 +231,7 @@ export function scanClassBodyForMember(
 
             for (let k = j + 1; k < lines.length; k++) {
                 const memberLine = lines[k];
-                const stripped = memberLine.replace(/!.*$/, '').trim();
+                const stripped = TokenCache.codePart(memberLine).trim(); // a `!` in a string hides no END
 
                 if (/^(GROUP|QUEUE|RECORD)\b/i.test(stripped) ||
                     /^\w+\s+(GROUP|QUEUE|RECORD)\b/i.test(stripped)) {
@@ -239,7 +251,7 @@ export function scanClassBodyForMember(
                 if (memberMatch) {
                     const decl = withContinuations(lines, k); // a prototype continued with `|` (#778)
                     const afterMember = decl.replace(/^\s*\w+\s+/, '').trim();
-                    const type = (afterMember.split(/\s*!/).shift() || afterMember).trim() || 'Unknown';
+                    const type = stripDeclarationComment(afterMember).trim() || 'Unknown';
                     let declParamCount = 0;
                     if (ProcedureUtils.startsWithProcedureKeyword(type)) { // #247: PROCEDURE ≡ FUNCTION
                         declParamCount = countParamsInDecl(decl);

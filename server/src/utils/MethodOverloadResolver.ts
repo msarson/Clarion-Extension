@@ -13,6 +13,7 @@ import * as path from 'path';
 import { onDiskSpelling, pathToCanonicalUri } from './UriUtils';
 import LoggerManager from '../logger';
 import { readSourceText } from './SourceText'; // #879
+import { TokenCache } from '../TokenCache';
 
 const logger = LoggerManager.getLogger("MethodOverloadResolver");
 logger.setLevel("error");
@@ -566,7 +567,7 @@ export class MethodOverloadResolver {
                 let nestDepth = 0;
                 for (let k = j + 1; k < includeLines.length; k++) {
                     const methodLine = includeLines[k];
-                    const stripped = methodLine.replace(/!.*$/, '').trim();
+                    const stripped = TokenCache.codePart(methodLine).trim(); // a `!` in a string hides no END
 
                     if (/^(GROUP|QUEUE|RECORD)\b/i.test(stripped) ||
                         /^\w+\s+(GROUP|QUEUE|RECORD)\b/i.test(stripped)) {
