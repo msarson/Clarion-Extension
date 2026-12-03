@@ -84,15 +84,19 @@ export interface MemberEnumItem {
 }
 
 /**
- * Detects the access modifier of a Clarion member declaration: PRIVATE or PROTECTED in its
- * attribute list, the comma-separated parts after the type. Pass the declaration with its `|`
- * continuation lines joined (withContinuations), since a long attribute list is often wrapped.
- * Strings and the comment are blanked first, so `NAME('x|private')` and `! PRIVATE` name no
- * access level, and the label and the type (with a PROCEDURE's parameter list) are skipped, so
- * a member or a parameter named Private does not either.
+ * The attributes of a member or prototype declaration: the parts after its type, split at the
+ * commas outside parentheses, trimmed, as written. The first part, skipped, is the type with
+ * its parameter list (and the label, when the declaration has one), so a member or parameter
+ * named Private is no attribute. String contents are blanked and the comment dropped first, so
+ * neither `NAME('x|private')` nor `! PRIVATE` names one, and a `!` inside a string starts no
+ * comment. Pass a declaration continued with `|` joined (withContinuations).
+ *
+ * The one reader behind completion's access filter, the hover header and the MAP PRIVATE
+ * check, so they agree on what a declaration says.
  */
-export function detectMemberAccess(declaration: string): MemberAccess {
-    const code = TokenCache.codePart(declaration).replace(/^\s*[A-Za-z_][\w:]*\s+/, '');
+export function readMemberAttributes(declaration: string): string[] {
+    // A line split on '\n' keeps its '\r', and codePart's comment strip (`!.*$`) stops at it.
+    const code = TokenCache.codePart(declaration.replace(/[\r\n]+$/, ''));
     const parts: string[] = [];
     let depth = 0;
     let start = 0;
@@ -101,13 +105,23 @@ export function detectMemberAccess(declaration: string): MemberAccess {
         if (ch === '(') depth++;
         else if (ch === ')') depth--;
         else if (i === code.length || (ch === ',' && depth === 0)) {
-            parts.push(code.substring(start, i).trim().toUpperCase());
+            parts.push(code.substring(start, i).trim());
             start = i + 1;
         }
     }
-    const attributes = parts.slice(1); // parts[0] is the type
-    if (attributes.includes('PRIVATE')) return 'private';
-    if (attributes.includes('PROTECTED')) return 'protected';
+    return parts.slice(1);
+}
+
+/** A declaration's access level: PRIVATE or PROTECTED among its attributes, else public. */
+export function detectMemberAccess(declaration: string): MemberAccess {
+    return accessFromAttributes(readMemberAttributes(declaration));
+}
+
+/** The access level an attribute list (from readMemberAttributes) gives. */
+export function accessFromAttributes(attributes: string[]): MemberAccess {
+    const upper = attributes.map(a => a.toUpperCase());
+    if (upper.includes('PRIVATE')) return 'private';
+    if (upper.includes('PROTECTED')) return 'protected';
     return 'public';
 }
 

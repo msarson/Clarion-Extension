@@ -6,6 +6,7 @@
 import LoggerManager from '../logger';
 import { DeclaredValueParser } from '../tokenizer/DeclaredValueParser';
 import { ClarionTokenizer } from '../ClarionTokenizer';
+import { detectMemberAccess, logicalLine } from './ClassMemberScan';
 
 const logger = LoggerManager.getLogger("ProcedureSignatureUtils");
 logger.setLevel("error");
@@ -252,21 +253,12 @@ export class ProcedureSignatureUtils {
     }
 
     /**
-     * True when the MAP prototype starting at `lines[line]` carries PRIVATE (#480, #481).
-     * Follows `|` continuations, since a long attribute tail is often wrapped, and
-     * ignores comments so a `! PRIVATE` note does not count. Only the attribute tail
-     * after the parameter list is read, so a parameter named Private cannot match.
+     * True when the MAP prototype starting at `lines[line]` carries PRIVATE (#480, #481): read
+     * with its `|` continuations by the attribute reader class members use, so a comment, a
+     * string or a parameter named Private does not count.
      */
     public static isPrivatePrototype(lines: string[], line: number): boolean {
-        let prototype = '';
-        for (let i = line; i < lines.length; i++) {
-            const code = DeclaredValueParser.stripTrailingComment(lines[i]).trimEnd();
-            if (!code.endsWith('|')) { prototype += code; break; }
-            prototype += code.slice(0, -1) + ' ';
-        }
-        const span = this.findParameterListSpan(prototype);
-        const attributes = span ? prototype.slice(span.end) : prototype;
-        return attributes.split(',').some(part => part.trim().toUpperCase() === 'PRIVATE');
+        return detectMemberAccess(logicalLine(lines, line)) === 'private';
     }
 
     /**
