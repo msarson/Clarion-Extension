@@ -4364,18 +4364,32 @@ export class ReferencesProvider {
     /**
      * Find a col-0 Label token matching wordLower — used for type/structure definitions
      * like QUEUE, GROUP, CLASS, FILE that aren't procedures.
-     * Skips tokens that are children of a Structure (those are fields, not standalone labels).
+     * Skips tokens that are children of a Structure (those are fields, not standalone labels),
+     * and labels after the file's data section: those are locals of a procedure or ROUTINE (or
+     * statement labels), which no other code can reach. The data section ends at the first
+     * procedure body, the PROGRAM's CODE, or a ROUTINE (an INCLUDEd file may hold only one).
      */
     private findLabelDeclarationLine(wordLower: string, tokens: Token[]): number | null {
+        const endsDataSection = (t: Token): boolean =>
+            ((t.subType === TokenType.GlobalProcedure || t.subType === TokenType.MethodImplementation) &&
+             ProcedureUtils.isProcedureKeyword(t.value)) ||
+            (t.type === TokenType.ExecutionMarker && t.value.toUpperCase() === 'CODE' &&
+             isBareExecutionMarker(t, line => tokensOnLine(tokens, line))) ||
+            ((t.type === TokenType.Routine || t.type === TokenType.Keyword) && t.value.toUpperCase() === 'ROUTINE');
+        let found: number | null = null;
         for (const t of tokens) {
-            if (t.start === 0 &&
+            // Tokens arrive in line order; a procedure's own name label precedes its keyword on that line.
+            if (endsDataSection(t)) return found !== null && found < t.line ? found : null;
+            if (found !== null && t.line > found) return found;
+            if (found === null &&
+                t.start === 0 &&
                 t.parent === undefined &&   // exclude structure fields
                 (t.type === TokenType.Label || t.type === TokenType.Variable) &&
                 t.value.toLowerCase() === wordLower) {
-                return t.line;
+                found = t.line;
             }
         }
-        return null;
+        return found;
     }
 
     /**
