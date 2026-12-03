@@ -9,6 +9,7 @@ import LoggerManager from '../logger';
 import { serverSettings } from '../serverSettings';
 import { resolutionEnvironmentKey } from '../solution/resolutionEnvironmentKey'; // #568
 import { readSourceTextAsync } from './SourceText'; // #879
+import { DeclaredValueParser } from '../tokenizer/DeclaredValueParser';
 
 const logger = LoggerManager.getLogger('StructureDeclarationIndexer');
 logger.setLevel('error');
@@ -321,10 +322,9 @@ export function scanSourceForDeclarations(
     for (let i = 0; i < lines.length; i++) {
         const rawLine = lines[i];
 
-        // Strip inline comment so it doesn't confuse patterns
-        const commentIdx = rawLine.indexOf('!');
-        const line = commentIdx >= 0 ? rawLine.substring(0, commentIdx) : rawLine;
-        const trimmed = line.trimEnd();
+        // Strip inline comment so it doesn't confuse patterns. A `!` inside a string starts
+        // none: cut there, `Inner GROUP(T),NAME('x!y').` lost its `.` and stayed open.
+        const trimmed = DeclaredValueParser.stripTrailingComment(rawLine).trimEnd();
 
         if (!trimmed) continue;
 
@@ -508,10 +508,8 @@ export function scanSourceForProcedures(
         const rawLine = lines[i];
         if (rawLine.length === 0) continue;
 
-        // Strip inline comment (same simple rule as scanSourceForDeclarations).
-        const commentIdx = rawLine.indexOf('!');
-        const line = commentIdx >= 0 ? rawLine.substring(0, commentIdx) : rawLine;
-        const t = line.trim();
+        // Strip inline comment (same rule as scanSourceForDeclarations: a `!` in a string starts none).
+        const t = DeclaredValueParser.stripTrailingComment(rawLine).trim();
         if (!t) continue;
 
         const atColumnZero = rawLine[0] !== ' ' && rawLine[0] !== '\t';

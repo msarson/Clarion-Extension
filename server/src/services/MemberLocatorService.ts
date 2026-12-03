@@ -22,7 +22,7 @@ import { TokenHelper } from '../utils/TokenHelper';
 import { ProcedureUtils } from '../utils/ProcedureUtils';
 import { StructureDeclarationIndexer, StructureDeclarationInfo, inheritsMembersFromParent } from '../utils/StructureDeclarationIndexer';
 import { CrossFileCache } from '../providers/hover/CrossFileCache';
-import { MemberInfo, MemberEnumItem, OverloadCandidate, scanClassBodyForMember, scanClassBodyForAllMembers, selectBestMemberOverload, overloadAcceptsArgs, detectMemberAccess, countParametersInDeclaration, withContinuations, logicalLine } from '../utils/ClassMemberScan';
+import { MemberInfo, MemberEnumItem, OverloadCandidate, scanClassBodyForMember, scanClassBodyForAllMembers, selectBestMemberOverload, overloadAcceptsArgs, detectMemberAccess, countParametersInDeclaration, withContinuations, logicalLine, stripDeclarationComment } from '../utils/ClassMemberScan';
 import { nearestClassLabel } from '../utils/ClassNameUtils';
 import { extractParentName, findParentInText } from '../utils/ParentClassName';
 import type { MethodOverloadResolver } from '../utils/MethodOverloadResolver';
@@ -2187,8 +2187,8 @@ export class MemberLocatorService {
 
             const name = memberMatch[1];
             const declaration = withContinuations(docLines, token.line);
-            const declMatch = declaration.match(/^\s*([A-Za-z_][\w:]*)\s+(.+?)(\s*!.*)?$/) ?? memberMatch;
-            const typeStr = (declMatch[2] || '').replace(/!.*$/, '').trim();
+            const declMatch = stripDeclarationComment(declaration).match(/^\s*([A-Za-z_][\w:]*)\s+(.*)$/);
+            const typeStr = declMatch?.[2] ?? '';
             const access = detectMemberAccess(declaration);
             const kind: 'method' | 'property' = /^(?:PROCEDURE|FUNCTION)\b/i.test(typeStr) ? 'method' : 'property'; // #247
 
@@ -2258,7 +2258,7 @@ export class MemberLocatorService {
             const afterMember = decl === memberLine
                 ? memberLine.substring(Math.max(0, token.start + token.value.length)).trimStart()
                 : decl.replace(/^\s*[A-Za-z_][\w:]*\s+/, '');
-            const type = (afterMember.split(/\s*!/).shift() || afterMember).trim() || 'Unknown';
+            const type = stripDeclarationComment(afterMember).trim() || 'Unknown';
             let declParamCount = 0;
             if (ProcedureUtils.startsWithProcedureKeyword(type)) { // #247: PROCEDURE ≡ FUNCTION
                 declParamCount = countParametersInDeclaration(decl);

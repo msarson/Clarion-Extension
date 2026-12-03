@@ -20,6 +20,7 @@ import { resolveViaProjectRedirection } from '../utils/RedirectionResolution';
 import LoggerManager from '../logger';
 import { resolveMemberHeader } from '../utils/MemberHeaderResolver';
 import { readSourceText } from '../utils/SourceText'; // #879
+import { DeclaredValueParser } from '../tokenizer/DeclaredValueParser';
 
 const logger = LoggerManager.getLogger("WordCompletionProvider");
 // Completion timing breakdown — emitted only for a slow request, so it stays readable in a user's log.
@@ -1312,9 +1313,9 @@ export class WordCompletionProvider {
             if (kwIdx === -1) return { detail: keyword };
 
             const fromKw = lineText.slice(kwIdx);
-            const commentIdx = fromKw.indexOf('!');
-            const signature = (commentIdx !== -1 ? fromKw.slice(0, commentIdx) : fromKw).trimEnd();
-            const comment = commentIdx !== -1 ? fromKw.slice(commentIdx + 1).trim() : undefined;
+            const code = DeclaredValueParser.stripTrailingComment(fromKw); // a `!` in a string starts no comment
+            const signature = code.trimEnd();
+            const comment = code.length < fromKw.length ? fromKw.slice(code.length + 1).trim() : undefined;
             return { detail: signature || keyword, documentation: comment || undefined };
         } catch {
             return { detail: t.value };
