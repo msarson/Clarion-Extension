@@ -26,7 +26,8 @@ import { EventEntry } from '../../utils/EventService';
 import { DirectiveEntry } from '../../utils/DirectiveService';
 import { KeywordEntry } from '../../utils/KeywordService';
 import { ProcedureSignatureUtils } from '../../utils/ProcedureSignatureUtils';
-import { DeclaredValueParser } from '../../tokenizer/DeclaredValueParser';
+import { readMemberAttributes, accessFromAttributes } from '../../utils/ClassMemberScan';
+import { isAttributeKeyword } from '../../utils/AttributeKeywords';
 import { readSourceText } from '../../utils/SourceText'; // #879
 
 const logger = LoggerManager.getLogger("HoverFormatter");
@@ -372,46 +373,19 @@ export class HoverFormatter {
     }
 
     /**
-     * Parses modifiers from a Clarion type/signature string.
-     * Attributes (PRIVATE, PROTECTED, VIRTUAL, DERIVED) can appear anywhere after the parameter list.
-     * The first unrecognized token after the params is treated as the return type.
-     * The declaration arrives as written, so a trailing `!` comment is stripped first: split on commas, it
-     * became the return type ("LONG  !Rows found") or hid an attribute ("DERIVED  !note" is not DERIVED).
+     * The header's qualifiers from a member's type/signature string, read by the same attribute
+     * reader completion uses (readMemberAttributes): access, VIRTUAL / DERIVED / STATIC, and for a
+     * method the return type - the first attribute that is neither an attribute keyword (C, RAW,
+     * DLL...) nor one with arguments (`NAME('Start')` is no return type).
      */
     private parseMethodModifiers(typeStr: string): { visibility: string; modifiers: string[]; returnType: string | null } {
-        const KNOWN_NON_TYPES = new Set(['PRIVATE', 'PROTECTED', 'VIRTUAL', 'DERIVED', 'STATIC', 'PROC', 'PROCEDURE', 'FUNCTION']);
-        typeStr = DeclaredValueParser.stripTrailingComment(typeStr);
-        let afterParams = typeStr;
-
-        // Find content after the closing paren of the parameter list
-        const parenOpen = typeStr.indexOf('(');
-        if (parenOpen !== -1) {
-            let depth = 0;
-            for (let i = parenOpen; i < typeStr.length; i++) {
-                if (typeStr[i] === '(') depth++;
-                else if (typeStr[i] === ')') {
-                    depth--;
-                    if (depth === 0) { afterParams = typeStr.substring(i + 1); break; }
-                }
-            }
-        }
-
-        let visibility = '';
-        const modifiers: string[] = [];
-        let returnType: string | null = null;
-
-        for (const part of afterParams.split(',').map(p => p.trim()).filter(p => p)) {
-            const upper = part.toUpperCase();
-            if (upper === 'PRIVATE' || upper === 'PROTECTED') {
-                visibility = upper;
-            } else if (upper === 'VIRTUAL' || upper === 'DERIVED' || upper === 'STATIC') {
-                modifiers.push(upper);
-            } else if (!KNOWN_NON_TYPES.has(upper) && !returnType) {
-                returnType = part;
-            }
-        }
-
-        return { visibility, modifiers, returnType };
+        const attributes = readMemberAttributes(typeStr);
+        const access = accessFromAttributes(attributes);
+        return {
+            visibility: access === 'public' ? '' : access.toUpperCase(),
+            modifiers: attributes.map(a => a.toUpperCase()).filter(a => a === 'VIRTUAL' || a === 'DERIVED' || a === 'STATIC'),
+            returnType: attributes.find(a => a && !a.includes('(') && !isAttributeKeyword(a)) ?? null,
+        };
     }
 
     /**
