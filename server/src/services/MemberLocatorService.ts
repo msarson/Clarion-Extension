@@ -2186,9 +2186,10 @@ export class MemberLocatorService {
             seenLines.add(token.line);
 
             const name = memberMatch[1];
-            const declMatch = withContinuations(docLines, token.line).match(/^\s*([A-Za-z_][\w:]*)\s+(.+?)(\s*!.*)?$/) ?? memberMatch;
+            const declaration = withContinuations(docLines, token.line);
+            const declMatch = declaration.match(/^\s*([A-Za-z_][\w:]*)\s+(.+?)(\s*!.*)?$/) ?? memberMatch;
             const typeStr = (declMatch[2] || '').replace(/!.*$/, '').trim();
-            const access = detectMemberAccess(raw);
+            const access = detectMemberAccess(declaration);
             const kind: 'method' | 'property' = /^(?:PROCEDURE|FUNCTION)\b/i.test(typeStr) ? 'method' : 'property'; // #247
 
             results.push({ name, kind, signature: raw.trim(), type: typeStr, access, fromClass: className, line: token.line, file: filePath });

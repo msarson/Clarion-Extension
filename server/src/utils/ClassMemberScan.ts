@@ -18,6 +18,7 @@ import { ProcedureUtils } from './ProcedureUtils';
 import { pathToCanonicalUri } from './UriUtils';
 import { ClarionTokenizer } from '../ClarionTokenizer';
 import { readSourceText } from './SourceText'; // #879
+import { TokenCache } from '../TokenCache';
 
 /**
  * A member's declaration with its `|` continuation lines joined in (the `|` dropped), so a
@@ -83,13 +84,30 @@ export interface MemberEnumItem {
 }
 
 /**
- * Detects the access modifier in a Clarion member declaration line.
- * Looks for PRIVATE or PROTECTED in the comma-separated attribute list.
+ * Detects the access modifier of a Clarion member declaration: PRIVATE or PROTECTED in its
+ * attribute list, the comma-separated parts after the type. Pass the declaration with its `|`
+ * continuation lines joined (withContinuations), since a long attribute list is often wrapped.
+ * Strings and the comment are blanked first, so `NAME('x|private')` and `! PRIVATE` name no
+ * access level, and the label and the type (with a PROCEDURE's parameter list) are skipped, so
+ * a member or a parameter named Private does not either.
  */
-export function detectMemberAccess(line: string): MemberAccess {
-    const stripped = line.replace(/!.*$/, '');
-    if (/\bPRIVATE\b/i.test(stripped)) return 'private';
-    if (/\bPROTECTED\b/i.test(stripped)) return 'protected';
+export function detectMemberAccess(declaration: string): MemberAccess {
+    const code = TokenCache.codePart(declaration).replace(/^\s*[A-Za-z_][\w:]*\s+/, '');
+    const parts: string[] = [];
+    let depth = 0;
+    let start = 0;
+    for (let i = 0; i <= code.length; i++) {
+        const ch = code[i];
+        if (ch === '(') depth++;
+        else if (ch === ')') depth--;
+        else if (i === code.length || (ch === ',' && depth === 0)) {
+            parts.push(code.substring(start, i).trim().toUpperCase());
+            start = i + 1;
+        }
+    }
+    const attributes = parts.slice(1); // parts[0] is the type
+    if (attributes.includes('PRIVATE')) return 'private';
+    if (attributes.includes('PROTECTED')) return 'protected';
     return 'public';
 }
 
@@ -148,9 +166,10 @@ export function scanClassBodyForAllMembers(
                 if (!memberMatch) continue;
 
                 const name = memberMatch[1];
-                const declMatch = withContinuations(lines, k).match(/^(\w+)\s+(.+?)(\s*!.*)?$/) ?? memberMatch;
+                const declaration = withContinuations(lines, k);
+                const declMatch = declaration.match(/^(\w+)\s+(.+?)(\s*!.*)?$/) ?? memberMatch;
                 const typeStr = (declMatch[2] || '').replace(/!.*$/, '').trim();
-                const access = detectMemberAccess(raw);
+                const access = detectMemberAccess(declaration);
                 // #247: PROCEDURE ≡ FUNCTION — both declare methods.
                 const kind: 'method' | 'property' = ProcedureUtils.startsWithProcedureKeyword(typeStr) ? 'method' : 'property';
 
