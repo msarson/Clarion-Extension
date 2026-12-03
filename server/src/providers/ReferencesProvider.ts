@@ -4044,8 +4044,23 @@ export class ReferencesProvider {
 
             const declarationLine = symbolInfo.location.line;
             const declarationUri = symbolInfo.location.uri;
-            const fieldOwnPrefix = scopeType === 'field' &&
-                !!(symbolInfo.token.structurePrefix || symbolInfo.scope.token?.structurePrefix);
+            // A field of a PRE()'d structure is reached as `Pre:Field` or `Struct.Field` (#845), one of
+            // a PRE-less structure only as `Struct.Field` (#350): a bare word is never the field. A
+            // PRE-less GROUP declared in a procedure is searched with the procedure's scope
+            // (dotQualifier), not 'field', and follows the same rule.
+            const fieldQualifiedOnly = (scopeType === 'field' &&
+                (!!(symbolInfo.token.structurePrefix || symbolInfo.scope.token?.structurePrefix) ||
+                 TokenHelper.requiresDotQualification(symbolInfo.token))) ||
+                (!!dotQualifier && TokenHelper.requiresDotQualification(symbolInfo.token));
+            // The text the tokens came from (an open buffer wins), read only when a bare hit needs it.
+            let sourceLines: string[] | null | undefined;
+            const getSourceLines = (): string[] | null => {
+                if (sourceLines === undefined) {
+                    const text = this.tokenCache.getDocumentText(fileUri) ?? this.readFileTextForUri(fileUri);
+                    sourceLines = text === null ? null : text.split(/\r?\n/);
+                }
+                return sourceLines;
+            };
 
             // #268 — lazily-built per-file classifier context for call-site
             // overload filtering (only when this file actually contains a call).
@@ -4075,12 +4090,12 @@ export class ReferencesProvider {
                         !(fileUri === declarationUri && token.line === declarationLine)) {
                         continue;
                     }
-                    // #845 — a field of a PRE()'d structure is reached only as `Pre:Field` or
-                    // `Struct.Field`, so a bare word spelled like it is some other variable. A prefix
-                    // the tokenizer split off (`LONGPREFIX` `:` `Answer`, #600) is still the field's.
-                    if (fieldOwnPrefix &&
+                    // #845 — a field reached only qualified (fieldQualifiedOnly, above): a bare word
+                    // spelled like it is some other variable. A prefix the tokenizer split off
+                    // (`LONGPREFIX` `:` `Answer`, #600) is still the field's.
+                    if (fieldQualifiedOnly &&
                         !(fileUri === declarationUri && token.line === declarationLine) &&
-                        !this.isOwnQualifiedTail(tokens, i, fieldPrefixes)) {
+                        !this.isOwnQualifiedTail(tokens, i, fieldPrefixes, getSourceLines()?.[token.line])) {
                         continue;
                     }
                     // #487 — and for a NON-field symbol (a local, module or global), a col-0
@@ -4301,14 +4316,17 @@ export class ReferencesProvider {
      * #845 — whether `tokens[index]`, a bare field name, is the tail of a qualified name: one of
      * the field's own prefixes split off by the tokenizer (`LONGPREFIX` `:` `Answer`), or a
      * `.` right before it (`Struct` `.` `Field`). Either way it is the field, not a namesake.
+     * The tokenizer drops the last dot of a longer chain (`SELF.Grp.Field` arrives as
+     * `SELF.Grp` `Field`), so the dot is also looked for in `lineText`, the token's line.
      */
-    private isOwnQualifiedTail(tokens: Token[], index: number, fieldPrefixes?: Set<string>): boolean {
+    private isOwnQualifiedTail(tokens: Token[], index: number, fieldPrefixes?: Set<string>, lineText?: string): boolean {
         const token = tokens[index];
         const before = tokens[index - 1];
         if (before && before.line === token.line && before.value === '.' &&
             before.start + 1 === token.start) {
             return true;
         }
+        if (token.start > 0 && lineText?.[token.start - 1] === '.') return true;
         const prefixed = resolvePrefixedName(tokens, index);
         if (prefixed.startIndex === index) return false;
         const prefix = prefixed.name.substring(0, prefixed.name.length - token.value.length - 1).toLowerCase();
@@ -4346,10 +4364,15 @@ export class ReferencesProvider {
             const declTokens = this.getTokensForUri(symbolInfo.location.uri);
             const parentLabel = parentStructureToken?.label?.toLowerCase();
 
-            for (const t of declTokens) {
+            for (let i = 0; i < declTokens.length; i++) {
+                const t = declTokens[i];
                 if (t.type === TokenType.Structure && t.structurePrefix && t.label && parentLabel) {
-                    // Match variables whose type references the parent structure label
-                    if (t.label.toLowerCase() === parentLabel || t.structurePrefix.toLowerCase() === parentLabel) {
+                    // Match variables whose type references the parent structure label: by name, or
+                    // as the type argument of `Tq QUEUE(TotQ),PRE(TQ)`.
+                    const open = declTokens[i + 1];
+                    const typeArg = open?.value === '(' && open.line === t.line ? declTokens[i + 2] : undefined;
+                    if (t.label.toLowerCase() === parentLabel || t.structurePrefix.toLowerCase() === parentLabel ||
+                        (typeArg?.line === t.line && typeArg.value.toLowerCase() === parentLabel)) {
                         prefixes.add(t.structurePrefix.toLowerCase());
                     }
                 }
