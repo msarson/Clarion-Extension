@@ -1,4 +1,4 @@
-import { ProjectContentsClass, ProjectContentsEntry, ProjectContentsResult } from '../../../common/projectContents';
+import { ProjectContentsClass, ProjectContentsEntry, ProjectContentsProcedure, ProjectContentsResult } from '../../../common/projectContents';
 
 /**
  * The rows of the Procedures and Classes view (#911), free of the editor's API so they can be
@@ -77,10 +77,15 @@ function entryNode(kind: 'class' | 'procedure' | 'method', icon: string, entry: 
 
 const classNode = (cls: ProjectContentsClass) =>
     entryNode('class', 'symbol-class', cls, cls.methods.map(m => entryNode('method', 'symbol-method', m)));
-const procedureNode = (procedure: ProjectContentsEntry) => entryNode('procedure', 'symbol-function', procedure);
+/** A procedure expands to the classes declared in it; a click still opens the procedure's own line. */
+const procedureNode = (procedure: ProjectContentsProcedure) =>
+    entryNode('procedure', 'symbol-function', procedure, procedure.classes?.map(classNode));
 const group = (label: string, children: ViewNode[]): ViewNode => ({ kind: 'group', label, collapsible: 'expanded', children });
 
-/** "1 class, 2 procedures"; a kind the project lacks is left out. */
+/**
+ * "1 class, 2 procedures"; a kind the project lacks is left out. Classes declared in a procedure
+ * are not counted: they are that procedure's rows, not the project's.
+ */
 export function countsText(result: ProjectContentsResult): string | undefined {
     const parts: string[] = [];
     if (result.classes.length) parts.push(count(result.classes.length, 'class', 'classes'));
@@ -88,7 +93,11 @@ export function countsText(result: ProjectContentsResult): string | undefined {
     return parts.length ? parts.join(', ') : undefined;
 }
 
-/** A project's rows: two groups when it has both kinds, the entries alone when it has one. */
+/**
+ * A project's rows: two groups when it has both kinds, the entries alone when it has one. Only
+ * module-level classes make a Classes group; a project whose classes are all declared in its
+ * procedures shows just the procedures.
+ */
 export function projectRows(result: ProjectContentsResult): ViewNode[] {
     const classes = result.classes.map(classNode);
     const procedures = result.procedures.map(procedureNode);

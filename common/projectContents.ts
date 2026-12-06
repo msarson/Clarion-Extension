@@ -27,18 +27,29 @@ export interface ProjectContentsEntry {
 
 /**
  * A class's own `filePath`/`line` is its CLASS declaration when the declaration index has one,
- * otherwise its first method implementation.
+ * otherwise its first method implementation. A class declared in a procedure (see
+ * {@link ProjectContentsProcedure.classes}) has the CLASS line inside that procedure.
  */
 export interface ProjectContentsClass extends ProjectContentsEntry {
     /** Sorted by name. */
     methods: ProjectContentsEntry[];
 }
 
+export interface ProjectContentsProcedure extends ProjectContentsEntry {
+    /**
+     * The classes declared in this procedure's data section, sorted by name, case-insensitive,
+     * each with its methods sorted by name. Absent or empty when the procedure declares none.
+     * A generated app declares its window manager class in every procedure, which is why these
+     * are listed under their procedure and not with the module-level classes.
+     */
+    classes?: ProjectContentsClass[];
+}
+
 export interface ProjectContentsResult {
     /** `indexing` (with empty lists) until the solution is loaded and the scan can run. */
     status: 'ready' | 'indexing' | 'unknownProject';
     /** Sorted by name, case-insensitive. */
-    procedures: ProjectContentsEntry[];
-    /** Sorted by name. */
+    procedures: ProjectContentsProcedure[];
+    /** Module-level classes only, sorted by name; a procedure's own classes are on the procedure. */
     classes: ProjectContentsClass[];
 }
