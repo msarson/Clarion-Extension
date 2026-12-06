@@ -13,7 +13,7 @@ import { validateMissingImplementations } from '../providers/diagnostics/MapDecl
  * read the attributes after cutting the line at its first `!`, strings included, so
  * `NAME('a!b'),DLL(1)` lost its DLL and was reported as having no implementation.
  */
-suite('MapDeclarationDiagnostics: the DLL attribute after a ! inside a string (#904)', () => {
+suite('MapDeclarationDiagnostics: the DLL attribute and the line comment (#904)', () => {
     let dir: string;
     let mainPath: string;
 
@@ -27,6 +27,8 @@ suite('MapDeclarationDiagnostics: the DLL attribute after a ! inside a string (#
             "BangDll     PROCEDURE(),NAME('a!b'),DLL(1)",
             "QuoteDll    PROCEDURE(),NAME('it''s!'),DLL",
             'PlainDll    PROCEDURE(),DLL(1)',
+            'ContDll     PROCEDURE(LONG a), |   ! the attributes follow',
+            "              NAME('c!d'),DLL(1)",
             "CommentDll  PROCEDURE(),NAME('x')  ! not DLL: only a comment says ,DLL",
             'MissingProc PROCEDURE()',
             '    END',
@@ -59,7 +61,7 @@ suite('MapDeclarationDiagnostics: the DLL attribute after a ! inside a string (#
         const uri = 'file:///' + fwd.slice(0, colon).toLowerCase() + '%3A' + fwd.slice(colon + 1);
         const doc = TextDocument.create(uri, 'clarion', 1, text);
         const diagnostics = await validateMissingImplementations(new ClarionTokenizer(text).tokenize(), doc);
-        return ['BangDll', 'QuoteDll', 'PlainDll', 'CommentDll', 'MissingProc']
+        return ['BangDll', 'QuoteDll', 'PlainDll', 'ContDll', 'CommentDll', 'MissingProc']
             .filter(name => diagnostics.some(d => new RegExp(`\\b${name}\\b`).test(String(d.message))));
     }
 
