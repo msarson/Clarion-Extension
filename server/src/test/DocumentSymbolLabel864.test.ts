@@ -85,6 +85,13 @@ suite('#864 document symbols record their label', () => {
         assert.ok(got.some(s => s.label === label), `line ${line}: wanted ${label}, got ${JSON.stringify(got)}`);
     };
 
+    /** The symbol on the line whose display text starts with `namePrefix` records no label. */
+    const expectNone = (line: number, namePrefix: string) => {
+        const got = onLine(line).filter(s => s.name.startsWith(namePrefix));
+        assert.strictEqual(got.length, 1, `line ${line}: one symbol named ${namePrefix}..., got ${JSON.stringify(onLine(line))}`);
+        assert.strictEqual(got[0].label, undefined, `line ${line}: ${got[0].name} recorded ${got[0].label}`);
+    };
+
     test('MAP prototypes, both forms', () => {
         expectLabel(2, 'MyProc');
         expectLabel(3, 'Other');
@@ -92,8 +99,8 @@ suite('#864 document symbols record their label', () => {
     });
 
     test('MAP and MODULE record none', () => {
-        expectLabel(1, undefined);
-        expectLabel(4, undefined);
+        expectNone(1, 'MAP');
+        expectNone(4, 'MODULE(');
     });
 
     test('a FILE, its keys and its RECORD', () => {
@@ -107,7 +114,7 @@ suite('#864 document symbols record their label', () => {
 
     test('a VIEW and its PROJECT', () => {
         expectLabel(17, 'CustView');
-        expectLabel(18, undefined);
+        expectNone(18, 'PROJECT(');
     });
 
     test('a CLASS and its method declaration', () => {
@@ -123,7 +130,7 @@ suite('#864 document symbols record their label', () => {
     });
 
     test('an unlabelled QUEUE records none', () => {
-        expectLabel(27, undefined);
+        expectNone(27, 'QUEUE');
     });
 
     test('a ROUTINE', () => {
@@ -137,6 +144,6 @@ suite('#864 document symbols record their label', () => {
 
     test('a WINDOW, and a control records none', () => {
         expectLabel(37, 'Win');
-        expectLabel(38, undefined);
+        expectNone(38, 'BUTTON(');
     });
 });

@@ -42,7 +42,9 @@ export interface ClarionDocumentSymbol extends DocumentSymbol {
      * #864: the declaration's label as the source writes it (`Cust`, `ByName`, `MyClass.Init`,
      * `MyRoutine`), set on every symbol that has one. Undefined for a symbol without a label: a
      * MAP, MODULE, PROJECT or JOIN, an unlabelled structure, a window control. Read it through
-     * symbolLabel() rather than parsing `name`, which is display text.
+     * symbolLabel() rather than parsing `name`, which is display text. This is the canonical
+     * label; `_clarionVarName` carries the same value where both are set and stays only for its
+     * existing consumers.
      */
     _symbolLabel?: string;
     _isPartOfStructure?: boolean;
@@ -1517,24 +1519,15 @@ export class ClarionDocumentSymbolProvider {
 
         // FLATTEN OUTLINE: For method implementations, use full class-qualified name
         // For regular procedures, use just the method name
-        let displayName: string;
-        if (token.subType === TokenType.MethodImplementation || subType === TokenType.MethodImplementation) {
-            // Use full name: ClassName.MethodName (params)
-            displayName = `${procedureName} ${paramsOnly}`;
-        } else {
-            // Use short name: MethodName (params)
-            displayName = `${methodName} ${paramsOnly}`;
-        }
+        const isMethodImpl = token.subType === TokenType.MethodImplementation || subType === TokenType.MethodImplementation;
+        // Full name for an implementation, ClassName.MethodName (params); short otherwise.
+        const label = isMethodImpl ? procedureName : methodName;
+        const displayName = `${label} ${paramsOnly}`;
 
         const procedureSymbol = this.createProcedureSymbol(
             tokens, displayName, classMatch, line, finishesAt ?? line, token.subType || subType
         );
-        // The label the display name starts with: `Class.Method` for an implementation.
-        if (procedureName !== "UnnamedProcedure") {
-            procedureSymbol._symbolLabel =
-                token.subType === TokenType.MethodImplementation || subType === TokenType.MethodImplementation
-                    ? procedureName : methodName;
-        }
+        if (procedureName !== "UnnamedProcedure") procedureSymbol._symbolLabel = label;
 
         // For method implementations, mark the symbol
         if (token.subType === TokenType.MethodImplementation || subType === TokenType.MethodImplementation) {
