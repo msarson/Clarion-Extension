@@ -3,7 +3,7 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import { ProjectContentsIndex, IndexedProjectContents } from '../utils/ProjectContentsIndex';
-import { ProjectContentsService, ProjectContentsSource } from '../solution/ProjectContentsService';
+import { classDeclarationsIn, ClassDeclarationSource, ProjectContentsService, ProjectContentsSource } from '../solution/ProjectContentsService';
 import { SolutionManager } from '../solution/solutionManager';
 import { ClarionProjectServer } from '../solution/clarionProjectServer';
 import { ClarionSourcerFileServer } from '../solution/clarionSourceFileServer';
@@ -52,7 +52,8 @@ suite('ProjectContentsService (#910)', () => {
     let project: ClarionProjectServer;
     let savedSm: SolutionManager | null;
     let notified: string[];
-    let declared: Map<string, { filePath: string; line: number }>;
+    let declared: Map<string, { filePath: string; line: number }[]>;
+    let clock: number;
 
     /** Rewrites a file and moves its modified time on, whatever the file system's resolution. */
     const rewrite = (file: string, content: string) => {
@@ -71,7 +72,8 @@ suite('ProjectContentsService (#910)', () => {
     const newService = (index: ProjectContentsSource = new ProjectContentsIndex(cacheDir)) => {
         const service = new ProjectContentsService({
             index,
-            findClassDeclaration: (name) => declared.get(name.toLowerCase()),
+            findClassDeclarations: (name) => declared.get(name.toLowerCase()) ?? [],
+            now: () => clock,
             // Long enough that only flush() runs a pass.
             debounceMs: 60_000,
         });
@@ -91,6 +93,7 @@ suite('ProjectContentsService (#910)', () => {
         loadSolution();
         notified = [];
         declared = new Map();
+        clock = 1_000_000;
     });
 
     teardown(() => {
@@ -119,7 +122,7 @@ suite('ProjectContentsService (#910)', () => {
 
         test('a class the declaration index knows is located at its CLASS declaration', async () => {
             const inc = path.join(root, 'worker.inc');
-            declared.set('worker', { filePath: inc, line: 12 });
+            declared.set('worker', [{ filePath: inc, line: 12 }]);
             const result = await newService().request(cwproj);
             assert.strictEqual(result.classes[0].filePath, inc);
             assert.strictEqual(result.classes[0].line, 12);
@@ -129,7 +132,7 @@ suite('ProjectContentsService (#910)', () => {
         test('a class declared in a procedure is listed under that procedure, at its CLASS line, and not with the module-level classes', async () => {
             rewrite(fileA, LOCAL_SOURCE);
             // A module-level namesake in the declaration index is another class: not this one's place.
-            declared.set('thiswindow', { filePath: path.join(root, 'abc.inc'), line: 99 });
+            declared.set('thiswindow', [{ filePath: path.join(root, 'abc.inc'), line: 99 }]);
             const result = await newService().request(cwproj);
             assert.deepStrictEqual(result.procedures, [{
                 name: 'Browse', filePath: fileA, line: 1,
@@ -142,6 +145,43 @@ suite('ProjectContentsService (#910)', () => {
                 name: 'Report', filePath: fileA, line: 9,
                 methods: [{ name: 'Print', filePath: fileA, line: 9 }],
             }]);
+        });
+
+        // line 1  Browse PROCEDURE, line 2 its ThisWindow CLASS (Init only), line 7 ThisWindow.Init
+        // line 9  ThisWindow.Kill: Browse's class declares no Kill, so it is the module-level ThisWindow's
+        const NAMESAKE_SOURCE = "  MEMBER('app.clw')\r\n"
+            + 'Browse PROCEDURE()\r\n'
+            + 'ThisWindow CLASS\r\n'
+            + 'Init PROCEDURE()\r\n'
+            + '  END\r\n'
+            + '  CODE\r\n'
+            + '  RETURN\r\n'
+            + 'ThisWindow.Init PROCEDURE()\r\n  CODE\r\n'
+            + 'ThisWindow.Kill PROCEDURE()\r\n  CODE\r\n';
+
+        test('a module-level class is not located at a namesake declared in a procedure, even when that one comes first', async () => {
+            rewrite(fileA, NAMESAKE_SOURCE);
+            const inc = path.join(root, 'abwindow.inc');
+            declared.set('thiswindow', [{ filePath: fileA, line: 2 }, { filePath: inc, line: 40 }]);
+            const result = await newService().request(cwproj);
+            assert.deepStrictEqual(result.classes, [{
+                name: 'ThisWindow', filePath: inc, line: 40,
+                methods: [{ name: 'Kill', filePath: fileA, line: 9 }],
+            }]);
+            assert.deepStrictEqual(result.procedures[0].classes?.map(c => [c.name, c.line]), [['ThisWindow', 2]]);
+        });
+
+        test('with only a procedure\'s namesake declared, a module-level class falls back to its first method body', async () => {
+            rewrite(fileA, NAMESAKE_SOURCE);
+            declared.set('thiswindow', [{ filePath: fileA, line: 2 }]);
+            const result = await newService().request(cwproj);
+            assert.deepStrictEqual(result.classes.map(c => [c.name, c.filePath, c.line]), [['ThisWindow', fileA, 9]]);
+        });
+
+        test('a class declared in a project source file above its first procedure is module-level: that declaration is used', async () => {
+            declared.set('worker', [{ filePath: fileA, line: 0 }]);
+            const result = await newService().request(cwproj);
+            assert.deepStrictEqual(result.classes.map(c => [c.filePath, c.line]), [[fileA, 0]]);
         });
 
         test('a procedure with no class of its own carries no classes member', async () => {
@@ -174,12 +214,121 @@ suite('ProjectContentsService (#910)', () => {
         });
     });
 
+    suite('class declarations from the declaration index', () => {
+        const otherProjects = { name: 'Worker', filePath: 'D:\\other\\worker.inc', line: 3, structureType: 'CLASS' };
+        const indexer = (indexed: boolean, found: object[]): ClassDeclarationSource => ({
+            isIndexed: () => indexed,
+            // As the real index does: with no index under the key it answers from any other project's.
+            find: () => found,
+        } as unknown as ClassDeclarationSource);
+
+        test('a project with no index of its own has no declaration: another project\'s class of that name is not its class', () => {
+            assert.deepStrictEqual(classDeclarationsIn(indexer(false, [otherProjects]), 'Worker', 'D:\\app'), []);
+        });
+
+        test('from the project\'s own index, the CLASS declarations and nothing else of that name', () => {
+            const queue = { name: 'Worker', filePath: 'D:\\app\\q.inc', line: 1, structureType: 'QUEUE' };
+            const cls = { name: 'Worker', filePath: 'D:\\app\\worker.inc', line: 7, structureType: 'CLASS' };
+            assert.deepStrictEqual(classDeclarationsIn(indexer(true, [queue, cls]), 'Worker', 'D:\\app'),
+                [{ filePath: 'D:\\app\\worker.inc', line: 7 }]);
+        });
+    });
+
+    suite('a solution on its way', () => {
+        test('two loads overlap: the first one ending does not end the wait', async () => {
+            const service = newService();
+            service.loadStarted();
+            service.loadStarted();
+            assert.strictEqual((await service.request(cwproj)).status, 'indexing');
+            service.solutionLoaded();
+            await service.flush();
+            assert.strictEqual((await service.request(cwproj)).status, 'indexing', 'the second load is still running');
+            assert.deepStrictEqual(notified, []);
+            service.solutionLoaded();
+            await service.flush();
+            assert.deepStrictEqual(notified, [cwproj]);
+            assert.strictEqual((await service.request(cwproj)).status, 'ready');
+        });
+
+        test('the announcement and the load it announces are one wait', async () => {
+            const service = newService();
+            service.solutionPending();
+            service.loadStarted();
+            service.solutionLoaded();
+            assert.strictEqual((await service.request(cwproj)).status, 'ready');
+        });
+
+        test('an announcement no load follows stops answering indexing after a minute', async () => {
+            (SolutionManager as unknown as SmHolder).instance = null;
+            const service = newService();
+            service.solutionPending();
+            clock += 59_000;
+            assert.strictEqual((await service.request(cwproj)).status, 'indexing');
+            clock += 2_000;
+            assert.strictEqual((await service.request(cwproj)).status, 'unknownProject');
+        });
+
+        test('a load that comes after that still announces the project', async () => {
+            (SolutionManager as unknown as SmHolder).instance = null;
+            const service = newService();
+            service.solutionPending();
+            clock += 61_000;
+            assert.strictEqual((await service.request(cwproj)).status, 'unknownProject');
+            service.loadStarted();
+            assert.strictEqual((await service.request(cwproj)).status, 'indexing');
+            loadSolution();
+            service.solutionLoaded();
+            await service.flush();
+            assert.deepStrictEqual(notified, [cwproj]);
+        });
+    });
+
+    suite('a project the solution no longer holds', () => {
+        const dropProject = () => {
+            (SolutionManager as unknown as SmHolder).instance = { solution: { projects: [] } } as unknown as SolutionManager;
+        };
+
+        test('is announced once, and not on the load after that', async () => {
+            const service = newService();
+            await service.request(cwproj);
+            dropProject();
+            service.loadStarted();
+            service.solutionLoaded();
+            await service.flush();
+            assert.deepStrictEqual(notified, [cwproj]);
+            service.loadStarted();
+            service.solutionLoaded();
+            await service.flush();
+            assert.deepStrictEqual(notified, [cwproj]);
+        });
+
+        test('is forgotten: nothing is announced for it when a later load brings it back, until it is asked about again', async () => {
+            const service = newService();
+            await service.request(cwproj);
+            dropProject();
+            service.reset();
+            await service.flush();
+            assert.deepStrictEqual(notified, [cwproj]);
+            loadSolution();
+            service.loadStarted();
+            service.solutionLoaded();
+            await service.flush();
+            assert.deepStrictEqual(notified, [cwproj], 'no second notice');
+            assert.strictEqual((await service.request(cwproj)).status, 'ready');
+            rewrite(fileA, A_SOURCE + proc('Added'));
+            service.fileChanged(fileA);
+            await service.flush();
+            assert.deepStrictEqual(notified, [cwproj, cwproj], 'asked again, so followed again');
+        });
+    });
+
     suite('the change notification', () => {
         test('a project answered indexing is announced when the solution has loaded, and then answers ready', async () => {
             (SolutionManager as unknown as SmHolder).instance = null;
             const service = newService();
             service.solutionPending();
             await service.request(cwproj);
+            service.loadStarted();
             loadSolution();
             service.solutionLoaded();
             await service.flush();
@@ -315,7 +464,7 @@ suite('ProjectContentsService (#910)', () => {
         test('the declaration index becoming ready is announced when it moves a class to its declaration', async () => {
             const service = newService();
             await service.request(cwproj);
-            declared.set('worker', { filePath: path.join(root, 'worker.inc'), line: 12 });
+            declared.set('worker', [{ filePath: path.join(root, 'worker.inc'), line: 12 }]);
             service.declarationIndexReady();
             await service.flush();
             assert.deepStrictEqual(notified, [cwproj]);
@@ -333,7 +482,7 @@ suite('ProjectContentsService (#910)', () => {
             const service = newService();
             await service.request(cwproj);
             (SolutionManager as unknown as SmHolder).instance = null;
-            service.solutionPending();
+            service.loadStarted();
             rewrite(fileA, A_SOURCE + proc('Added'));
             service.fileChanged(fileA);
             await service.flush();
@@ -383,15 +532,16 @@ suite('ProjectContentsService (#910)', () => {
             assert.match(between("connection.onNotification('clarion/solutionPending'", "connection.onNotification('clarion/updatePaths'"),
                 /service\.solutionPending\(\)/);
             const load = between("connection.onNotification('clarion/updatePaths'", 'async function rebuildFileRelationshipGraph');
-            assert.ok(load.indexOf('service.solutionPending()') < load.indexOf('try {'), 'pending before the load begins');
+            const started = load.indexOf('service.loadStarted()');
+            assert.ok(started >= 0 && started < load.indexOf('try {'), 'the load is counted before it begins');
             assert.match(load, /\} finally \{[^}]*service\.solutionLoaded\(\)/);
         });
 
-        test('each solution rebuild after a project edit', () => {
+        test('each solution rebuild after a project edit: the source lists changed, nothing else', () => {
             const rebuilds = between("connection.onRequest('clarion/getSolutionTree'", 'connection.onShutdown(')
                 .split('globalSolution = await buildClarionSolution();').slice(1);
             assert.strictEqual(rebuilds.length, 3, 'remove a source file, add one, add a module with a procedure');
-            for (const after of rebuilds) assert.match(after.slice(0, 120), /service\.solutionLoaded\(\)/);
+            for (const after of rebuilds) assert.match(after.slice(0, 120), /service\.projectFilesChanged\(\)/);
         });
 
         test('the declaration index becoming ready', () => {

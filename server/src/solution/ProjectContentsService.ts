@@ -20,7 +20,9 @@ export interface ProjectContentsSource {
 export interface ProjectContentsServiceOptions {
     index?: ProjectContentsSource;
     /** Where the declaration index has a class of this name for the project, if it does. */
-    findClassDeclaration?: (className: string, projectPath: string) => { filePath: string; line: number } | undefined;
+    findClassDeclarations?: (className: string, projectPath: string) => { filePath: string; line: number }[];
+    /** The clock, for the tests. */
+    now?: () => number;
     /** How long a burst of changes is gathered before the lists are compared. */
     debounceMs?: number;
 }
@@ -43,11 +45,15 @@ const empty = (status: ProjectContentsResult['status']): ProjectContentsResult =
 const copy = (e: IndexedEntry): ProjectContentsEntry => ({ name: e.name, filePath: e.filePath, line: e.line });
 const place = (e: { filePath: string; line: number }) => `${e.filePath.toLowerCase()}|${e.line}`;
 
-/** The declaration index's CLASS of this name, in the project's own index when it has one. */
-function declaredClass(className: string, projectPath: string): { filePath: string; line: number } | undefined {
-    return StructureDeclarationIndexer.getInstance()
-        .find(className, path.dirname(toFsPath(projectPath)))
-        .find(d => d.structureType === 'CLASS');
+/** The part of the declaration index the class lookup uses. */
+export type ClassDeclarationSource = Pick<StructureDeclarationIndexer, 'find' | 'isIndexed'>;
+
+export function classDeclarationsIn(indexer: ClassDeclarationSource, className: string, projectDir: string): { filePath: string; line: number }[] {
+    return indexer.find(className, projectDir);
+}
+
+function declaredClasses(className: string, projectPath: string): { filePath: string; line: number }[] {
+    return classDeclarationsIn(StructureDeclarationIndexer.getInstance(), className, path.dirname(toFsPath(projectPath)));
 }
 
 /**
@@ -72,7 +78,7 @@ export class ProjectContentsService {
     public onChanged?: (projectPath: string) => void;
 
     private readonly index: ProjectContentsSource;
-    private readonly findClassDeclaration: NonNullable<ProjectContentsServiceOptions['findClassDeclaration']>;
+    private readonly findClassDeclarations: NonNullable<ProjectContentsServiceOptions['findClassDeclarations']>;
     private readonly debounceMs: number;
 
     /** Keyed by the project file's path, lower-cased. */
@@ -88,7 +94,7 @@ export class ProjectContentsService {
 
     constructor(options: ProjectContentsServiceOptions = {}) {
         this.index = options.index ?? ProjectContentsIndex.getInstance();
-        this.findClassDeclaration = options.findClassDeclaration ?? declaredClass;
+        this.findClassDeclarations = options.findClassDeclarations ?? declaredClasses;
         this.debounceMs = options.debounceMs ?? DEFAULT_DEBOUNCE_MS;
     }
 
@@ -123,6 +129,8 @@ export class ProjectContentsService {
     solutionPending(): void {
         this.pending = true;
     }
+
+    loadStarted(): void {}
 
     /** The load ended, with a solution or without one: every asked project is compared. */
     solutionLoaded(): void {
@@ -235,7 +243,7 @@ export class ProjectContentsService {
                 else classes.push(local);
                 continue;
             }
-            const at = this.findClassDeclaration(cls.name, projectPath) ?? methods[0];
+            const at = this.findClassDeclarations(cls.name, projectPath)[0] ?? methods[0];
             classes.push({ name: cls.name, filePath: at.filePath, line: at.line, methods });
         }
         return { status: 'ready', procedures, classes };
