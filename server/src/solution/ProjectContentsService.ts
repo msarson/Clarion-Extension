@@ -68,9 +68,10 @@ export function classDeclarationsIn(indexer: ClassDeclarationSource, className: 
 
 function declaredClasses(className: string, projectPath: string): { filePath: string; line: number }[] {
     // The index is keyed by the folder as the solution spells it, so take it from the project.
-    const wanted = toFsPath(projectPath).toLowerCase();
+    // Both sides normalized and lower-cased: the client's spelling of the path is not the solution's.
+    const wanted = path.normalize(toFsPath(projectPath)).toLowerCase();
     const project = SolutionManager.getInstance()?.solution?.projects
-        ?.find(p => path.join(p.path, p.filename).toLowerCase() === wanted);
+        ?.find(p => path.normalize(path.join(p.path, p.filename)).toLowerCase() === wanted);
     return project ? classDeclarationsIn(StructureDeclarationIndexer.getInstance(), className, project.path) : [];
 }
 
@@ -100,6 +101,7 @@ export class ProjectContentsService {
     private readonly debounceMs: number;
 
     private readonly now: () => number;
+    private readonly setTimer: (fn: () => void, ms: number) => void;
 
     /**
      * Keyed by the project file's path, lower-cased. An entry lives until a comparison finds
@@ -123,7 +125,9 @@ export class ProjectContentsService {
         this.index = options.index ?? ProjectContentsIndex.getInstance();
         this.findClassDeclarations = options.findClassDeclarations ?? declaredClasses;
         this.debounceMs = options.debounceMs ?? DEFAULT_DEBOUNCE_MS;
-        this.now = options.now ?? Date.now;
+        // A monotonic clock: a change of the system time must not lengthen or cut the wait.
+        this.now = options.now ?? (() => performance.now());
+        this.setTimer = options.setTimer ?? ((fn, ms) => { setTimeout(fn, ms).unref?.(); });
     }
 
     /** A solution is on its way: nothing can be listed, and nothing is compared, until it lands. */
@@ -166,12 +170,18 @@ export class ProjectContentsService {
      * The client does not always follow it with a load: a remembered solution whose Clarion
      * version is missing or no longer registered waits for the user to pick one, and a
      * solution with a setting missing is not loaded at all. So the announcement is believed
-     * for a minute and no longer. No timer runs: a project told
-     * `indexing` in that minute is told nothing when it passes, and learns the answer when it
-     * is asked about again or a load ends, which announces every asked project.
+     * for a minute and no longer. When the minute passes with no load begun, the projects
+     * told `indexing` in it are compared, so a view showing them learns the answer.
      */
     solutionPending(): void {
-        this.announcedAt = this.now();
+        const announced = this.announcedAt = this.now();
+        // Just past the limit, if this is still the announcement waited for and no load took
+        // it up: it has lapsed, and every asked project is compared, the held ones included.
+        this.setTimer(() => {
+            if (this.announcedAt !== announced || this.loads > 0) return;
+            this.announcedAt = undefined;
+            this.schedule(this.asked.keys());
+        }, ANNOUNCEMENT_LIMIT_MS + 50);
     }
 
     /** A `clarion/updatePaths` began: the announced load, if one was announced. */
@@ -286,7 +296,12 @@ export class ProjectContentsService {
             const served = JSON.stringify(this.shape(contents, asked.projectPath));
             // The solution no longer holds the project: said once, to a view still showing it,
             // and then forgotten. Nothing more is sent for it unless it is asked about again.
-            if (!contents) this.asked.delete(key);
+            // The generation moves on, so a request that was building this project meanwhile
+            // builds it again and cannot put the entry back with what it read before.
+            if (!contents) {
+                this.asked.delete(key);
+                this.generation++;
+            }
             if (served === asked.served) continue;
             asked.served = served;
             this.onChanged?.(asked.projectPath);
