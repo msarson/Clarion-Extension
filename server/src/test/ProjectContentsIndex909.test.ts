@@ -160,11 +160,11 @@ suite('scanSourceForImplementations: classes local to a procedure (#909)', () =>
     test('a method of a class declared in a procedure\'s data section names that procedure', () => {
         assert.deepStrictEqual(scanSourceForImplementations(LOCAL_CLASS_SOURCE), [
             { name: 'First', line: 6 },
-            { name: 'Run', line: 12, className: 'ThisWindow', localTo: 6 },
+            { name: 'Run', line: 12, className: 'ThisWindow', localTo: 6, classLine: 7 },
             { name: 'Second', line: 15 },
-            { name: 'Run', line: 22, className: 'ThisWindow', localTo: 15 },
+            { name: 'Run', line: 22, className: 'ThisWindow', localTo: 15, classLine: 16 },
             { name: 'Third', line: 25 },
-            { name: 'Init', line: 28, className: 'ThisWindow', localTo: 15 },
+            { name: 'Init', line: 28, className: 'ThisWindow', localTo: 15, classLine: 16 },
             { name: 'Run', line: 31, className: 'Shared' },
         ]);
     });
@@ -207,7 +207,7 @@ suite('scanSourceForImplementations: classes local to a procedure (#909)', () =>
             'Loc.Go       PROCEDURE()',
             '  CODE',
         ].join('\n');
-        assert.deepStrictEqual(scanSourceForImplementations(src)[1], { name: 'Go', line: 6, className: 'Loc', localTo: 0 });
+        assert.deepStrictEqual(scanSourceForImplementations(src)[1], { name: 'Go', line: 6, className: 'Loc', localTo: 0, classLine: 2 });
     });
 
     test('the default scan carries no local-class information (the declaration index caches it)', () => {
@@ -223,7 +223,7 @@ suite('scanSourceForImplementations: classes local to a procedure (#909)', () =>
     test('a module-level class named like a local one keeps the bodies the local class does not declare', () => {
         assert.deepStrictEqual(scanSourceForImplementations(SHADOWED_CLASS_SOURCE), [
             { name: 'Owner', line: 5 },
-            { name: 'Run', line: 11, className: 'Loc', localTo: 5 },
+            { name: 'Run', line: 11, className: 'Loc', localTo: 5, classLine: 7 },
             { name: 'Other', line: 14 },
             { name: 'Go', line: 17, className: 'Loc' },
             { name: 'Run', line: 20, className: 'Loc' },
@@ -265,7 +265,7 @@ suite('scanSourceForImplementations: classes local to a procedure (#909)', () =>
         ].join('\n');
         assert.deepStrictEqual(scanSourceForImplementations(src).slice(1), [
             { name: 'IWorker.Work', line: 7, className: 'Loc' },
-            { name: 'iother.Go', line: 9, className: 'Loc', localTo: 2 },
+            { name: 'iother.Go', line: 9, className: 'Loc', localTo: 2, classLine: 3 },
         ]);
     });
 
@@ -312,7 +312,7 @@ suite('scanSourceForImplementations: classes local to a procedure (#909)', () =>
             'Loc.IWorker.Work PROCEDURE()',
             '  CODE',
         ].join('\n');
-        assert.deepStrictEqual(scanSourceForImplementations(src)[1], { name: 'IWorker.Work', line: 5, className: 'Loc', localTo: 0 });
+        assert.deepStrictEqual(scanSourceForImplementations(src)[1], { name: 'IWorker.Work', line: 5, className: 'Loc', localTo: 0, classLine: 1 });
     });
 });
 
@@ -380,11 +380,13 @@ suite('ProjectContentsIndex: classes local to a procedure (#909)', () => {
             {
                 name: 'ThisWindow',
                 localTo: { name: 'First', filePath: file, line: 6 },
+                declaredAt: { filePath: file, line: 7 },
                 methods: [{ name: 'Run', filePath: file, line: 12 }]
             },
             {
                 name: 'ThisWindow',
                 localTo: { name: 'Second', filePath: file, line: 15 },
+                declaredAt: { filePath: file, line: 16 },
                 methods: [{ name: 'Init', filePath: file, line: 28 }, { name: 'Run', filePath: file, line: 22 }]
             },
         ]);
@@ -410,8 +412,8 @@ suite('ProjectContentsIndex: classes local to a procedure (#909)', () => {
         const contents = await new ProjectContentsIndex(cacheDir).getContentsForFiles('P', [one, two]);
 
         assert.deepStrictEqual(contents.classes, [
-            { name: 'Loc', localTo: { name: 'Main', filePath: one, line: 1 }, methods: [{ name: 'Go', filePath: one, line: 6 }] },
-            { name: 'Loc', localTo: { name: 'Main', filePath: two, line: 1 }, methods: [{ name: 'Go', filePath: two, line: 6 }] },
+            { name: 'Loc', localTo: { name: 'Main', filePath: one, line: 1 }, declaredAt: { filePath: one, line: 2 }, methods: [{ name: 'Go', filePath: one, line: 6 }] },
+            { name: 'Loc', localTo: { name: 'Main', filePath: two, line: 1 }, declaredAt: { filePath: two, line: 2 }, methods: [{ name: 'Go', filePath: two, line: 6 }] },
             { name: 'Shared', methods: [{ name: 'Close', filePath: two, line: 8 }, { name: 'Open', filePath: one, line: 8 }] },
         ]);
     });
@@ -422,8 +424,8 @@ suite('ProjectContentsIndex: classes local to a procedure (#909)', () => {
         await new ProjectContentsIndex(cacheDir).getContentsForFiles('P', [file]);
         const cacheFile = path.join(cacheDir, fs.readdirSync(cacheDir)[0]);
         const cached = JSON.parse(fs.readFileSync(cacheFile, 'utf8'));
-        assert.strictEqual(cached.version, 4, 'which bodies a local class owns changed');
-        fs.writeFileSync(cacheFile, JSON.stringify({ ...cached, version: 3 }));
+        assert.strictEqual(cached.version, 5, 'a local class carries its declaration line');
+        fs.writeFileSync(cacheFile, JSON.stringify({ ...cached, version: 4 }));
 
         const next = new ProjectContentsIndex(cacheDir);
         await next.getContentsForFiles('P', [file]);
@@ -436,7 +438,7 @@ suite('ProjectContentsIndex: classes local to a procedure (#909)', () => {
         const contents = await new ProjectContentsIndex(cacheDir).getContentsForFiles('P', [file]);
 
         assert.deepStrictEqual(contents.classes, [
-            { name: 'Loc', localTo: { name: 'Owner', filePath: file, line: 5 }, methods: [{ name: 'Run', filePath: file, line: 11 }] },
+            { name: 'Loc', localTo: { name: 'Owner', filePath: file, line: 5 }, declaredAt: { filePath: file, line: 7 }, methods: [{ name: 'Run', filePath: file, line: 11 }] },
             { name: 'Loc', methods: [{ name: 'Go', filePath: file, line: 17 }, { name: 'Run', filePath: file, line: 20 }] },
         ]);
     });
@@ -448,6 +450,7 @@ suite('ProjectContentsIndex: classes local to a procedure (#909)', () => {
         ['a modified time that is not a number', (f: any) => { f.mtimeMs = String(f.mtimeMs); }],
         ['an entry without a name', (f: any) => { delete f.entries[0].name; }],
         ['an entry whose class is not text', (f: any) => { f.entries[1].className = 7; }],
+        ['an entry whose class line is not a number', (f: any) => { f.entries[1].classLine = 'x'; }],
         ['nothing but null', null],
     ] as [string, ((f: any) => void) | null][]) {
         test(`a cached file with ${what} is scanned again, the other reused`, async () => {
