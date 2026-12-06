@@ -67,12 +67,8 @@ suite('#893 word completion offers the PROGRAM\'s MAP procedures in a shim-heade
     ].join('\r\n');
 
     const labelsFor = async (fileName: string, header: string, seed?: (p: (rel: string) => string) => FileEdge[]) => {
-        // The PROGRAM's MAP is kept off the module's MAP line: ScopeAnalyzer.getMapTokensWithIncludes
-        // keys its memo by the module's document and the MAP's line, so two MAPs on the same line
-        // collide there (a separate defect, not #893's).
         fs.writeFileSync(t.p('app.clw'), [
             '  PROGRAM',
-            '',
             '  MAP',
             "    MODULE('other.clw')",
             '      ProgProcOne PROCEDURE()',

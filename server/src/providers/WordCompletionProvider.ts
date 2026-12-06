@@ -387,7 +387,7 @@ export class WordCompletionProvider {
         containingRoutine: Token | undefined,
         add: (label: string, kind: CompletionItemKind, detail?: string, documentation?: string) => void
     ): Promise<void> {
-        this.collectProceduresFromTokens(tokens, document, document, containingProc, add);
+        this.collectProceduresFromTokens(tokens, document, containingProc, add);
 
         // Use FileRelationshipGraph to find the PROGRAM file for this MEMBER file.
         // All procedures declared in ANY MODULE in the program's MAP are globally
@@ -403,7 +403,7 @@ export class WordCompletionProvider {
         if (programPath) {
             const result = this.getTokensForFile(programPath);
             if (result && result.tokens.length > 0) {
-                this.collectProceduresFromTokens(result.tokens, result.doc, document, undefined, add);
+                this.collectProceduresFromTokens(result.tokens, result.doc, undefined, add);
             }
         }
     }
@@ -434,7 +434,6 @@ export class WordCompletionProvider {
     private collectProceduresFromTokens(
         tokens: Token[],
         sourceDoc: TextDocument,
-        currentDoc: TextDocument,
         containingProc: Token | undefined,
         add: (label: string, kind: CompletionItemKind, detail?: string, documentation?: string) => void
     ): void {
@@ -454,8 +453,10 @@ export class WordCompletionProvider {
                 if (!containingProc || mapToken.parent!.line !== containingProc.line) continue;
             }
 
-            // Collect MapProcedure tokens from this MAP (including INCLUDE'd MAPs)
-            const mapContent = this.scopeAnalyzer.getMapTokensWithIncludes(mapToken, currentDoc, tokens);
+            // Collect MapProcedure tokens from this MAP (including INCLUDE'd MAPs). The host is the
+            // MAP's own file: the merge is memoized by host and MAP line, and INCLUDEs resolve
+            // against the host, so the PROGRAM's MAP must not be passed the module (#907).
+            const mapContent = this.scopeAnalyzer.getMapTokensWithIncludes(mapToken, sourceDoc, tokens);
             for (const t of mapContent) {
                 if (t.subType === TokenType.MapProcedure && t.label) {
                     const info = this.extractProcedureInfo(t, sourceDoc);

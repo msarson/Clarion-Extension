@@ -19,6 +19,7 @@ All notable changes to the Clarion Extension are documented here.
 - **An interface method's prototype is looked up in its own interface only.** For a `Class.Interface.Method` implementation whose interface is in an INCLUDE file, an interface ending with `END ! comment` or with `.` let the lookup run on and pick a prototype of the next interface. [#906](https://github.com/msarson/Clarion-Extension/issues/906)
 - **Find All References searches the right project when two projects have a file of the same name.** For a procedure prototyped in the PROGRAM's MAP, a global used in a MEMBER module, or a local class, the search could run over the other project's files, listing its same-named symbols and missing real uses. [#894](https://github.com/msarson/Clarion-Extension/issues/894)
 - **A module that takes its MEMBER from an INCLUDEd file is treated as a module of its program everywhere.** Find All References on its own MAP procedures, module data and local classes searched the wrong files, and completion, signature help and overload selection could not see the program's declarations. [#893](https://github.com/msarson/Clarion-Extension/issues/893)
+- **Completion in a module offers the procedures its program's MAP declares.** When the module's MAP and the program's MAP started on the same line, the usual layout, the program's procedures were left out. [#907](https://github.com/msarson/Clarion-Extension/issues/907)
 
 #### Diagnostics
 
