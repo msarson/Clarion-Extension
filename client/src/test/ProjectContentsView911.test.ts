@@ -36,8 +36,9 @@ suite('Procedures and Classes view contribution (#911)', () => {
     test('the view is created at activation and its open command is registered', () => {
         assert.ok(/createProjectContentsView\(context\)/.test(source('extension.ts')), 'extension.ts creates the view');
         const manager = source('views', 'ViewManager.ts');
-        assert.ok(/createTreeView\(PROJECT_CONTENTS_VIEW_ID/.test(manager), 'ViewManager: ' + String(/createTreeView\(PROJECT_CONTENTS_VIEW_ID/));
-        assert.ok(/registerCommand\(OPEN_ENTRY_COMMAND/.test(manager), 'ViewManager: ' + String(/registerCommand\(OPEN_ENTRY_COMMAND/));
+        assert.ok(/createTreeView\(PROJECT_CONTENTS_VIEW_ID/.test(manager), 'ViewManager creates the tree view');
+        assert.ok(/subscriptions\.push\(\s*provider,/.test(manager), 'the provider is disposed with the extension');
+        assert.ok(/registerCommand\(OPEN_ENTRY_COMMAND/.test(manager), 'ViewManager registers the open command');
         assert.strictEqual(OPEN_ENTRY_COMMAND, 'clarion.projectContents.open');
     });
 

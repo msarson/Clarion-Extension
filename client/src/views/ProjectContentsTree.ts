@@ -47,6 +47,10 @@ interface ProjectState {
     opened: boolean;
     /** The rows of a `ready` answer; an indexing or failed answer is never kept. */
     rows?: ViewNode[];
+    /** What the last answer was when it was not kept. */
+    waiting?: 'indexing' | 'failed';
+    /** A failed project has had its one retry from a repaint. */
+    retried?: boolean;
     inFlight?: Promise<ViewNode[]>;
     /** Bumped by a change notice, so an answer already on its way is not kept. */
     generation: number;
@@ -93,6 +97,44 @@ export function projectRows(result: ProjectContentsResult): ViewNode[] {
     return [message(EMPTY_LABEL)];
 }
 
+/** A row as the editor shows it; ProjectContentsViewProvider copies this onto a TreeItem. */
+export interface ViewItem {
+    label: string;
+    collapsible: ViewNode['collapsible'];
+    description?: string;
+    tooltip?: string;
+    icon?: string;
+    id?: string;
+    command?: { command: string; title: string; arguments: [string, number] };
+}
+
+export function itemOf(node: ViewNode): ViewItem {
+    return {
+        label: node.label,
+        collapsible: node.collapsible,
+        description: node.description,
+        tooltip: node.tooltip,
+        icon: node.icon,
+        id: node.projectKey ? `project:${node.projectKey}` : undefined,
+        command: node.target && { command: OPEN_ENTRY_COMMAND, title: 'Open', arguments: [node.target.filePath, node.target.line] }
+    };
+}
+
+/** What opening an entry needs from the editor. */
+export interface EntryOpener {
+    open(filePath: string, line: number): PromiseLike<unknown>;
+    showError(text: string): void;
+}
+
+export async function openEntry(filePath: string, line: number, editor: EntryOpener): Promise<void> {
+    try {
+        await editor.open(filePath, line);
+    } catch {
+        // The file can be gone since the list was made (deleted, or on a drive no longer there).
+        editor.showError(`Could not open ${filePath}`);
+    }
+}
+
 export class ProjectContentsTree {
     private states = new Map<string, ProjectState>();
 
@@ -103,12 +145,14 @@ export class ProjectContentsTree {
         const next = new Map<string, ProjectState>();
         for (const ref of this.source.projects()) {
             const key = keyOf(ref.projectPath);
-            const state = this.states.get(key) ?? {
+            if (next.has(key)) continue; // the same project, spelled twice
+            const state: ProjectState = this.states.get(key) ?? {
                 node: { kind: 'project', label: ref.name, collapsible: 'collapsed', projectKey: key, tooltip: ref.projectPath },
                 projectPath: ref.projectPath,
                 opened: false,
                 generation: 0
             };
+            state.node.label = ref.name; // a project renamed in place keeps its rows
             next.set(key, state);
         }
         this.states = next;
@@ -138,12 +182,17 @@ export class ProjectContentsTree {
         try {
             result = await this.source.fetch(state.projectPath);
         } catch {
+            if (generation === state.generation) state.waiting = 'failed';
             return [message(FAILED_LABEL)];
         }
-        if (result.status === 'indexing') return [message(INDEXING_LABEL)];
+        if (result.status === 'indexing') {
+            if (generation === state.generation) state.waiting = 'indexing';
+            return [message(INDEXING_LABEL)];
+        }
         // A project the server does not know has nothing to list: the same row as an empty one.
         const rows = projectRows(result);
         if (generation === state.generation) {
+            state.waiting = undefined;
             state.rows = rows;
             state.node.description = countsText(result);
         }
@@ -159,16 +208,31 @@ export class ProjectContentsTree {
         if (!state?.opened) return undefined;
         state.rows = undefined;
         state.inFlight = undefined;
+        state.waiting = undefined;
+        state.retried = false;
         state.generation++;
         return state.node;
     }
 
     /**
-     * Expanded projects showing the indexing row or a failure: the ones worth asking again when
-     * the solution finishes loading, in case no change notice comes for them.
+     * The projects worth asking again when the Solution View repaints, in case no change notice
+     * comes for them: every one showing the indexing row, and one showing a failure once only.
+     * The Solution View repaints often, so a project that keeps failing must not be asked each
+     * time; its own change notice, or a different solution, gives it another try.
      */
-    unsettled(): ViewNode[] {
-        return [...this.states.values()].filter(s => s.opened && !s.rows && !s.inFlight).map(s => s.node);
+    toAskAgain(): ViewNode[] {
+        const again: ViewNode[] = [];
+        for (const state of this.states.values()) {
+            if (!state.opened || state.rows || state.inFlight) continue;
+            if (state.waiting === 'failed') {
+                if (state.retried) continue;
+                state.retried = true;
+            } else if (state.waiting !== 'indexing') {
+                continue;
+            }
+            again.push(state.node);
+        }
+        return again;
     }
 
     /**
@@ -176,7 +240,7 @@ export class ProjectContentsTree {
      * last; false leaves what was fetched alone (the Solution View repaints for many reasons).
      */
     solutionChanged(): boolean {
-        const now = this.source.projects().map(p => keyOf(p.projectPath)).sort();
+        const now = [...new Set(this.source.projects().map(p => keyOf(p.projectPath)))].sort();
         const before = [...this.states.keys()].sort();
         if (now.length === before.length && now.every((key, i) => key === before[i])) return false;
         this.states = new Map();

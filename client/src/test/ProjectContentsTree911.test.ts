@@ -1,6 +1,6 @@
 import * as assert from 'assert';
 import { ProjectContentsResult } from '../../../common/projectContents';
-import { ProjectContentsSource, ProjectContentsTree, ViewNode } from '../views/ProjectContentsTree';
+import { itemOf, openEntry, ProjectContentsSource, ProjectContentsTree, ViewNode } from '../views/ProjectContentsTree';
 
 /**
  * #911 - the Procedures and Classes view, as the rows it shows. The tree is built against the
@@ -178,11 +178,89 @@ suite('Procedures and Classes view (#911)', () => {
         source.answers.set(ALPHA, { status: 'indexing', procedures: [], classes: [] });
         source.answers.set(BETA, ready({ procedures: [entry('Main', 'main.clw', 3)] }));
         tree.roots();
-        assert.deepStrictEqual(tree.unsettled(), [], 'a project nobody opened is not waiting');
+        assert.deepStrictEqual(tree.toAskAgain(), [], 'a project nobody opened is not waiting');
         await tree.children(project(tree, 'Alpha'));
         await tree.children(project(tree, 'beta'));
+        assert.deepStrictEqual(labels(tree.toAskAgain()), ['Alpha']);
+        assert.deepStrictEqual(labels(tree.toAskAgain()), ['Alpha'], 'an indexing project is asked on every repaint');
+    });
+
+    test('a project whose request failed is asked again once, not on every repaint', async () => {
         await tree.children(project(tree, 'gamma')); // the request fails
-        assert.deepStrictEqual(labels(tree.unsettled()).sort(), ['Alpha', 'gamma']);
+        assert.deepStrictEqual(labels(tree.toAskAgain()), ['gamma'], 'one retry');
+        await tree.children(project(tree, 'gamma')); // and fails again
+        assert.deepStrictEqual(tree.toAskAgain(), [], 'no second retry from a repaint');
+        assert.deepStrictEqual(tree.toAskAgain(), []);
+        assert.deepStrictEqual(source.asked, [GAMMA, GAMMA]);
+    });
+
+    test('a failed project is asked again on its own change notice, and may then retry once more', async () => {
+        await tree.children(project(tree, 'gamma'));
+        tree.toAskAgain();
+        await tree.children(project(tree, 'gamma'));
+        assert.deepStrictEqual(tree.toAskAgain(), []);
+
+        const stale = tree.projectChanged(GAMMA);
+        assert.strictEqual(stale, project(tree, 'gamma'));
+        await tree.children(stale!); // still failing
+        assert.deepStrictEqual(labels(tree.toAskAgain()), ['gamma']);
+    });
+
+    test('two projects whose paths differ only in spelling are one project', () => {
+        source.list = [
+            { name: 'Alpha', projectPath: ALPHA },
+            { name: 'Alpha', projectPath: 'c:/work/alpha/alpha.cwproj' },
+            { name: 'beta', projectPath: BETA }
+        ];
+        assert.deepStrictEqual(labels(tree.roots()), ['Alpha', 'beta']);
+        assert.strictEqual(tree.solutionChanged(), false, 'the same projects as were just listed');
+    });
+
+    test('a project renamed at the same path shows its new name and keeps what was fetched', async () => {
+        source.answers.set(ALPHA, BOTH);
+        await tree.children(project(tree, 'Alpha'));
+        source.list = source.list.map(p => p.projectPath === ALPHA ? { ...p, name: 'Omega' } : p);
+        assert.deepStrictEqual(labels(tree.roots()), ['beta', 'gamma', 'Omega']);
+        assert.strictEqual(project(tree, 'Omega').description, '1 class, 2 procedures');
+        assert.deepStrictEqual(source.asked, [ALPHA]);
+    });
+
+    test('a row as the editor shows it: icon, state, identity, and the command a click runs', async () => {
+        source.answers.set(ALPHA, BOTH);
+        const alpha = project(tree, 'Alpha');
+        const [classes] = await tree.children(alpha);
+        const [cls] = await tree.children(classes);
+        assert.deepStrictEqual(itemOf(cls), {
+            label: 'InvoiceWriter',
+            collapsible: 'collapsed',
+            description: 'invoice.inc',
+            tooltip: 'C:\\Work\\Src\\invoice.inc, line 8',
+            icon: 'symbol-class',
+            id: undefined,
+            command: { command: 'clarion.projectContents.open', title: 'Open', arguments: ['C:\\Work\\Src\\invoice.inc', 7] }
+        });
+        const projectItem = itemOf(alpha);
+        assert.strictEqual(projectItem.id, 'project:c:/work/alpha/alpha.cwproj');
+        assert.strictEqual(projectItem.command, undefined);
+        assert.strictEqual(projectItem.description, '1 class, 2 procedures');
+        assert.strictEqual(itemOf(classes).command, undefined);
+    });
+
+    test('opening an entry that cannot be opened says which file, and does not throw', async () => {
+        const errors: string[] = [];
+        const opened: [string, number][] = [];
+        await openEntry('C:\\Work\\Src\\orders.clw', 41, {
+            open: async (filePath, line) => { opened.push([filePath, line]); },
+            showError: text => { errors.push(text); }
+        });
+        assert.deepStrictEqual(opened, [['C:\\Work\\Src\\orders.clw', 41]]);
+        assert.strictEqual(errors.length, 0);
+
+        await openEntry('C:\\Work\\Src\\gone.clw', 3, {
+            open: async () => { throw new Error('cannot open file'); },
+            showError: text => { errors.push(text); }
+        });
+        assert.deepStrictEqual(errors, ['Could not open C:\\Work\\Src\\gone.clw']);
     });
 
     test('a different solution starts again; the same one keeps what was fetched', async () => {

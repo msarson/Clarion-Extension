@@ -1,6 +1,6 @@
 import { commands, window, window as vscodeWindow, workspace, ExtensionContext, TreeView, Range, Uri } from 'vscode';
 import { ProjectContentsViewProvider } from './ProjectContentsViewProvider';
-import { OPEN_ENTRY_COMMAND, PROJECT_CONTENTS_VIEW_ID } from './ProjectContentsTree';
+import { OPEN_ENTRY_COMMAND, openEntry, PROJECT_CONTENTS_VIEW_ID } from './ProjectContentsTree';
 import { SolutionTreeDataProvider } from '../SolutionTreeDataProvider';
 import { StructureViewProvider } from './StructureViewProvider';
 import { StatusViewProvider } from '../StatusViewProvider';
@@ -225,9 +225,13 @@ export function createProjectContentsView(context: ExtensionContext): ProjectCon
     if (globalProjectContentsProvider) return globalProjectContentsProvider;
     const provider = new ProjectContentsViewProvider();
     context.subscriptions.push(
+        provider,
         vscodeWindow.createTreeView(PROJECT_CONTENTS_VIEW_ID, { treeDataProvider: provider, showCollapseAll: true }),
-        commands.registerCommand(OPEN_ENTRY_COMMAND, (filePath: string, line: number) =>
-            vscodeWindow.showTextDocument(Uri.file(filePath), { selection: new Range(line, 0, line, 0) }))
+        commands.registerCommand(OPEN_ENTRY_COMMAND, (filePath: string, line: number) => openEntry(filePath, line, {
+            open: (file, at) => vscodeWindow.showTextDocument(Uri.file(file), { selection: new Range(at, 0, at, 0) }),
+            showError: text => { void vscodeWindow.showErrorMessage(text); }
+        })),
+        { dispose: () => { globalProjectContentsProvider = undefined; } }
     );
     // The Solution View repaints whenever the solution it shows may have moved; this view starts
     // again only when the projects themselves differ.

@@ -1,9 +1,9 @@
 import * as path from 'path';
-import { Event, EventEmitter, ThemeIcon, TreeDataProvider, TreeItem, TreeItemCollapsibleState } from 'vscode';
+import { Disposable, Event, EventEmitter, ThemeIcon, TreeDataProvider, TreeItem, TreeItemCollapsibleState } from 'vscode';
 import { PROJECT_CONTENTS_REQUEST, ProjectContentsParams, ProjectContentsResult } from '../../../common/projectContents';
 import { getLanguageClient, isClientReady } from '../LanguageClientManager';
 import { SolutionCache } from '../SolutionCache';
-import { OPEN_ENTRY_COMMAND, ProjectContentsSource, ProjectContentsTree, ViewNode } from './ProjectContentsTree';
+import { itemOf, ProjectContentsSource, ProjectContentsTree, ViewNode } from './ProjectContentsTree';
 
 /** The open solution's projects, and the server's `clarion/projectContents` (#910). */
 export const liveProjectContentsSource: ProjectContentsSource = {
@@ -23,25 +23,29 @@ const COLLAPSIBLE = {
     expanded: TreeItemCollapsibleState.Expanded
 };
 
-/** The Procedures and Classes view (#911): ProjectContentsTree's rows as tree items. */
-export class ProjectContentsViewProvider implements TreeDataProvider<ViewNode> {
+/**
+ * The Procedures and Classes view (#911): ProjectContentsTree's rows as tree items. What a row
+ * shows and what the view asks for are decided in ProjectContentsTree, where they are tested.
+ */
+export class ProjectContentsViewProvider implements TreeDataProvider<ViewNode>, Disposable {
     private readonly changed = new EventEmitter<ViewNode | undefined>();
     readonly onDidChangeTreeData: Event<ViewNode | undefined> = this.changed.event;
     private readonly tree: ProjectContentsTree;
+    private readonly repaints = new Set<ReturnType<typeof setTimeout>>();
+    private disposed = false;
 
     constructor(source: ProjectContentsSource = liveProjectContentsSource) {
         this.tree = new ProjectContentsTree(source);
     }
 
     getTreeItem(node: ViewNode): TreeItem {
-        const item = new TreeItem(node.label, COLLAPSIBLE[node.collapsible]);
-        item.description = node.description;
-        item.tooltip = node.tooltip;
-        if (node.icon) item.iconPath = new ThemeIcon(node.icon);
-        if (node.projectKey) item.id = `project:${node.projectKey}`;
-        if (node.target) {
-            item.command = { command: OPEN_ENTRY_COMMAND, title: 'Open', arguments: [node.target.filePath, node.target.line] };
-        }
+        const shown = itemOf(node);
+        const item = new TreeItem(shown.label, COLLAPSIBLE[shown.collapsible]);
+        item.description = shown.description;
+        item.tooltip = shown.tooltip;
+        item.id = shown.id;
+        item.command = shown.command;
+        if (shown.icon) item.iconPath = new ThemeIcon(shown.icon);
         return item;
     }
 
@@ -51,25 +55,45 @@ export class ProjectContentsViewProvider implements TreeDataProvider<ViewNode> {
         const rows = await this.tree.children(node);
         // A project's counts are known only once it has answered: repaint its own row. Its rows
         // are kept by then, so the repaint asks the server nothing.
-        if (node.kind === 'project' && node.description !== before) setTimeout(() => this.changed.fire(node), 0);
+        if (node.kind === 'project' && node.description !== before) this.repaintSoon(node);
         return rows;
+    }
+
+    /** After the editor has taken the rows it is waiting for, not while it is asking. */
+    private repaintSoon(node: ViewNode): void {
+        if (this.disposed) return;
+        const timer = setTimeout(() => {
+            this.repaints.delete(timer);
+            this.changed.fire(node);
+        }, 0);
+        this.repaints.add(timer);
     }
 
     /** `clarion/projectContentsChanged`: repaint that project's node and nothing else. */
     projectChanged(projectPath: string): void {
+        if (this.disposed) return;
         const node = this.tree.projectChanged(projectPath);
         if (node) this.changed.fire(node);
     }
 
     /**
-     * The solution may have changed: start again only if its projects did. Otherwise ask again
-     * for the projects still showing the indexing row, which a late solution load can leave behind.
+     * The Solution View repainted. Start again only if the solution's projects changed;
+     * otherwise ask again for the projects the tree names (those still indexing, and a failed
+     * one once), which a late solution load can leave behind.
      */
     solutionChanged(): void {
+        if (this.disposed) return;
         if (this.tree.solutionChanged()) {
             this.changed.fire(undefined);
             return;
         }
-        for (const node of this.tree.unsettled()) this.changed.fire(node);
+        for (const node of this.tree.toAskAgain()) this.changed.fire(node);
+    }
+
+    dispose(): void {
+        this.disposed = true;
+        for (const timer of this.repaints) clearTimeout(timer);
+        this.repaints.clear();
+        this.changed.dispose();
     }
 }
