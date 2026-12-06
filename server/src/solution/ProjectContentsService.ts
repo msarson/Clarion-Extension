@@ -8,6 +8,7 @@ import {
 import { IndexedEntry, IndexedProjectContents, ProjectContentsIndex } from '../utils/ProjectContentsIndex';
 import { StructureDeclarationIndexer } from '../utils/StructureDeclarationIndexer';
 import { toFsPath } from '../utils/UriUtils';
+import { SolutionManager } from './solutionManager';
 
 /** The part of the project contents index the service uses. */
 export interface ProjectContentsSource {
@@ -40,6 +41,9 @@ interface Asked {
 const DEFAULT_DEBOUNCE_MS = 300;
 // A list is built again when the index was cleared under it; this many times, then `indexing`.
 const MAX_BUILDS_PER_REQUEST = 3;
+// How long an announced solution is waited for when no load begins. The server gives an
+// announced solution the same minute before it stops deferring diagnostics for it.
+const ANNOUNCEMENT_LIMIT_MS = 60_000;
 
 const empty = (status: ProjectContentsResult['status']): ProjectContentsResult => ({ status, procedures: [], classes: [] });
 const copy = (e: IndexedEntry): ProjectContentsEntry => ({ name: e.name, filePath: e.filePath, line: e.line });
@@ -48,12 +52,24 @@ const place = (e: { filePath: string; line: number }) => `${e.filePath.toLowerCa
 /** The part of the declaration index the class lookup uses. */
 export type ClassDeclarationSource = Pick<StructureDeclarationIndexer, 'find' | 'isIndexed'>;
 
+/**
+ * The CLASS declarations of this name in the index built for the project's own folder: the
+ * files its redirection reaches. `find` answers from any other project's index when this
+ * folder has none, and that is another project's class, so no index means no declaration.
+ */
 export function classDeclarationsIn(indexer: ClassDeclarationSource, className: string, projectDir: string): { filePath: string; line: number }[] {
-    return indexer.find(className, projectDir);
+    if (!indexer.isIndexed(projectDir)) return [];
+    return indexer.find(className, projectDir)
+        .filter(d => d.structureType === 'CLASS')
+        .map(d => ({ filePath: d.filePath, line: d.line }));
 }
 
 function declaredClasses(className: string, projectPath: string): { filePath: string; line: number }[] {
-    return classDeclarationsIn(StructureDeclarationIndexer.getInstance(), className, path.dirname(toFsPath(projectPath)));
+    // The index is keyed by the folder as the solution spells it, so take it from the project.
+    const wanted = toFsPath(projectPath).toLowerCase();
+    const project = SolutionManager.getInstance()?.solution?.projects
+        ?.find(p => path.join(p.path, p.filename).toLowerCase() === wanted);
+    return project ? classDeclarationsIn(StructureDeclarationIndexer.getInstance(), className, project.path) : [];
 }
 
 /**
@@ -81,14 +97,23 @@ export class ProjectContentsService {
     private readonly findClassDeclarations: NonNullable<ProjectContentsServiceOptions['findClassDeclarations']>;
     private readonly debounceMs: number;
 
-    /** Keyed by the project file's path, lower-cased. */
+    private readonly now: () => number;
+
+    /**
+     * Keyed by the project file's path, lower-cased. An entry lives until a comparison finds
+     * the solution no longer holds its project; a client that asks again is followed again.
+     */
     private asked: Map<string, Asked> = new Map();
-    /** A solution is on its way: nothing can be listed, and nothing is compared, until it lands. */
-    private pending = false;
+    /** The loads running now: two `clarion/updatePaths` can overlap, and the wait ends with the last. */
+    private loads = 0;
+    /** When a solution was announced that no load has begun for yet. */
+    private announcedAt: number | undefined;
     /** Moves on whenever the index is cleared or a project forgotten: an answer built before is dropped. */
     private generation = 0;
     /** The projects to compare in the next pass. */
     private due: Set<string> = new Set();
+    /** Projects a pass gave up on while an announced solution was awaited; see comparePass. */
+    private held: Set<string> = new Set();
     private timer: ReturnType<typeof setTimeout> | undefined;
     private pass: Promise<void> = Promise.resolve();
 
@@ -96,6 +121,13 @@ export class ProjectContentsService {
         this.index = options.index ?? ProjectContentsIndex.getInstance();
         this.findClassDeclarations = options.findClassDeclarations ?? declaredClasses;
         this.debounceMs = options.debounceMs ?? DEFAULT_DEBOUNCE_MS;
+        this.now = options.now ?? Date.now;
+    }
+
+    /** A solution is on its way: nothing can be listed, and nothing is compared, until it lands. */
+    private get pending(): boolean {
+        if (this.loads > 0) return true;
+        return this.announcedAt !== undefined && this.now() - this.announcedAt < ANNOUNCEMENT_LIMIT_MS;
     }
 
     public static getInstance(): ProjectContentsService {
@@ -125,16 +157,34 @@ export class ProjectContentsService {
         return empty('indexing');
     }
 
-    /** A solution is on its way (`clarion/solutionPending`, or a `clarion/updatePaths` begun). */
+    /**
+     * `clarion/solutionPending`: the client has a solution configured and will load it. The
+     * load itself is `loadStarted` ... `solutionLoaded`; this covers the time before it.
+     *
+     * The client does not always follow it with a load: a remembered solution whose Clarion
+     * version is missing or no longer registered waits for the user to pick one, and a
+     * solution with a setting missing is not loaded at all. So the announcement is believed
+     * for a minute and no longer. No timer runs: a project told
+     * `indexing` in that minute is told nothing when it passes, and learns the answer when it
+     * is asked about again or a load ends, which announces every asked project.
+     */
     solutionPending(): void {
-        this.pending = true;
+        this.announcedAt = this.now();
     }
 
-    loadStarted(): void {}
+    /** A `clarion/updatePaths` began: the announced load, if one was announced. */
+    loadStarted(): void {
+        this.loads++;
+        this.announcedAt = undefined;
+    }
 
-    /** The load ended, with a solution or without one: every asked project is compared. */
+    /**
+     * A load ended, with a solution or without one. When it was the last one running, the
+     * index is dropped and every asked project is compared.
+     */
     solutionLoaded(): void {
-        this.pending = false;
+        if (this.loads > 0) this.loads--;
+        if (this.loads > 0) return;
         this.reset();
     }
 
@@ -183,6 +233,8 @@ export class ProjectContentsService {
     private schedule(keys: Iterable<string>): void {
         for (const key of keys) this.due.add(key);
         if (this.due.size === 0) return;
+        for (const key of this.held) this.due.add(key);
+        this.held.clear();
         if (this.timer) clearTimeout(this.timer);
         this.timer = setTimeout(() => {
             this.timer = undefined;
@@ -196,12 +248,25 @@ export class ProjectContentsService {
         this.pass = this.pass.then(() => this.comparePass()).catch(() => undefined);
     }
 
+    /**
+     * Compares each due project's fresh answer with the last one given.
+     *
+     * A pass that finds a solution on its way abandons its keys, the ones it has not reached
+     * included. That loses nothing while a load runs: `solutionLoaded` schedules every asked
+     * project when the last load ends, whatever was due before, which is also why
+     * `declarationIndexReady`, a save or a project file change arriving during a load need no
+     * memory of their own. An announcement no load follows has no such end, so the keys
+     * abandoned for it are held and join the next pass that is scheduled.
+     */
     private async comparePass(): Promise<void> {
         const keys = [...this.due];
         this.due.clear();
-        for (const key of keys) {
-            // While a solution loads there is nothing to compare; its landing schedules them all.
-            if (this.pending) return;
+        for (let i = 0; i < keys.length; i++) {
+            if (this.pending) {
+                if (this.loads === 0) for (const key of keys.slice(i)) this.held.add(key);
+                return;
+            }
+            const key = keys[i];
             const before = this.asked.get(key);
             if (!before) continue;
             const generation = this.generation;
@@ -211,11 +276,15 @@ export class ProjectContentsService {
             } catch {
                 continue;
             }
-            // Cleared while it was built: whatever cleared it scheduled this project again.
+            // Cleared while it was built: whatever cleared it scheduled this project again. A
+            // load that began meanwhile will schedule it when it ends.
             if (generation !== this.generation || this.pending) continue;
             const asked = this.asked.get(key);
             if (!asked) continue;
             const served = JSON.stringify(this.shape(contents, asked.projectPath));
+            // The solution no longer holds the project: said once, to a view still showing it,
+            // and then forgotten. Nothing more is sent for it unless it is asked about again.
+            if (!contents) this.asked.delete(key);
             if (served === asked.served) continue;
             asked.served = served;
             this.onChanged?.(asked.projectPath);
@@ -225,12 +294,30 @@ export class ProjectContentsService {
     /**
      * The index's lists in the served shape: a class local to a procedure goes under that
      * procedure, at its CLASS line; the others are located at their declaration when the
-     * declaration index has one, otherwise at their first listed method body.
+     * declaration index has one outside any procedure, otherwise at the first of their method
+     * bodies in name order.
+     *
+     * In a source file, data declared before the first PROCEDURE statement belongs to the
+     * module and anything declared after it to a procedure (the help's MEMBER page). So a
+     * declaration in one of this project's files, below that file's first body, is some
+     * procedure's own class of the same name and not this one.
      */
     private shape(contents: IndexedProjectContents | null, projectPath: string): ProjectContentsResult {
         if (!contents) return empty('unknownProject');
         const procedures: ProjectContentsProcedure[] = contents.procedures.map(copy);
         const procedureAt = new Map(procedures.map(p => [place(p), p]));
+        const firstBody = new Map<string, number>();
+        const body = (e: IndexedEntry) => {
+            const file = e.filePath.toLowerCase();
+            const first = firstBody.get(file);
+            if (first === undefined || e.line < first) firstBody.set(file, e.line);
+        };
+        contents.procedures.forEach(body);
+        for (const cls of contents.classes) cls.methods.forEach(body);
+        const outsideAnyProcedure = (d: { filePath: string; line: number }) => {
+            const first = firstBody.get(d.filePath.toLowerCase());
+            return first === undefined || d.line < first;
+        };
         const classes: ProjectContentsClass[] = [];
         // Both lists arrive sorted by name, so the classes stay sorted wherever they are put.
         for (const cls of contents.classes) {
@@ -243,7 +330,7 @@ export class ProjectContentsService {
                 else classes.push(local);
                 continue;
             }
-            const at = this.findClassDeclarations(cls.name, projectPath)[0] ?? methods[0];
+            const at = this.findClassDeclarations(cls.name, projectPath).find(outsideAnyProcedure) ?? methods[0];
             classes.push({ name: cls.name, filePath: at.filePath, line: at.line, methods });
         }
         return { status: 'ready', procedures, classes };

@@ -2173,8 +2173,9 @@ connection.onNotification('clarion/updatePaths', async (params: {
     const startTime = performance.now();
     logger.info(`🕒 Starting solution initialization`);
     // #910: until this load ends the project lists answer `indexing`; the `finally` below ends it
-    // on every way out, with a solution or without one.
-    tellProjectContents(service => service.solutionPending());
+    // on every way out, with a solution or without one. Loads are counted, so one that overlaps
+    // another does not end the wait early.
+    tellProjectContents(service => service.loadStarted());
     
     try {
         // Update server settings
@@ -3118,7 +3119,7 @@ connection.onRequest('clarion/removeSourceFile', async (params: { projectGuid: s
             // Rebuild the solution to reflect the changes
             try {
                 globalSolution = await buildClarionSolution();
-                tellProjectContents(service => service.solutionLoaded()); // #910
+                tellProjectContents(service => service.projectFilesChanged()); // #910: a source list changed
                 logger.info(`✅ Solution rebuilt successfully after removing source file`);
             } catch (buildError: any) {
                 logger.error(`❌ Error rebuilding solution after removing source file: ${buildError.message || buildError}`);
@@ -3160,7 +3161,7 @@ connection.onRequest('clarion/addSourceFile', async (params: { projectGuid: stri
             // Rebuild the solution to reflect the changes
             try {
                 globalSolution = await buildClarionSolution();
-                tellProjectContents(service => service.solutionLoaded()); // #910
+                tellProjectContents(service => service.projectFilesChanged()); // #910: a source list changed
                 logger.info(`✅ Solution rebuilt successfully after adding source file`);
             } catch (buildError: any) {
                 logger.error(`❌ Error rebuilding solution after adding source file: ${buildError.message || buildError}`);
@@ -3224,7 +3225,7 @@ connection.onRequest('clarion/addModuleWithProcedure', async (params: {
         if (result.success) {
             try {
                 globalSolution = await buildClarionSolution();
-                tellProjectContents(service => service.solutionLoaded()); // #910
+                tellProjectContents(service => service.projectFilesChanged()); // #910: a source list changed
             } catch (buildError: any) {
                 logger.error(`❌ Error rebuilding solution after addModuleWithProcedure: ${buildError.message || buildError}`);
             }

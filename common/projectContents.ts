@@ -30,7 +30,8 @@ export interface ProjectContentsEntry {
 
 /**
  * A class's own `filePath`/`line` is its CLASS declaration when the declaration index has one,
- * otherwise its first method implementation.
+ * otherwise the first of its method implementations in name order (`methods[0]`), which need
+ * not be the first in any file.
  *
  * For a class declared in a procedure (see {@link ProjectContentsProcedure.classes}) they are
  * its CLASS line, in the file that declares it: normally the procedure's own file.
