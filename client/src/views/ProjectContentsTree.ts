@@ -193,6 +193,7 @@ export class ProjectContentsTree {
         const rows = projectRows(result);
         if (generation === state.generation) {
             state.waiting = undefined;
+            state.retried = false; // an answer earns a later failure its one retry
             state.rows = rows;
             state.node.description = countsText(result);
         }

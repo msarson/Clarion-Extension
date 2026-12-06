@@ -206,6 +206,19 @@ suite('Procedures and Classes view (#911)', () => {
         assert.deepStrictEqual(labels(tree.toAskAgain()), ['gamma']);
     });
 
+    test('a project that answered after its retry has a retry again when it next fails', async () => {
+        await tree.children(project(tree, 'gamma')); // fails
+        assert.deepStrictEqual(labels(tree.toAskAgain()), ['gamma']);
+        source.answers.set(GAMMA, ready({ procedures: [entry('Main', 'main.clw', 3)] }));
+        await tree.children(project(tree, 'gamma')); // the retry answers
+        assert.deepStrictEqual(tree.toAskAgain(), [], 'an answered project is not waiting');
+
+        source.answers.delete(GAMMA);
+        await tree.children(tree.projectChanged(GAMMA)!); // fails again
+        assert.deepStrictEqual(labels(tree.toAskAgain()), ['gamma']);
+        assert.deepStrictEqual(tree.toAskAgain(), []);
+    });
+
     test('two projects whose paths differ only in spelling are one project', () => {
         source.list = [
             { name: 'Alpha', projectPath: ALPHA },

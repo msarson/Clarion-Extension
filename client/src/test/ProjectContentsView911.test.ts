@@ -38,6 +38,7 @@ suite('Procedures and Classes view contribution (#911)', () => {
         const manager = source('views', 'ViewManager.ts');
         assert.ok(/createTreeView\(PROJECT_CONTENTS_VIEW_ID/.test(manager), 'ViewManager creates the tree view');
         assert.ok(/subscriptions\.push\(\s*provider,/.test(manager), 'the provider is disposed with the extension');
+        assert.ok(/dispose: \(\) => \{ globalProjectContentsProvider = undefined; \}/.test(manager), 'a disposed provider is not kept for the next activation');
         assert.ok(/registerCommand\(OPEN_ENTRY_COMMAND/.test(manager), 'ViewManager registers the open command');
         assert.strictEqual(OPEN_ENTRY_COMMAND, 'clarion.projectContents.open');
     });
