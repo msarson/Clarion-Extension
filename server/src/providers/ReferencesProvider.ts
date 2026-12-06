@@ -1724,7 +1724,7 @@ export class ReferencesProvider {
         // (ThisGPF in 40 apps) cross-match. All-projects remains only as the
         // last resort when the owning project can't be determined.
         const solutionManager = SolutionManager.getInstance();
-        const ownProject = solutionManager?.findProjectForFile?.(path.basename(docFsPath));
+        const ownProject = solutionManager?.findProjectForFile?.(docFsPath); // #894: the full path, so a same-named file in another project is not taken
         const projects = ownProject ? [ownProject] : (solutionManager?.solution?.projects ?? []);
         for (const project of projects) {
             for (const sourceFile of project.sourceFiles) {
@@ -3570,7 +3570,7 @@ export class ReferencesProvider {
                 // above still returns early on its own terms.
                 if (!this.isMemberFile(symbolInfo.location.uri)) {
                     const declPath = decodeURIComponent(symbolInfo.location.uri.replace(/^file:\/\/\//i, '')).replace(/\//g, '\\');
-                    let program = solutionManager?.findProjectForFile?.(path.basename(declPath));
+                    let program = solutionManager?.findProjectForFile?.(declPath); // #894: the full path, not the file name
                     // A MAP in an .inc the PROGRAM INCLUDEs in its global data is the PROGRAM's MAP
                     // too, but the .inc is rarely a project source file, so the lookup above misses
                     // it and the search stayed at the .inc, its MODULE target and its includers.
@@ -3657,7 +3657,7 @@ export class ReferencesProvider {
             // Global symbols are visible only within their own program unit (project) —
             // searching all 40 projects for a symbol declared in project X is wrong.
             const declPath = decodeURIComponent(symbolInfo.location.uri.replace(/^file:\/\/\//i, '')).replace(/\//g, '\\');
-            const declProject = solutionManager.findProjectForFile(path.basename(declPath));
+            const declProject = solutionManager.findProjectForFile(declPath); // #894: the full path, so a same-named file in another project is not taken
 
             if (declProject) {
                 for (const sourceFile of declProject.sourceFiles) {
