@@ -38,6 +38,12 @@ const baseRun = ['Base.Run PROCEDURE()', '  CODE', ''];
 const selfRun = ['Run PROCEDURE(Loc SELF)', '  CODE', '  LocalVar = 10', ''];
 // A method of the local class that declares a class of its own in its data section.
 const locRunWithInner = ['Loc.Run PROCEDURE()', 'Inner    CLASS', 'Go         PROCEDURE()', '         END', '  CODE', '  Inner.Go()', ''];
+// The same program with a module-level class that is also named Loc.
+const headWithLoc = member => [...head.slice(0, 8), 'Loc      CLASS', member, '         END', ...head.slice(8)];
+const locGo = ['Loc.Go PROCEDURE()', '  CODE', ''];
+const locRunPlain = ['Loc.Run PROCEDURE()', '  CODE', ''];
+// A procedure whose label holds a colon.
+const colonLabel = ['  PROGRAM', '  MAP', 'Fn:Co PROCEDURE()', '  END', '  CODE', '  Fn:Co()', '', 'Fn:Co PROCEDURE()', '  CODE', ''];
 
 // [name, what it asks, builds?, source]
 const CASES = [
@@ -57,6 +63,14 @@ const CASES = [
     ['selfParameterGlobal', 'Run PROCEDURE(Base SELF) for a module-level class', true, [...head, ...some(), ...locRun, ...other, 'Run PROCEDURE(Base SELF)', '  CODE', '']],
     ['classInMethodData', 'a class declared in a local method\'s data section', true, [...head, ...some(), ...locRunWithInner, 'Inner.Go PROCEDURE()', '  CODE', '', ...other, ...baseRun]],
     ['classInMethodDataUsesOuterLocal', '... whose method uses the outer procedure\'s local', true, [...head, ...some(), ...locRunWithInner, 'Inner.Go PROCEDURE()', '  CODE', '  LocalVar = 10', '', ...other, ...baseRun]],
+    ['moduleClassSameNameOtherMethod', 'a module-level Loc with a method Go, its body below the procedure that declares a local Loc', true, [...headWithLoc('Go         PROCEDURE()'), ...some(), ...locRun, ...other, ...locGo, ...baseRun]],
+    ['moduleClassSameNameBodyAbove', '... its body above that procedure', true, [...headWithLoc('Go         PROCEDURE()'), ...locGo, ...some(), ...locRun, ...other, ...baseRun]],
+    ['moduleClassSameNameSameMethod', 'a module-level Loc with a method Run too: local body, then a second Loc.Run', true, [...headWithLoc('Run        PROCEDURE()'), ...some(), ...locRun, ...other, ...locRunPlain, ...baseRun]],
+    ['moduleClassSameNameOtherMethodUsesLocal', '... and that body does not see the procedure\'s local', false, [...headWithLoc('Go         PROCEDURE()'), ...some(), ...locRun, ...other, 'Loc.Go PROCEDURE()', '  CODE', '  LocalVar = 10', '', ...baseRun]],
+    ['moduleClassSameNameSameMethodBothUseLocal', '... both bodies use the procedure\'s local', false, [...headWithLoc('Run        PROCEDURE()'), ...some(), ...locRun, ...other, ...locRun, ...baseRun]],
+    ['moduleClassSameNameSameMethodSwapped', '... the body using the procedure\'s local second', false, [...headWithLoc('Run        PROCEDURE()'), ...some(), ...locRunPlain, ...other, ...locRun, ...baseRun]],
+    ['moduleClassSameNameSameMethodAbove', '... the module-level body above the procedure', false, [...headWithLoc('Run        PROCEDURE()'), ...locRunPlain, ...some(), ...locRun, ...other, ...baseRun]],
+    ['colonInProcedureLabel', 'Fn:Co PROCEDURE: a colon in a procedure\'s label', true, colonLabel],
 ];
 
 const cwproj = name => `<?xml version="1.0" encoding="utf-8"?>

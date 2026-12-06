@@ -8,7 +8,7 @@ Issue #909. The project contents index lists a class declared in a procedure's d
 node test-programs/LocalClassTest/run.js --clarion=<Clarion install root>
 ```
 
-Sixteen builds, well under a minute. Run on Clarion 10 (10.0.12567) only.
+Twenty-four builds, about a minute. Run on Clarion 10 (10.0.12567) only.
 
 ## What the compiler says
 
@@ -17,8 +17,10 @@ Sixteen builds, well under a minute. Run on Clarion 10 (10.0.12567) only.
 - **Two procedures may each declare a class of the same name** when each one's methods come before the next declaration. Declaring the second before the first's methods are defined gives `Label duplicated, second used` and then `Ambiguous label` on the methods.
 - **`Run PROCEDURE(Loc SELF)`**, the form with a bare label and the class as a first parameter named SELF, is accepted for a local class (also after another procedure) and for a module-level one.
 - **A class may be declared in a local method's data section**, and its own methods see the outer procedure's locals.
+- **A module-level class and a local class may share a name** (warning `Label duplicated, second used`). A body below the procedure goes to the local class only for a method that class declares, and only the first such body: a method the local class does not declare, and a second body of one it does, are the module-level class's and do not see the procedure's locals. A module-level body placed above the procedure builds when the local class does not declare that method, and is `Ambiguous label` when it does.
+- **A procedure's label may hold a colon** (`Fn:Co PROCEDURE`), as the help's *Declaration and Statement Labels* page says of labels in general.
 
-Together: a method body belongs to the nearest procedure above it, in the same file, whose data section declares a class of that name. That is the rule `scanSourceForImplementations` (`server/src/utils/ProjectContentsIndex.ts`) follows. It does not track a class declared in a method's data section.
+Together: a method body belongs to the nearest procedure above it, in the same file, whose data section declares a class of that name with that method, one body per prototype. That is the rule `scanSourceForImplementations` (`server/src/utils/ProjectContentsIndex.ts`) follows. It does not track a class declared in a method's data section.
 
 ## Traps
 

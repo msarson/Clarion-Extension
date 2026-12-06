@@ -215,6 +215,94 @@ suite('scanSourceForImplementations: classes local to a procedure (#909)', () =>
             assert.ok(!('localClasses' in p), p.name);
         }
     });
+
+    // Compiler-verified (test-programs/LocalClassTest, the moduleClassSameName cases): the
+    // compiler accepts a local class named like a module-level one (with a warning). A body
+    // goes to the local class only for a method that class declares, and only one body per
+    // prototype; every other body of that name is the module-level class's.
+    test('a module-level class named like a local one keeps the bodies the local class does not declare', () => {
+        assert.deepStrictEqual(scanSourceForImplementations(SHADOWED_CLASS_SOURCE), [
+            { name: 'Owner', line: 5 },
+            { name: 'Run', line: 11, className: 'Loc', localTo: 5 },
+            { name: 'Other', line: 14 },
+            { name: 'Go', line: 17, className: 'Loc' },
+            { name: 'Run', line: 20, className: 'Loc' },
+        ]);
+    });
+
+    test('a local class that declares a method twice owns two bodies of it', () => {
+        const src = [
+            'Owner        PROCEDURE()',
+            'Loc            CLASS',
+            'Run              PROCEDURE()',
+            'run              FUNCTION(LONG n),LONG',
+            '               END',
+            '  CODE',
+            'Loc.Run      PROCEDURE()',
+            '  CODE',
+            'Loc.Run      PROCEDURE(LONG n)',
+            '  CODE',
+            'Loc.Run      PROCEDURE(STRING s)',     // a third: not the local class's
+            '  CODE',
+        ].join('\n');
+        assert.deepStrictEqual(scanSourceForImplementations(src).map(e => e.localTo), [undefined, 0, 0, undefined]);
+    });
+
+    test('an interface method of a local class is not declared in its body, and still names the procedure', () => {
+        const src = [
+            'Owner        PROCEDURE()',
+            'Loc            CLASS,IMPLEMENTS(IWorker)',
+            'Run              PROCEDURE()',
+            '               END',
+            '  CODE',
+            'Loc.IWorker.Work PROCEDURE()',
+            '  CODE',
+        ].join('\n');
+        assert.deepStrictEqual(scanSourceForImplementations(src)[1], { name: 'IWorker.Work', line: 5, className: 'Loc', localTo: 0 });
+    });
+});
+
+// A module-level class and a class local to a procedure, both named Loc.
+const SHADOWED_CLASS_SOURCE = [
+    "  MEMBER('app.clw')",
+    'Loc          CLASS',                           // line 1: module-level
+    'Go             PROCEDURE()',
+    'Run            PROCEDURE()',
+    '             END',
+    'Owner        PROCEDURE()',                     // line 5
+    'LocalVar       LONG',
+    'Loc            CLASS',                         // local to Owner, declares Run only
+    'Run              PROCEDURE()',
+    '               END',
+    '  CODE',
+    'Loc.Run      PROCEDURE()',                     // line 11: Owner's
+    '  CODE',
+    '',
+    'Other        PROCEDURE()',                     // line 14
+    '  CODE',
+    '',
+    'Loc.Go       PROCEDURE()',                     // line 17: the module-level class's
+    '  CODE',
+    '',
+    'Loc.Run      PROCEDURE()',                     // line 20: the module-level class's
+    '  CODE',
+].join('\r\n');
+
+suite('scanSourceForImplementations: a colon in a procedure label (#909)', () => {
+    // Help, Language Reference > 2 > Declaration and Statement Labels: a label may contain a
+    // colon, and a PROCEDURE's label is its name. Compiled in test-programs/LocalClassTest.
+    const src = ['  MEMBER()', '  MAP', 'Fn:Co PROCEDURE()', '  END', 'Fn:Co PROCEDURE()', '  CODE', 'Glo:Worker.Run PROCEDURE()', '  CODE'].join('\n');
+
+    test('a procedure or class whose label holds a colon is listed', () => {
+        assert.deepStrictEqual(scanSourceForImplementations(src), [
+            { name: 'Fn:Co', line: 4 },
+            { name: 'Run', line: 6, className: 'Glo:Worker' },
+        ]);
+    });
+
+    test('the default scan is unchanged: the MAP prototype and neither body (the declaration index caches it)', () => {
+        assert.deepStrictEqual(scanSourceForProcedures(src, 'C:\\x\\m.clw').map(p => [p.name, p.line]), [['Fn:Co', 2]]);
+    });
 });
 
 suite('ProjectContentsIndex: classes local to a procedure (#909)', () => {
@@ -280,13 +368,53 @@ suite('ProjectContentsIndex: classes local to a procedure (#909)', () => {
         await new ProjectContentsIndex(cacheDir).getContentsForFiles('P', [file]);
         const cacheFile = path.join(cacheDir, fs.readdirSync(cacheDir)[0]);
         const cached = JSON.parse(fs.readFileSync(cacheFile, 'utf8'));
-        assert.strictEqual(cached.version, 2, 'the entry shape changed with the local-class owner');
-        fs.writeFileSync(cacheFile, JSON.stringify({ ...cached, version: 1 }));
+        assert.strictEqual(cached.version, 3, 'which bodies a local class owns changed');
+        fs.writeFileSync(cacheFile, JSON.stringify({ ...cached, version: 2 }));
 
         const next = new ProjectContentsIndex(cacheDir);
         await next.getContentsForFiles('P', [file]);
         assert.strictEqual(next.lastBuildStats?.scanned, 1);
     });
+
+    test('a module-level class and a local class of one name are two entries, each with its own bodies', async () => {
+        const file = path.join(root, 'm.clw');
+        fs.writeFileSync(file, SHADOWED_CLASS_SOURCE);
+        const contents = await new ProjectContentsIndex(cacheDir).getContentsForFiles('P', [file]);
+
+        assert.deepStrictEqual(contents.classes, [
+            { name: 'Loc', localTo: { name: 'Owner', filePath: file, line: 5 }, methods: [{ name: 'Run', filePath: file, line: 11 }] },
+            { name: 'Loc', methods: [{ name: 'Go', filePath: file, line: 17 }, { name: 'Run', filePath: file, line: 20 }] },
+        ]);
+    });
+
+    // A cache file damaged by hand or by a torn write: each bad entry is rescanned.
+    for (const [what, damage] of [
+        ['no entries', (f: any) => { delete f.entries; }],
+        ['entries that are not a list', (f: any) => { f.entries = 5; }],
+        ['a modified time that is not a number', (f: any) => { f.mtimeMs = String(f.mtimeMs); }],
+        ['an entry without a name', (f: any) => { delete f.entries[0].name; }],
+        ['an entry whose class is not text', (f: any) => { f.entries[1].className = 7; }],
+        ['nothing but null', null],
+    ] as [string, ((f: any) => void) | null][]) {
+        test(`a cached file with ${what} is scanned again, the other reused`, async () => {
+            const bad = path.join(root, 'bad.clw');
+            const good = path.join(root, 'good.clw');
+            fs.writeFileSync(bad, LOCAL_CLASS_SOURCE);
+            fs.writeFileSync(good, SHADOWED_CLASS_SOURCE);
+            const first = await new ProjectContentsIndex(cacheDir).getContentsForFiles('P', [bad, good]);
+            const cacheFile = path.join(cacheDir, fs.readdirSync(cacheDir)[0]);
+            const cached = JSON.parse(fs.readFileSync(cacheFile, 'utf8'));
+            if (damage) damage(cached.files[bad.toLowerCase()]); else cached.files[bad.toLowerCase()] = null;
+            fs.writeFileSync(cacheFile, JSON.stringify(cached));
+
+            const next = new ProjectContentsIndex(cacheDir);
+            assert.deepStrictEqual(await next.getContentsForFiles('P', [bad, good]), first);
+            assert.deepStrictEqual(
+                { scanned: next.lastBuildStats?.scanned, reused: next.lastBuildStats?.reusedFromDisk },
+                { scanned: 1, reused: 1 }
+            );
+        });
+    }
 });
 
 suite('ProjectContentsIndex (#909)', () => {

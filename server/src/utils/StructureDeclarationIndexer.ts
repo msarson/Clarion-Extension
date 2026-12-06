@@ -155,10 +155,11 @@ export interface ProcedureDeclarationInfo {
     lineContent: string;
     /**
      * #909 — set by an implementations-only scan alone, on a procedure whose data section
-     * (its PROCEDURE line to its CODE) declares classes: their labels. Never in the default
-     * scan, whose output the declaration index caches.
+     * (its PROCEDURE line to its CODE) declares classes: each one's label and the labels of
+     * its method prototypes, one per prototype. Never in the default scan, whose output the
+     * declaration index caches.
      */
-    localClasses?: string[];
+    localClasses?: { name: string; methods: string[] }[];
 }
 
 /** Per-project index */
@@ -236,6 +237,12 @@ function countTrailingTerminators(t: string): number {
 // so both are procedure declarations.
 const PROCEDURE_PATTERN =
     /^([A-Za-z_][\w.]*)\s+(?:PROCEDURE|FUNCTION)\b(.*)$/i;
+// #909 — the same, with a colon allowed in the label (`Fn:Co PROCEDURE`), which is legal
+// (help: Declaration and Statement Labels; compiled in test-programs/LocalClassTest). Used by
+// the implementations-only scan alone: the default scan's output is cached by the declaration
+// index, so widening PROCEDURE_PATTERN itself needs a DISK_CACHE_VERSION bump.
+const IMPLEMENTATION_PATTERN =
+    /^([A-Za-z_][\w:.]*)\s+(?:PROCEDURE|FUNCTION)\b(.*)$/i;
 // #362 — MAP/MODULE prototype-context detection (shorthand procedure form).
 // MODULE('...') and a MAP structure both open a prototype context; inside it a
 // keyword-less `Name(...)` (or indented `Name PROCEDURE`) is a declaration.
@@ -517,6 +524,8 @@ export function scanSourceForProcedures(
     const structureStack: string[] = [];
     // #909 — the procedure whose data section the scan is in (implementations-only scans).
     let dataOwner: ProcedureDeclarationInfo | null = null;
+    // #909 — the local class whose body the scan is in, while it is open.
+    let openLocalClass: { name: string; methods: string[] } | null = null;
 
     for (let i = 0; i < lines.length; i++) {
         const rawLine = lines[i];
@@ -566,11 +575,13 @@ export function scanSourceForProcedures(
             while (closes-- > 0 && structureStack.length > 0) structureStack.pop();
             continue;
         }
+        if (structureStack.length === 0) openLocalClass = null;
         const typeMatch = TYPE_PATTERN.exec(t);
         if (typeMatch) {
             // #909 — a CLASS declared directly in a procedure's data section is local to it.
             if (dataOwner && atColumnZero && structureStack.length === 0 && typeMatch[2].toUpperCase() === 'CLASS') {
-                (dataOwner.localClasses ??= []).push(typeMatch[1]);
+                openLocalClass = { name: typeMatch[1], methods: [] };
+                (dataOwner.localClasses ??= []).push(openLocalClass);
             }
             structureStack.push(typeMatch[2].toUpperCase());
             // `Rec GROUP,PRE(R1).` — opens and closes on the same line.
@@ -585,6 +596,11 @@ export function scanSourceForProcedures(
         // itself — a `LastField LONG.` or `Done PROCEDURE().` line is still
         // INSIDE the class it terminates, so `inClassOrInterface` above is
         // deliberately the pre-pop snapshot used to classify THIS line.
+        // #909 — a member prototype of the local class being read: one label per prototype.
+        if (openLocalClass && atColumnZero && structureStack.length === 1) {
+            const member = IMPLEMENTATION_PATTERN.exec(t);
+            if (member) openLocalClass.methods.push(member[1]);
+        }
         if (structureStack.length > 0) {
             let closes = countTrailingTerminators(t);
             while (closes-- > 0 && structureStack.length > 0) structureStack.pop();
@@ -597,7 +613,7 @@ export function scanSourceForProcedures(
         // #909 — inside a MAP/MODULE the same form is a prototype, which an
         // implementations-only scan leaves out.
         if (atColumnZero && !inClassOrInterface && !(options.implementationsOnly && mapDepth > 0)) {
-            const m = PROCEDURE_PATTERN.exec(t);
+            const m = (options.implementationsOnly ? IMPLEMENTATION_PATTERN : PROCEDURE_PATTERN).exec(t);
             if (m) {
                 const name = m[1];
                 const found: ProcedureDeclarationInfo = {

@@ -5,6 +5,7 @@ import * as path from 'path';
 import { SolutionManager } from '../solution/solutionManager';
 import LoggerManager from '../logger';
 import { readSourceTextAsync } from './SourceText';
+import { toFsPath } from './UriUtils';
 import { scanSourceForProcedures } from './StructureDeclarationIndexer';
 
 const logger = LoggerManager.getLogger('ProjectContentsIndex');
@@ -31,8 +32,9 @@ const perfLogger = LoggerManager.getLogger('ProjectContentsIndex.Perf', 'perf');
  * Bump CACHE_VERSION whenever ImplementationEntry or the scan's semantics change: the
  * modified time says the file did not change, not that the scanner did not.
  */
-// v2: a method of a class declared inside a procedure carries that procedure (localTo).
-const CACHE_VERSION = 2;
+// The cache file is `{ version, project, files }`, where `files` maps a lower-cased path to
+// `{ mtimeMs, entries }` and each entry is an ImplementationEntry.
+const CACHE_VERSION = 3;
 /** The cache family: `%TEMP%\clarion-extension-projectcontents` (SourceText lists it as source-derived). */
 export const PROJECT_CONTENTS_CACHE_FAMILY = 'projectcontents';
 const BATCH_SIZE = 64;
@@ -119,25 +121,56 @@ const SELF_PARAMETER = /^\(\s*([A-Za-z_][\w:]*)\s+SELF\s*[,)]/i;
  * way, so no procedure in between ends the search. Two procedures may declare the same class
  * name only when each one's methods come before the next declaration, which is what makes
  * the nearest one the owner.
+ *
+ * A module-level class may share a local class's name (the compiler warns and builds). A
+ * body then goes to the local class only for a method that class declares, one body per
+ * prototype in file order; any other body of that name is the module-level class's. An
+ * interface method (`Class.Interface.Method`) is not declared in the class body, so it goes
+ * to the local class whenever there is one.
  */
 export function scanSourceForImplementations(source: string): ImplementationEntry[] {
     const entries: ImplementationEntry[] = [];
-    // Class name (lower-cased) → the line of the nearest procedure above that declares it.
-    const owners = new Map<string, number>();
+    // Class name (lower-cased) → the nearest procedure above that declares it, and how many
+    // bodies each of the class's methods (lower-cased) is still owed.
+    const owners = new Map<string, { line: number; owed: Map<string, number> }>();
     for (const p of scanSourceForProcedures(source, '', { implementationsOnly: true })) {
         const dot = p.name.indexOf('.');
         const className = dot > 0 ? p.name.substring(0, dot) : SELF_PARAMETER.exec(p.signature)?.[1];
         if (className === undefined) {
-            for (const local of p.localClasses ?? []) owners.set(local.toLowerCase(), p.line);
+            for (const local of p.localClasses ?? []) {
+                const owed = new Map<string, number>();
+                for (const method of local.methods) owed.set(method.toLowerCase(), (owed.get(method.toLowerCase()) ?? 0) + 1);
+                owners.set(local.name.toLowerCase(), { line: p.line, owed });
+            }
             entries.push({ name: p.name, line: p.line });
             continue;
         }
         const entry: ImplementationEntry = { name: dot > 0 ? p.name.substring(dot + 1) : p.name, line: p.line, className };
         const owner = owners.get(className.toLowerCase());
-        if (owner !== undefined) entry.localTo = owner;
+        if (owner) {
+            const method = entry.name.toLowerCase();
+            const owed = owner.owed.get(method) ?? 0;
+            if (method.includes('.')) entry.localTo = owner.line;
+            else if (owed > 0) { entry.localTo = owner.line; owner.owed.set(method, owed - 1); }
+        }
         entries.push(entry);
     }
     return entries;
+}
+
+function isImplementationEntry(value: unknown): value is ImplementationEntry {
+    const e = value as ImplementationEntry | null;
+    return typeof e === 'object' && e !== null
+        && typeof e.name === 'string' && typeof e.line === 'number'
+        && (e.className === undefined || typeof e.className === 'string')
+        && (e.localTo === undefined || typeof e.localTo === 'number');
+}
+
+/** A cache entry as written by saveDiskCache; anything else is dropped so its file is scanned again. */
+function isCachedFile(value: unknown): value is CachedFile {
+    const f = value as CachedFile | null;
+    return typeof f === 'object' && f !== null
+        && typeof f.mtimeMs === 'number' && Array.isArray(f.entries) && f.entries.every(isImplementationEntry);
 }
 
 function byName<T extends { name: string }>(items: T[]): T[] {
@@ -169,12 +202,6 @@ export class ProjectContentsIndex {
         return path.join(project.path, project.filename);
     }
 
-    private static normalize(projectPath: string): string {
-        let p = projectPath;
-        try { p = decodeURIComponent(p); } catch { /* leave as-is if malformed */ }
-        return path.normalize(p.replace(/^file:\/\/\/?/i, ''));
-    }
-
     /**
      * What a project implements. `projectPath` is its project file (the `.cwproj`), since
      * several projects can share one folder. Null when no solution is loaded or the solution
@@ -182,7 +209,7 @@ export class ProjectContentsIndex {
      * after invalidateProject.
      */
     async getProjectContents(projectPath: string): Promise<ProjectContents | null> {
-        const wanted = ProjectContentsIndex.normalize(projectPath).toLowerCase();
+        const wanted = toFsPath(projectPath).toLowerCase();
         const project = SolutionManager.getInstance()?.solution?.projects
             ?.find(p => ProjectContentsIndex.projectFileOf(p).toLowerCase() === wanted);
         if (!project) return null;
@@ -239,7 +266,7 @@ export class ProjectContentsIndex {
      * which lists may have moved.
      */
     invalidateFile(filePath: string): string[] {
-        const file = ProjectContentsIndex.normalize(filePath).toLowerCase();
+        const file = toFsPath(filePath).toLowerCase();
         const affected: string[] = [];
         for (const state of this.projects.values()) {
             if (!state.fileSet.has(file)) continue;
@@ -251,7 +278,7 @@ export class ProjectContentsIndex {
 
     /** A project's source list changed: forget it, so the next ask reads the list again. */
     invalidateProject(projectPath: string): void {
-        const k = ProjectContentsIndex.normalize(projectPath).toLowerCase();
+        const k = toFsPath(projectPath).toLowerCase();
         this.projects.delete(k);
         this.pending.delete(k);
     }
@@ -358,6 +385,10 @@ export class ProjectContentsIndex {
         try {
             const parsed = JSON.parse(await fs.promises.readFile(this.diskCachePath(projectKey), 'utf8')) as CacheFile;
             if (parsed?.version !== CACHE_VERSION || typeof parsed.files !== 'object' || parsed.files === null) return null;
+            // A damaged entry would otherwise be served for as long as its file's time matches.
+            for (const [file, cached] of Object.entries(parsed.files)) {
+                if (!isCachedFile(cached)) delete parsed.files[file];
+            }
             return parsed;
         } catch {
             return null; // missing or corrupt: a full scan

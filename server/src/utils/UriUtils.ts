@@ -40,6 +40,18 @@ export function toCanonicalUri(pathOrUri: string): string {
         : pathToCanonicalUri(pathOrUri);
 }
 
+/**
+ * #909 — the reverse of toCanonicalUri: the OS path of a value that may be a path already or
+ * a `file:///` URI in any spelling. Only a URI is percent-decoded (a path may hold a `%`);
+ * a malformed escape leaves it undecoded.
+ */
+export function toFsPath(pathOrUri: string): string {
+    if (!/^file:\/\//i.test(pathOrUri)) return path.normalize(pathOrUri);
+    let p = pathOrUri.replace(/^file:\/\/\/?/i, '');
+    try { p = decodeURIComponent(p); } catch { /* keep as given */ }
+    return path.normalize(p);
+}
+
 /** Directory → (lower-cased entry name → entry name as listed). */
 const listingCache = new Map<string, Map<string, string>>();
 
