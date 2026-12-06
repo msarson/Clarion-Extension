@@ -150,6 +150,7 @@ export class ProjectContentsTree {
     private states = new Map<string, ProjectState>();
     /** Kept beside the rows, not on them: a row stays plain data. */
     private parents = new WeakMap<ViewNode, ViewNode>();
+    private drawn = new WeakMap<ViewNode, string | undefined>();
 
     constructor(private readonly source: ProjectContentsSource) {}
 
@@ -214,9 +215,25 @@ export class ProjectContentsTree {
         return rows;
     }
 
-    projectOf(_node: ViewNode): ViewNode | undefined { return undefined; }
-    drew(_project: ViewNode): void {}
-    stale(_project: ViewNode): boolean { return false; }
+    /** The project row a row sits under; a project row is its own. */
+    projectOf(node: ViewNode): ViewNode | undefined {
+        let at: ViewNode | undefined = node;
+        while (at && at.kind !== 'project') at = this.parents.get(at);
+        return at;
+    }
+
+    /** The editor has drawn this project row, with the counts it has now. */
+    drew(project: ViewNode): void {
+        this.drawn.set(project, project.description);
+    }
+
+    /**
+     * True when a project row shows other counts than it has. Counts arrive with the project's
+     * first answer, which following the editor can fetch without the row being drawn again.
+     */
+    stale(project: ViewNode): boolean {
+        return project.description !== this.drawn.get(project);
+    }
 
     /** The row above this one; a project row has none. */
     parentOf(node: ViewNode): ViewNode | undefined {
@@ -236,12 +253,17 @@ export class ProjectContentsTree {
      * in a procedure is not a candidate: its CLASS line sits in the procedure's data section,
      * with the procedure's own code below it, and would claim that code.
      *
-     * Looked for first in the projects already expanded, which costs nothing. Failing that, the
-     * first project by name whose source list holds the file is fetched, exactly as expanding it
-     * would. A file no project lists, and a line above a file's first entry, find nothing.
+     * Looked for first in the projects already expanded, which costs nothing. Failing that, if no
+     * expanded project lists the file, the first project by name that does is fetched, exactly as
+     * expanding it would. One file gives the same entries to every project that compiles it, so
+     * an expanded owner that found nothing settles it. A file no project lists, and a line above
+     * a file's first entry, find nothing.
+     *
+     * Nothing is found before the view has listed its projects: that is roots()'s to do, and
+     * doing it here would hide a solution's arrival from solutionChanged().
      */
     async locate(filePath: string, line: number): Promise<ViewNode | undefined> {
-        if (!this.states.size) this.roots();
+        if (!this.states.size) return undefined;
         const file = keyOf(filePath);
         let best: ViewNode | undefined;
         for (const state of this.states.values()) {
@@ -251,13 +273,16 @@ export class ProjectContentsTree {
 
         const owners = (this.source.ownersOf?.(filePath) ?? [])
             .map(owner => this.states.get(keyOf(owner)))
-            .filter((state): state is ProjectState => !!state && !state.rows)
+            .filter((state): state is ProjectState => !!state)
             .sort((a, b) => a.node.label.localeCompare(b.node.label, undefined, { sensitivity: 'base' }));
         const owner = owners[0];
-        if (!owner) return undefined;
+        if (!owner || owners.some(state => state.rows)) return undefined;
+        const key = owner.node.projectKey!;
         await this.children(owner.node);
-        // Only kept rows are the ones the view will be given; an indexing answer has none.
-        return owner.rows ? this.nearest(owner.rows, file, line, undefined) : undefined;
+        // Only kept rows are the ones the view will be given: an indexing answer has none, and
+        // a solution that changed meanwhile has dropped this project's state altogether.
+        if (this.states.get(key) !== owner || !owner.rows) return undefined;
+        return this.nearest(owner.rows, file, line, undefined);
     }
 
     private nearest(rows: ViewNode[], file: string, line: number, best: ViewNode | undefined): ViewNode | undefined {
@@ -359,26 +384,36 @@ export class EditorFollower {
     }
 
     private async follow(filePath: string, line: number): Promise<void> {
-        if (this.disposed || !this.host.enabled() || !this.host.visible()) return;
+        for (let attempt = 0; attempt < 2; attempt++) {
+            if (!(await this.followOnce(filePath, line))) return;
+        }
+    }
+
+    /** True when the reveal failed and is worth one more try. */
+    private async followOnce(filePath: string, line: number): Promise<boolean> {
+        if (this.disposed || !this.host.enabled() || !this.host.visible()) return false;
         // The cursor is where the selected row opens: the user has just clicked that row, or is
         // on its first line. Leave it selected. Looking it up could pick another row for the
         // same place: the procedure around a class declared in it, or the same file's row in a
         // second project that compiles it.
         const selected = this.host.selected();
-        if (selected?.target && selected.target.line === line && keyOf(selected.target.filePath) === keyOf(filePath)) return;
+        if (selected?.target && selected.target.line === line && keyOf(selected.target.filePath) === keyOf(filePath)) return false;
         const mine = ++this.latest;
         let node: ViewNode | undefined;
         try {
             node = await this.tree.locate(filePath, line);
         } catch {
-            return;
+            return false;
         }
-        if (!node || this.disposed || mine !== this.latest || !this.host.visible()) return;
-        if (node === this.host.selected()) return;
+        if (!node || this.disposed || mine !== this.latest || !this.host.visible()) return false;
+        if (node === this.host.selected()) return false;
         try {
             await this.host.reveal(node);
+            return false;
         } catch {
-            // The row can be gone by now: a change notice replaced the project's rows.
+            // The row can be gone by now: a change notice, or a repaint, replaced the project's
+            // rows while the editor was walking down to it. Looked up again, it is a current row.
+            return mine === this.latest;
         }
     }
 

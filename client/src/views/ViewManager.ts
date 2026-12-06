@@ -230,10 +230,18 @@ export function createProjectContentsView(context: ExtensionContext): ProjectCon
         visible: () => view.visible,
         enabled: () => workspace.getConfiguration('clarion').get<boolean>('projectContents.followEditor', true),
         selected: () => view.selection[0],
-        reveal: node => view.reveal(node, { select: true, focus: false })
+        reveal: async node => {
+            // Let a repaint of the project row finish before the editor walks down to the row.
+            if (provider.repaintBeforeReveal(node)) await new Promise(resolve => setTimeout(resolve, 0));
+            await view.reveal(node, { select: true, focus: false });
+        }
     });
-    const follow = (editor = vscodeWindow.activeTextEditor) =>
-        follower.moved(editor?.document.uri.scheme === 'file' ? editor.document.uri.fsPath : undefined, editor?.selection.active.line ?? 0);
+    // Clarion source on disk only: no project lists anything else, so nothing else is looked up.
+    const follow = (editor = vscodeWindow.activeTextEditor) => {
+        const document = editor?.document;
+        const followed = document?.uri.scheme === 'file' && document.languageId === 'clarion';
+        follower.moved(followed ? document.uri.fsPath : undefined, editor?.selection.active.line ?? 0);
+    };
     context.subscriptions.push(
         provider,
         view,

@@ -15,16 +15,32 @@ export const liveProjectContentsSource: ProjectContentsSource = {
         const params: ProjectContentsParams = { projectPath };
         return client.sendRequest<ProjectContentsResult>(PROJECT_CONTENTS_REQUEST, params);
     },
-    ownersOf: (filePath: string) => {
-        const wanted = path.normalize(filePath).toLowerCase();
-        const name = path.basename(wanted);
-        return (SolutionCache.getInstance().getSolutionInfo()?.projects ?? [])
-            .filter(p => (p.sourceFiles ?? []).some(f =>
-                path.basename(f.relativePath ?? f.name).toLowerCase() === name
-                && path.normalize(path.join(p.path, f.relativePath ?? f.name)).toLowerCase() === wanted))
-            .map(p => path.join(p.path, p.filename));
-    }
+    ownersOf: (filePath: string) => ownersByFile().get(path.normalize(filePath).toLowerCase()) ?? []
 };
+
+let owners: { projects: unknown; files: number; byFile: Map<string, string[]> } | undefined;
+
+/**
+ * Each source file's projects, built once per solution and source-file count. A cursor that
+ * rests where no expanded project has a row asks this every time, so it must not walk every
+ * project's source list each time.
+ */
+function ownersByFile(): Map<string, string[]> {
+    const projects = SolutionCache.getInstance().getSolutionInfo()?.projects ?? [];
+    const files = projects.reduce((n, p) => n + (p.sourceFiles?.length ?? 0), 0);
+    if (owners?.projects === projects && owners.files === files) return owners.byFile;
+    const byFile = new Map<string, string[]>();
+    for (const p of projects) {
+        const project = path.join(p.path, p.filename);
+        for (const f of p.sourceFiles ?? []) {
+            const file = path.normalize(path.join(p.path, f.relativePath ?? f.name)).toLowerCase();
+            const list = byFile.get(file);
+            if (list) list.push(project); else byFile.set(file, [project]);
+        }
+    }
+    owners = { projects, files, byFile };
+    return byFile;
+}
 
 const COLLAPSIBLE = {
     none: TreeItemCollapsibleState.None,
@@ -43,8 +59,6 @@ export class ProjectContentsViewProvider implements TreeDataProvider<ViewNode>, 
     readonly tree: ProjectContentsTree;
     private readonly repaints = new Set<ReturnType<typeof setTimeout>>();
     private disposed = false;
-    /** The counts each project row was last drawn with. */
-    private readonly drawn = new WeakMap<ViewNode, string | undefined>();
 
     constructor(source: ProjectContentsSource = liveProjectContentsSource) {
         this.tree = new ProjectContentsTree(source);
@@ -52,7 +66,7 @@ export class ProjectContentsViewProvider implements TreeDataProvider<ViewNode>, 
 
     getTreeItem(node: ViewNode): TreeItem {
         const shown = itemOf(node);
-        if (node.kind === 'project') this.drawn.set(node, node.description);
+        if (node.kind === 'project') this.tree.drew(node);
         const item = new TreeItem(shown.label, COLLAPSIBLE[shown.collapsible]);
         item.description = shown.description;
         item.tooltip = shown.tooltip;
@@ -74,8 +88,21 @@ export class ProjectContentsViewProvider implements TreeDataProvider<ViewNode>, 
         // drawn without them. Following the editor (#914) can have fetched the project before
         // the editor asks here, so the test is what was drawn, not what this call changed. Its
         // rows are kept by then, so the repaint asks the server nothing.
-        if (node.kind === 'project' && node.description !== this.drawn.get(node)) this.repaintSoon(node);
+        if (node.kind === 'project' && this.tree.stale(node)) this.repaintSoon(node);
         return rows;
+    }
+
+    /**
+     * Before a row is revealed (#914): if its project row shows old counts, repaint it now and
+     * say so. Left to getChildren, that repaint would land while the editor is walking down to
+     * the row, and can replace the rows under it.
+     */
+    repaintBeforeReveal(node: ViewNode): boolean {
+        const project = this.tree.projectOf(node);
+        if (this.disposed || !project || !this.tree.stale(project)) return false;
+        this.tree.drew(project);
+        this.changed.fire(project);
+        return true;
     }
 
     /** After the editor has taken the rows it is waiting for, not while it is asking. */
