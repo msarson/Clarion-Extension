@@ -13,8 +13,8 @@
  *   USE(Shown,,?Other)  -> nothing derived (the third parameter is the equate)
  *   USE(?OkButton)      -> nothing derived (the equate is written out)
  *
- * A subscript that is not an integer constant derives nothing: the help gives no label for
- * it, and no answer beats a guessed one.
+ * A subscript that is not an integer constant derives nothing: such a USE() does not compile
+ * (`Indices must be constant`, test-programs/FieldEquateTest).
  */
 export interface DerivedFieldEquate {
     /** The equate, with its leading `?`. */

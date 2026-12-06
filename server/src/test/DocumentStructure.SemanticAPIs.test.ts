@@ -1875,7 +1875,10 @@ END`;
             assert.strictEqual(useToken!.linkedTo!.type, TokenType.Label);
         });
 
-        test('duplicate ?name in one window: per-structure records first, findControlAll returns both', () => {
+        // #455: the compiler settled which one holds the name (test-programs/FieldEquateTest,
+        // Clarion 10 and 12): a warning, `Label duplicated, second used`. This test pinned the
+        // first, on the belief that a duplicate was a compile error.
+        test('duplicate ?name in one window: per-structure records the later one, findControlAll returns both', () => {
             const code = [
                 'TestProc PROCEDURE',                                  // 0
                 "Win  WINDOW('Test')",                                  // 1
@@ -1890,8 +1893,8 @@ END`;
             assert.ok(winToken);
 
             const scoped = structure.findControl('?Btn', winToken!);
-            assert.ok(scoped, 'Per-structure lookup returns first occurrence');
-            assert.strictEqual(scoped!.line, 2, 'First-occurrence-wins on duplicate');
+            assert.ok(scoped, 'Per-structure lookup returns one occurrence');
+            assert.strictEqual(scoped!.line, 3, 'the later declaration holds the name, as in the compiler');
 
             const all = structure.findControlAll('?Btn');
             assert.strictEqual(all.length, 2, 'findControlAll returns every occurrence');

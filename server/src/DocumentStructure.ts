@@ -155,9 +155,9 @@ export class DocumentStructure {
     private fieldEquateIndex: Map<string, Token[]> = new Map();
     /**
      * Per-structure ?name → FieldEquateLabel token, keyed by the containing
-     * WINDOW/REPORT/APPLICATION/TOOLBAR/MENUBAR token. First-occurrence-wins
-     * when a window declares the same `?name` twice (Clarion compile error;
-     * see TODO(Gap C follow-up) for the diagnostic candidate).
+     * WINDOW/REPORT/APPLICATION/TOOLBAR/MENUBAR token. The later declaration
+     * wins when a structure declares the same `?name` twice, as in the compiler
+     * (a warning: `Label duplicated, second used`).
      * Also holds the equates derived from `USE(variable)` (#455): records that are
      * not in the token stream, see `deriveFieldEquateAt`.
      */
@@ -1063,10 +1063,9 @@ export class DocumentStructure {
      *      "no field equate" idiom (a FieldEquateLabel with value `?` since the
      *      tokenizer follow-up; falls back to detecting the empty-arg form for safety).
      *
-     * TODO(Gap C follow-up): a duplicate ?name within a single window is a Clarion
-     * compiler error and is a candidate Diagnostic — first-occurrence wins in the
-     * per-structure index here, but no warning is currently raised. See kanban for
-     * the diagnostic ticket.
+     * A duplicate ?name within one structure is a compiler WARNING, not an error
+     * (`Label duplicated, second used`), and the later declaration holds the name; the
+     * per-structure index follows that (#455). No diagnostic is raised for it here.
      */
     private linkUsesPass(): void {
         this.fieldEquateIndex.clear();
@@ -1084,52 +1083,51 @@ export class DocumentStructure {
             if (list) list.push(token); else this.fieldEquateIndex.set(key, [token]);
         }
 
-        // 2. Per-structure maps. Walk each known container and grab the FieldEquateLabel
-        //    tokens between its open and close. First-occurrence wins on duplicate names.
-        //    A control whose USE() names a variable adds the equate derived from it (#455).
+        // 2. Per-structure maps. Walk each known container and record the equates declared
+        //    between its open and close: a FieldEquateLabel token, or the equate a control
+        //    derives from the variable in its USE() (#455). When one name is declared twice the
+        //    LATER declaration holds it, written or derived alike: the compiler warns
+        //    `Label duplicated, second used` (test-programs/FieldEquateTest, Clarion 10 and 12).
         this.derivedFieldEquateSpans.clear();
-        const derivedByLine = new Map<number, Token[]>();
+        const keptByLine = new Map<number, Token[]>();
+        const owners: Array<{ start: number; end: number }> = [];
         for (const kw of containerKeywords) {
             const containers = this.structuresByType.get(kw);
             if (!containers) continue;
+            // A TOOLBAR or MENUBAR sits inside a WINDOW or APPLICATION, and that outer
+            // structure is the one whose controls share a set of equates.
             const ownsControls = kw !== 'TOOLBAR' && kw !== 'MENUBAR';
             for (const c of containers) {
                 if (c.finishesAt === undefined) continue;
                 const perName = new Map<string, Token>();
-                const derived = new Map<string, { equate: Token; end: number } | null>();
-                // #711: start at the container, not the top of the document (quadratic per WINDOW).
-                for (let k = firstTokenAfterLine(this.tokens, c.line); k < this.tokens.length; k++) {
-                    const token = this.tokens[k];
-                    if (token.line >= c.finishesAt) break;
-                    if (token.type === TokenType.FieldEquateLabel) {
-                        const key = token.value.toUpperCase();
-                        if (!perName.has(key)) perName.set(key, token);
-                    } else if (ownsControls) {
-                        const found = this.deriveFieldEquateAt(k);
-                        if (!found) continue;
-                        // Two controls with the same USE variable in one structure: the
-                        // compiler discards the equate for both, so neither is recorded.
-                        const key = found.equate.value.toUpperCase();
-                        derived.set(key, derived.has(key) ? null : found);
-                    }
-                }
-                if (ownsControls) {
-                    for (const [key, found] of derived) {
-                        // A `?Name` written out in this structure keeps the name.
-                        if (!found || perName.has(key)) continue;
-                        const equate = found.equate;
-                        perName.set(key, equate);
-                        this.derivedFieldEquateSpans.set(equate, { start: equate.start, end: found.end });
-                        const onLine = derivedByLine.get(equate.line);
-                        if (onLine) onLine.push(equate); else derivedByLine.set(equate.line, [equate]);
+                if (!ownsControls && owners.some(o => c.line > o.start && c.line < o.end)) {
+                    // Only what its own controls kept: one that lost its name to a later
+                    // control of the outer structure does not declare it.
+                    for (let line = c.line + 1; line < c.finishesAt; line++) {
+                        for (const equate of keptByLine.get(line) ?? []) perName.set(equate.value.toUpperCase(), equate);
                     }
                 } else {
-                    // A TOOLBAR or MENUBAR sits inside a WINDOW or APPLICATION, which is the
-                    // structure the duplicate rule counts over: take what survived there.
-                    for (let line = c.line + 1; line < c.finishesAt; line++) {
-                        for (const equate of derivedByLine.get(line) ?? []) {
-                            const key = equate.value.toUpperCase();
-                            if (!perName.has(key)) perName.set(key, equate);
+                    const derivedEnds = new Map<Token, number>();
+                    // #711: start at the container, not the top of the document (quadratic per WINDOW).
+                    for (let k = firstTokenAfterLine(this.tokens, c.line); k < this.tokens.length; k++) {
+                        const token = this.tokens[k];
+                        if (token.line >= c.finishesAt) break;
+                        if (token.type === TokenType.FieldEquateLabel) {
+                            perName.set(token.value.toUpperCase(), token);
+                        } else if (ownsControls) {
+                            const found = this.deriveFieldEquateAt(k);
+                            if (!found) continue;
+                            perName.set(found.equate.value.toUpperCase(), found.equate);
+                            derivedEnds.set(found.equate, found.end);
+                        }
+                    }
+                    if (ownsControls) {
+                        owners.push({ start: c.line, end: c.finishesAt });
+                        for (const equate of perName.values()) {
+                            const end = derivedEnds.get(equate);
+                            if (end !== undefined) this.derivedFieldEquateSpans.set(equate, { start: equate.start, end });
+                            const onLine = keptByLine.get(equate.line);
+                            if (onLine) onLine.push(equate); else keptByLine.set(equate.line, [equate]);
                         }
                     }
                 }
@@ -3009,8 +3007,9 @@ export class DocumentStructure {
      * Returns every FieldEquateLabel (`?Name`) token contained in `structureToken`,
      * which is expected to be a WINDOW / APPLICATION / REPORT / TOOLBAR / MENUBAR
      * — i.e. a structure that owns named controls. Pulled from the per-structure
-     * index built by `linkUsesPass`. Order is declaration order for the equates
-     * written out, then those derived from a `USE(variable)` (#455).
+     * index built by `linkUsesPass`, equates derived from a `USE(variable)`
+     * included (#455). Order is declaration order; a name declared twice keeps
+     * its first place and names the later control.
      */
     public getControlsInStructure(structureToken: Token): Token[] {
         const map = this.fieldEquatesByStructure.get(structureToken);

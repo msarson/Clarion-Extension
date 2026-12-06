@@ -9,7 +9,15 @@
  *   - an array element appends its element numbers: USE(Totals[2]) -> ?Totals_2
  *   - a field of a complex structure swaps periods for colons: USE(Cust.Name) -> ?Cust:Name
  *   - a third USE() parameter replaces the derived label outright
- *   - two controls with the same USE variable in one structure discard the equate for both
+ *
+ * Where the help is loose or wrong the compiler settled it (test-programs/FieldEquateTest,
+ * Clarion 10.0.12567 and 12.0.14204, same results):
+ *   - two controls declaring one equate in a structure: the help says the equate is discarded
+ *     for both, the compiler keeps the later control's and warns `Label duplicated, second
+ *     used`. That holds in a WINDOW, an APPLICATION with its TOOLBAR, and a REPORT, and between
+ *     a derived equate and one written out as USE(?Name)
+ *   - USE(E2) beside USE(E2,,?Other): ?E2 stays with the plain control
+ *   - a subscript that is not a constant does not compile (`Indices must be constant`)
  *
  * The declaration of a derived equate is the variable inside the USE(), so that is where
  * F12 lands and what References lists as the declaration.
@@ -125,19 +133,25 @@ suite('#455 derived field equates by structure', () => {
         'Find                 STRING(20)',
         'Both                 LONG',
         'Mark                 LONG',
-        "App  APPLICATION('Frame'),AT(,,400,300)",
-        '       TOOLBAR,AT(0,0,400,20),USE(?Toolbar)',
-        '         SPIN(@n3),AT(4,4),USE(Zoom)',
-        '         ENTRY(@s20),AT(40,4),USE(Both)',
-        '       END',
-        '       ENTRY(@s20),AT(4,30),USE(Find)',
-        '       ENTRY(@n4),AT(4,44),USE(Both)',
-        "       CHECK('Mark'),AT(4,58),USE(Mark)",
-        "       BUTTON('Mark'),AT(60,58),USE(?Mark)",
-        '     END',
-        'Listing REPORT,AT(1000,1000,6500,9000),THOUS',
-        'Detail    DETAIL,AT(0,0,6500,500),USE(?Detail)',
-        '            STRING(@s20),AT(100,100),USE(Find)',
+        'Late                 LONG',
+        "App  APPLICATION('Frame'),AT(,,400,300)",                 // 7
+        '       TOOLBAR,AT(0,0,400,20),USE(?Toolbar)',             // 8
+        '         SPIN(@n3),AT(4,4),USE(Zoom)',                    // 9
+        '         ENTRY(@s20),AT(40,4),USE(Both)',                 // 10
+        '       END',                                              // 11
+        '       ENTRY(@s20),AT(4,30),USE(Find)',                   // 12
+        '       ENTRY(@n4),AT(4,44),USE(Both)',                    // 13
+        "       CHECK('Mark'),AT(4,58),USE(Mark)",                 // 14
+        "       BUTTON('Mark'),AT(60,58),USE(?Mark)",              // 15
+        "       BUTTON('Late'),AT(60,72),USE(?Late)",              // 16
+        '       ENTRY(@n4),AT(4,72),USE(Late)',                    // 17
+        "       BUTTON('One'),AT(4,86),USE(?Dup)",                 // 18
+        "       BUTTON('Two'),AT(60,86),USE(?Dup)",                // 19
+        '     END',                                                // 20
+        'Listing REPORT,AT(1000,1000,6500,9000),THOUS',            // 21
+        'Detail    DETAIL,AT(0,0,6500,500),USE(?Detail)',          // 22
+        '            STRING(@s20),AT(100,100),USE(Find)',          // 23
+        '            STRING(@s20),AT(100,300),USE(Find)',          // 24
         '          END',
         '        END',
         '  CODE',
@@ -156,15 +170,29 @@ suite('#455 derived field equates by structure', () => {
         return out;
     };
 
-    test('a TOOLBAR\'s controls count with the APPLICATION\'s: a variable used in both declares nothing', () => {
-        // ?Both is gone from both; ?Mark is the BUTTON's written equate, not the CHECK's derived one.
-        assert.deepStrictEqual(names('APPLICATION'), ['?Find (derived)@11', '?Mark@14', '?Toolbar@7', '?Zoom (derived)@8']);
-        // The TOOLBAR's own ?Toolbar is on its header line, which belongs to the APPLICATION.
-        assert.deepStrictEqual(names('TOOLBAR'), ['?Zoom (derived)@8']);
+    // The help says a repeated USE variable discards the equate for every control. The compiler
+    // (10.0.12567 and 12.0.14204, test-programs/FieldEquateTest) keeps it instead and warns
+    // `Label duplicated, second used`, whether the two are derived, written out, or one of each.
+    test('the later of two declarations of one equate holds it, derived or written', () => {
+        assert.deepStrictEqual(names('APPLICATION'), [
+            '?Both (derived)@13',   // the TOOLBAR's USE(Both) on line 10 comes first and loses
+            '?Dup@19',              // two written ?Dup
+            '?Find (derived)@12',
+            '?Late (derived)@17',   // USE(?Late) written first, then USE(Late)
+            '?Mark@15',             // USE(Mark) first, then USE(?Mark) written
+            '?Toolbar@8',
+            '?Zoom (derived)@9',
+        ]);
     });
 
-    test('a REPORT control with a USE variable declares its equate too', () => {
-        assert.deepStrictEqual(names('REPORT'), ['?Detail@17', '?Find (derived)@18']);
+    test('a TOOLBAR holds only the equates its own controls keep', () => {
+        // Its USE(Both) lost ?Both to the APPLICATION's later control; its own ?Toolbar is on
+        // the header line, which belongs to the APPLICATION.
+        assert.deepStrictEqual(names('TOOLBAR'), ['?Zoom (derived)@9']);
+    });
+
+    test('a REPORT follows the same rule', () => {
+        assert.deepStrictEqual(names('REPORT'), ['?Detail@22', '?Find (derived)@24']);
     });
 });
 
@@ -281,13 +309,14 @@ suite('#455 field equates derived from USE(variable)', () => {
         await assertResolves({ use: 'ENTRY(@n4),AT(4,76),USE(Shown)', feq: '?Shown', variable: 'Shown', control: 'ENTRY', uses: ['SELECT(?Shown)'] });
     });
 
-    test('two controls with the same USE variable declare no equate: nothing resolves', async () => {
-        assert.strictEqual(await hover('SELECT(?Twice)', '?Twice'), '');
-        assert.deepStrictEqual(await definition('SELECT(?Twice)', '?Twice'), []);
-        assert.deepStrictEqual(await references('SELECT(?Twice)', '?Twice'), []);
+    test('two controls with the same USE variable: the equate is the second control\'s', async () => {
+        // Compiler-settled (test-programs/FieldEquateTest): `Label duplicated, second used: ?TWICE`.
+        // The help says the equate is discarded for both; the compiler does not do that.
+        await assertResolves({ use: 'STRING(@n4),AT(40,64),USE(Twice)', feq: '?Twice', variable: 'Twice', control: 'STRING', uses: ['SELECT(?Twice)'] });
     });
 
     test('an array element with a variable subscript derives nothing', async () => {
+        // Compiler-settled: USE(Totals[Step]) does not compile at all (`Indices must be constant`).
         assert.strictEqual(await hover('SELECT(?Totals_Step)', '?Totals_Step'), '');
         assert.deepStrictEqual(await definition('SELECT(?Totals_Step)', '?Totals_Step'), []);
         assert.deepStrictEqual(await references('SELECT(?Totals_Step)', '?Totals_Step'), []);
@@ -301,7 +330,7 @@ suite('#455 field equates derived from USE(variable)', () => {
             .flatMap(w => structure.getControlsInStructure(w))
             .map(c => c.value)
             .sort();
-        assert.deepStrictEqual(names, ['?Cust:Name', '?Grid_1_2', '?LOC:Qty', '?OkButton', '?Order', '?Shown', '?Shown:Text', '?Step', '?Totals_2']);
+        assert.deepStrictEqual(names, ['?Cust:Name', '?Grid_1_2', '?LOC:Qty', '?OkButton', '?Order', '?Shown', '?Shown:Text', '?Step', '?Totals_2', '?Twice']);
     });
 
     test('renaming a derived equate is refused: its name is the variable\'s', async () => {
