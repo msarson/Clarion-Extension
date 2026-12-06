@@ -111,6 +111,184 @@ suite('scanSourceForImplementations (#909)', () => {
     });
 });
 
+/**
+ * A class declared in a procedure's data section. Its methods are implemented in the same
+ * module after the procedure (CLASS, "Local Derived Methods", in the Language Reference).
+ * Compiled on Clarion 10 to settle what the help leaves open: two procedures may each
+ * declare a class of the same name when each one's methods follow it; a method body binds
+ * to the nearest procedure above it that declares the class, even past another procedure;
+ * and the `Name PROCEDURE(Class SELF)` form is accepted for a local class too.
+ */
+const LOCAL_CLASS_SOURCE = [
+    "  MEMBER('app.clw')",
+    '',
+    'Shared       CLASS,TYPE',                      // line 2: module-level
+    'Run            PROCEDURE(),VIRTUAL',
+    '             END',
+    '',
+    'First        PROCEDURE()',                     // line 6
+    'ThisWindow     CLASS(Shared)',
+    'Run              PROCEDURE(),VIRTUAL',
+    '               END',
+    '  CODE',
+    '',
+    'ThisWindow.Run PROCEDURE()',                   // line 12: First's
+    '  CODE',
+    '',
+    'Second       PROCEDURE()',                     // line 15
+    'thiswindow     CLASS(Shared)',
+    'Run              PROCEDURE(),VIRTUAL',
+    'Init             PROCEDURE()',
+    '               END',
+    '  CODE',
+    '',
+    'ThisWindow.Run PROCEDURE()',                   // line 22: Second's
+    '  CODE',
+    '',
+    'Third        PROCEDURE()',                     // line 25: declares no class
+    '  CODE',
+    '',
+    'Init         PROCEDURE(ThisWindow SELF)',      // line 28: Second's, past Third
+    '  CODE',
+    '',
+    'Shared.Run   PROCEDURE()',                     // line 31: the module-level class
+    '  CODE',
+].join('\r\n');
+
+suite('scanSourceForImplementations: classes local to a procedure (#909)', () => {
+
+    test('a method of a class declared in a procedure\'s data section names that procedure', () => {
+        assert.deepStrictEqual(scanSourceForImplementations(LOCAL_CLASS_SOURCE), [
+            { name: 'First', line: 6 },
+            { name: 'Run', line: 12, className: 'ThisWindow', localTo: 6 },
+            { name: 'Second', line: 15 },
+            { name: 'Run', line: 22, className: 'ThisWindow', localTo: 15 },
+            { name: 'Third', line: 25 },
+            { name: 'Init', line: 28, className: 'ThisWindow', localTo: 15 },
+            { name: 'Run', line: 31, className: 'Shared' },
+        ]);
+    });
+
+    test('a class declared after CODE, or in a method\'s data section, makes no procedure its owner', () => {
+        const src = [
+            'Outer        PROCEDURE()',
+            '  CODE',
+            'Late           CLASS',                 // not in the data section
+            'Go               PROCEDURE()',
+            '               END',
+            '',
+            'Shared.Run   PROCEDURE()',
+            'Inner          CLASS',                 // a method's data section
+            'Go               PROCEDURE()',
+            '               END',
+            '  CODE',
+            '',
+            'Late.Go      PROCEDURE()',
+            '  CODE',
+            'Inner.Go     PROCEDURE()',
+            '  CODE',
+        ].join('\n');
+        assert.deepStrictEqual(scanSourceForImplementations(src), [
+            { name: 'Outer', line: 0 },
+            { name: 'Run', line: 6, className: 'Shared' },
+            { name: 'Go', line: 12, className: 'Late' },
+            { name: 'Go', line: 14, className: 'Inner' },
+        ]);
+    });
+
+    test('a field named Code in the data section does not end it', () => {
+        const src = [
+            'Outer        PROCEDURE()',
+            'Code           LONG',
+            'Loc            CLASS',
+            'Go               PROCEDURE()',
+            '               END',
+            '  CODE',
+            'Loc.Go       PROCEDURE()',
+            '  CODE',
+        ].join('\n');
+        assert.deepStrictEqual(scanSourceForImplementations(src)[1], { name: 'Go', line: 6, className: 'Loc', localTo: 0 });
+    });
+
+    test('the default scan carries no local-class information (the declaration index caches it)', () => {
+        for (const p of scanSourceForProcedures(LOCAL_CLASS_SOURCE, 'C:\\x\\m.clw')) {
+            assert.ok(!('localClasses' in p), p.name);
+        }
+    });
+});
+
+suite('ProjectContentsIndex: classes local to a procedure (#909)', () => {
+    let root: string;
+    let cacheDir: string;
+
+    setup(() => {
+        root = fs.mkdtempSync(path.join(os.tmpdir(), 'projcontents909l-'));
+        cacheDir = path.join(root, 'cache');
+    });
+    teardown(() => fs.rmSync(root, { recursive: true, force: true }));
+
+    test('same-named local classes stay one entry per owning procedure; a module-level class is not local', async () => {
+        const file = path.join(root, 'm.clw');
+        fs.writeFileSync(file, LOCAL_CLASS_SOURCE);
+        const contents = await new ProjectContentsIndex(cacheDir).getContentsForFiles('P', [file]);
+
+        assert.deepStrictEqual(contents.procedures.map(p => p.name), ['First', 'Second', 'Third']);
+        assert.deepStrictEqual(contents.classes, [
+            { name: 'Shared', methods: [{ name: 'Run', filePath: file, line: 31 }] },
+            {
+                name: 'ThisWindow',
+                localTo: { name: 'First', filePath: file, line: 6 },
+                methods: [{ name: 'Run', filePath: file, line: 12 }]
+            },
+            {
+                name: 'ThisWindow',
+                localTo: { name: 'Second', filePath: file, line: 15 },
+                methods: [{ name: 'Init', filePath: file, line: 28 }, { name: 'Run', filePath: file, line: 22 }]
+            },
+        ]);
+    });
+
+    test('two files with a same-named procedure and local class give two entries; a module-level class in two files gives one', async () => {
+        const body = (extra: string) => [
+            "  MEMBER('app.clw')",
+            'Main         PROCEDURE()',
+            'Loc            CLASS',
+            'Go               PROCEDURE()',
+            '               END',
+            '  CODE',
+            'Loc.Go       PROCEDURE()',
+            '  CODE',
+            `Shared.${extra} PROCEDURE()`,
+            '  CODE',
+        ].join('\r\n');
+        const one = path.join(root, 'one.clw');
+        const two = path.join(root, 'two.clw');
+        fs.writeFileSync(one, body('Open'));
+        fs.writeFileSync(two, body('Close'));
+        const contents = await new ProjectContentsIndex(cacheDir).getContentsForFiles('P', [one, two]);
+
+        assert.deepStrictEqual(contents.classes, [
+            { name: 'Loc', localTo: { name: 'Main', filePath: one, line: 1 }, methods: [{ name: 'Go', filePath: one, line: 6 }] },
+            { name: 'Loc', localTo: { name: 'Main', filePath: two, line: 1 }, methods: [{ name: 'Go', filePath: two, line: 6 }] },
+            { name: 'Shared', methods: [{ name: 'Close', filePath: two, line: 8 }, { name: 'Open', filePath: one, line: 8 }] },
+        ]);
+    });
+
+    test('a cache written by another version of the scan is not reused', async () => {
+        const file = path.join(root, 'm.clw');
+        fs.writeFileSync(file, LOCAL_CLASS_SOURCE);
+        await new ProjectContentsIndex(cacheDir).getContentsForFiles('P', [file]);
+        const cacheFile = path.join(cacheDir, fs.readdirSync(cacheDir)[0]);
+        const cached = JSON.parse(fs.readFileSync(cacheFile, 'utf8'));
+        assert.strictEqual(cached.version, 2, 'the entry shape changed with the local-class owner');
+        fs.writeFileSync(cacheFile, JSON.stringify({ ...cached, version: 1 }));
+
+        const next = new ProjectContentsIndex(cacheDir);
+        await next.getContentsForFiles('P', [file]);
+        assert.strictEqual(next.lastBuildStats?.scanned, 1);
+    });
+});
+
 suite('ProjectContentsIndex (#909)', () => {
     let root: string;
     let cacheDir: string;
