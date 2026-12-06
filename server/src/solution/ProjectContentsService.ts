@@ -24,6 +24,8 @@ export interface ProjectContentsServiceOptions {
     findClassDeclarations?: (className: string, projectPath: string) => { filePath: string; line: number }[];
     /** The clock, for the tests. */
     now?: () => number;
+    /** Runs `fn` once after `ms`, for the tests; the default is a timeout that does not hold the process open. */
+    setTimer?: (fn: () => void, ms: number) => void;
     /** How long a burst of changes is gathered before the lists are compared. */
     debounceMs?: number;
 }

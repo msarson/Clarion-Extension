@@ -7,6 +7,7 @@ import { classDeclarationsIn, ClassDeclarationSource, ProjectContentsService, Pr
 import { SolutionManager } from '../solution/solutionManager';
 import { ClarionProjectServer } from '../solution/clarionProjectServer';
 import { ClarionSourcerFileServer } from '../solution/clarionSourceFileServer';
+import { StructureDeclarationIndexer, StructureIndex } from '../utils/StructureDeclarationIndexer';
 
 /**
  * #910 — the `clarion/projectContents` request and the `clarion/projectContentsChanged`
@@ -54,6 +55,7 @@ suite('ProjectContentsService (#910)', () => {
     let notified: string[];
     let declared: Map<string, { filePath: string; line: number }[]>;
     let clock: number;
+    let timers: (() => void)[];
 
     /** Rewrites a file and moves its modified time on, whatever the file system's resolution. */
     const rewrite = (file: string, content: string) => {
@@ -74,6 +76,7 @@ suite('ProjectContentsService (#910)', () => {
             index,
             findClassDeclarations: (name) => declared.get(name.toLowerCase()) ?? [],
             now: () => clock,
+            setTimer: fn => { timers.push(fn); },
             // Long enough that only flush() runs a pass.
             debounceMs: 60_000,
         });
@@ -94,6 +97,7 @@ suite('ProjectContentsService (#910)', () => {
         notified = [];
         declared = new Map();
         clock = 1_000_000;
+        timers = [];
     });
 
     teardown(() => {
@@ -266,6 +270,30 @@ suite('ProjectContentsService (#910)', () => {
             assert.strictEqual((await service.request(cwproj)).status, 'indexing');
             clock += 2_000;
             assert.strictEqual((await service.request(cwproj)).status, 'unknownProject');
+        });
+
+        test('a project told indexing is told when the announcement lapses: the view must not wait for ever', async () => {
+            (SolutionManager as unknown as SmHolder).instance = null;
+            const service = newService();
+            service.solutionPending();
+            assert.strictEqual((await service.request(cwproj)).status, 'indexing');
+            assert.strictEqual(timers.length, 1, 'one timer for the announcement');
+            clock += 61_000;
+            timers[0]();
+            await service.flush();
+            assert.deepStrictEqual(notified, [cwproj]);
+            assert.strictEqual((await service.request(cwproj)).status, 'unknownProject');
+        });
+
+        test('the lapse timer of an announcement a load took up does nothing', async () => {
+            const service = newService();
+            service.solutionPending();
+            await service.request(cwproj);
+            service.loadStarted();
+            timers[0]();
+            await service.flush();
+            assert.deepStrictEqual(notified, [], 'the load is still running');
+            assert.strictEqual((await service.request(cwproj)).status, 'indexing');
         });
 
         test('a load that comes after that still announces the project', async () => {
@@ -554,7 +582,85 @@ suite('ProjectContentsService (#910)', () => {
         });
     });
 
+    suite('the default class lookup', () => {
+        type IndexHolder = { indexes: Map<string, StructureIndex> };
+        let key: string;
+
+        setup(() => {
+            // The declaration index's own key for the project's folder, holding one class.
+            key = path.normalize(root);
+            const inc = path.join(root, 'worker.inc');
+            (StructureDeclarationIndexer.getInstance() as unknown as IndexHolder).indexes.set(key, {
+                byName: new Map([['worker', [{
+                    name: 'Worker', filePath: inc, line: 12, structureType: 'CLASS', isType: true, lineContent: 'Worker CLASS,TYPE',
+                }]]]),
+                lastIndexed: 0,
+                projectPath: key,
+            });
+        });
+
+        teardown(() => {
+            (StructureDeclarationIndexer.getInstance() as unknown as IndexHolder).indexes.delete(key);
+        });
+
+        const defaultLookup = () => new ProjectContentsService({ index: new ProjectContentsIndex(cacheDir), debounceMs: 60_000 });
+        const placeOfWorker = async (projectPath: string) => {
+            const result = await defaultLookup().request(projectPath);
+            assert.strictEqual(result.status, 'ready');
+            return [path.basename(result.classes[0].filePath), result.classes[0].line];
+        };
+
+        test('finds the class in the project folder\'s own index', async () => {
+            assert.deepStrictEqual(await placeOfWorker(cwproj), ['worker.inc', 12]);
+        });
+
+        test('the project path with forward slashes and the other drive-letter case is the same project', async () => {
+            const drive = cwproj[0] === cwproj[0].toUpperCase() ? cwproj[0].toLowerCase() : cwproj[0].toUpperCase();
+            assert.deepStrictEqual(await placeOfWorker((drive + cwproj.slice(1)).replace(/\\/g, '/')), ['worker.inc', 12]);
+        });
+
+        test('a solution that spells the project folder with forward slashes still matches', async () => {
+            const slashed = new ClarionProjectServer('App', 'app', root.replace(/\\/g, '/'), '{910-A}');
+            slashed.sourceFiles.push(new ClarionSourcerFileServer('a.clw', 'a.clw', slashed));
+            project = slashed;
+            loadSolution();
+            assert.deepStrictEqual(await placeOfWorker(cwproj), ['worker.inc', 12]);
+        });
+    });
+
     suite('a clear while a list is being built', () => {
+        test('a request in flight when its project is forgotten is built again, not answered from before', async () => {
+            const waiting: ((c: IndexedProjectContents | null) => void)[] = [];
+            const index: ProjectContentsSource = {
+                getProjectContents: () => new Promise(resolve => waiting.push(resolve)),
+                invalidateFile: () => [],
+                invalidateProject: () => undefined,
+                clear: () => undefined,
+            };
+            const tick = () => new Promise(resolve => setImmediate(resolve));
+            const service = newService(index);
+            const first = service.request(cwproj);
+            await tick();
+            waiting[0]({ procedures: [{ name: 'Old', filePath: 'x.clw', line: 0 }], classes: [] });
+            await first;
+
+            service.declarationIndexReady();
+            const pass = service.flush();
+            await tick();
+            assert.strictEqual(waiting.length, 2, 'the pass is building');
+            const answer = service.request(cwproj);
+            await tick();
+            assert.strictEqual(waiting.length, 3, 'so is the request');
+
+            waiting[1](null); // the pass finds the project gone and forgets it
+            await pass;
+            waiting[2]({ procedures: [{ name: 'Old', filePath: 'x.clw', line: 0 }], classes: [] });
+            await tick();
+            assert.strictEqual(waiting.length, 4, 'the request builds again');
+            waiting[3](null);
+            assert.strictEqual((await answer).status, 'unknownProject');
+        });
+
         const contentsOf = (name: string): IndexedProjectContents =>
             ({ procedures: [{ name, filePath: 'x.clw', line: 0 }], classes: [] });
 
