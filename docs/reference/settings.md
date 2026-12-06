@@ -103,6 +103,7 @@ Every check can be turned off on its own and reported at the severity you choose
 | `clarion.propertiesFile` / `clarion.activePropertiesFile` | `""` | Path to the `ClarionProperties.xml` backing the selected version. |
 | `clarion.enableLocalSlnFallback` | `true` | Parse the `.sln` locally as a fast fallback when the language server isn't ready yet. |
 | `clarion.firstFetchTimeoutMs` | `2500` | Timeout for the first solution fetch after activation. |
+| `clarion.projectContents.followEditor` | `true` | The Procedures and Classes view selects the procedure or method the cursor is in, loading that file's project into the view if it is not yet expanded. |
 
 ## Snippets
 
