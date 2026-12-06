@@ -127,6 +127,24 @@ suite('The procedure hunt\'s label lookup stops at the end of the data section',
         assert.strictEqual(labelLine('Last', ['Some        GROUP,TYPE', 'A             LONG', '            END', 'Last        LONG']), 3);
     });
 
+    test('a procedure type, or a procedure field of a QUEUE, does not end the data section', () => {
+        const lines = [
+            '  PROGRAM',                           // 0
+            '  MAP',                               // 1
+            '  END',                               // 2
+            'ProcT       PROCEDURE(LONG),TYPE',    // 3  a procedure type is data
+            'CbQ         QUEUE',                   // 4
+            'Cb            PROCEDURE(LONG)',       // 5  a procedure field
+            '            END',                     // 6
+            'After       LONG',                    // 7
+            '  CODE',                              // 8
+        ];
+        assert.strictEqual(labelLine('CbQ', lines), 4);
+        assert.strictEqual(labelLine('After', lines), 7);
+        // An INCLUDEd file of declarations, the usual home of procedure types (lower-case TYPE too).
+        assert.strictEqual(labelLine('Last', ['ProcU       PROCEDURE(STRING s),LONG,type', 'Last        LONG']), 1);
+    });
+
     test('an INCLUDEd file holding only a ROUTINE has no data section', () => {
         assert.strictEqual(labelLine('Count', ['Calc        ROUTINE', ' DATA', 'Count       LONG', ' CODE', '  Count = 1']), null);
     });

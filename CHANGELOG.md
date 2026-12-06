@@ -11,7 +11,9 @@ All notable changes to the Clarion Extension are documented here.
 #### Navigation and hover
 
 - **Find All References on a program's global data reaches modules that take their MEMBER from an INCLUDEd file.** Started from the global's declaration, from a call in the PROGRAM or from a class method's implementation, the search left out every use in such a module. [#892](https://github.com/msarson/Clarion-Extension/pull/892) @geircodes
-- **TARGET, PRINTER and SYSTEM have a hover card.** The runtime's built-in property targets showed nothing; a program's own variable of the same name keeps its own card, and SYSTEM on a WINDOW keeps its attribute card. [#900](https://github.com/msarson/Clarion-Extension/pull/900) @geircodes
+- **TARGET, PRINTER and SYSTEM have a hover card.** A program's own variable of the same name keeps its own card, and SYSTEM on a WINDOW keeps its attribute card. [#900](https://github.com/msarson/Clarion-Extension/pull/900) @geircodes
+- **Find All References on a field of a structure without PRE skips bare words spelled like it.** Such a field is reached only as `Struct.Field`, yet parameters, locals and the TARGET built-in of the same name were listed. [#901](https://github.com/msarson/Clarion-Extension/pull/901) @geircodes
+- **Find All References on a word nothing declares no longer adopts another procedure's local.** The search took the first label spelled like it in any file, a ROUTINE's DATA local included, and listed unrelated symbols. [#902](https://github.com/msarson/Clarion-Extension/pull/902) @geircodes
 
 #### Diagnostics
 

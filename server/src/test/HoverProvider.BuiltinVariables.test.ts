@@ -212,7 +212,7 @@ suite('Hover: built-in variables against globals declared in other files', () =>
         assertBuiltinCard(await hoverIn('bvmember.clw', 6, 'TARGET'), 'TARGET');
     });
 
-    test('a member spelled like a built-in is the member, never the built-in card', async () => {
+    test('a member spelled like a built-in keeps the member card (pin: hover reads it as one dotted word)', async () => {
         const lines = [
             '  PROGRAM',
             '  MAP',

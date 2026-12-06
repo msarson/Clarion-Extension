@@ -3949,22 +3949,16 @@ export class ReferencesProvider {
                     }
                 }
             }
-            // Lazily-loaded line text array for signaturesMatch lookups.
-            // Tries in-memory document first when fileUri matches the current
-            // document; falls back to disk read.
-            let candidateFileLines: string[] | null = null;
+            // Lazily-loaded line text of this file, the text its tokens came from: the current
+            // document, else an open buffer, else the disk. Read for signaturesMatch lookups and
+            // for a bare field hit's dotted-tail check (#901).
+            let candidateFileLines: string[] | null | undefined;
             const getCandidateFileLines = (): string[] | null => {
-                if (candidateFileLines !== null) return candidateFileLines;
-                if (currentDocument && currentDocument.uri === fileUri) {
-                    candidateFileLines = currentDocument.getText().split(/\r?\n/);
-                    return candidateFileLines;
-                }
-                try {
-                    const filePath = decodeURIComponent(fileUri.replace(/^file:\/\/\//i, '')).replace(/\//g, '\\');
-                    candidateFileLines = readSourceText(filePath).split(/\r?\n/);
-                } catch {
-                    candidateFileLines = null;
-                }
+                if (candidateFileLines !== undefined) return candidateFileLines;
+                const text = currentDocument && currentDocument.uri === fileUri
+                    ? currentDocument.getText()
+                    : this.tokenCache.getDocumentText(fileUri) ?? this.readFileTextForUri(fileUri);
+                candidateFileLines = text === null ? null : text.split(/\r?\n/);
                 return candidateFileLines;
             };
 
@@ -4052,15 +4046,6 @@ export class ReferencesProvider {
                 (!!(symbolInfo.token.structurePrefix || symbolInfo.scope.token?.structurePrefix) ||
                  TokenHelper.requiresDotQualification(symbolInfo.token))) ||
                 (!!dotQualifier && TokenHelper.requiresDotQualification(symbolInfo.token));
-            // The text the tokens came from (an open buffer wins), read only when a bare hit needs it.
-            let sourceLines: string[] | null | undefined;
-            const getSourceLines = (): string[] | null => {
-                if (sourceLines === undefined) {
-                    const text = this.tokenCache.getDocumentText(fileUri) ?? this.readFileTextForUri(fileUri);
-                    sourceLines = text === null ? null : text.split(/\r?\n/);
-                }
-                return sourceLines;
-            };
 
             // #268 — lazily-built per-file classifier context for call-site
             // overload filtering (only when this file actually contains a call).
@@ -4095,7 +4080,7 @@ export class ReferencesProvider {
                     // (`LONGPREFIX` `:` `Answer`, #600) is still the field's.
                     if (fieldQualifiedOnly &&
                         !(fileUri === declarationUri && token.line === declarationLine) &&
-                        !this.isOwnQualifiedTail(tokens, i, fieldPrefixes, getSourceLines()?.[token.line])) {
+                        !this.isOwnQualifiedTail(tokens, i, fieldPrefixes, () => getCandidateFileLines()?.[token.line])) {
                         continue;
                     }
                     // #487 — and for a NON-field symbol (a local, module or global), a col-0
@@ -4317,20 +4302,23 @@ export class ReferencesProvider {
      * the field's own prefixes split off by the tokenizer (`LONGPREFIX` `:` `Answer`), or a
      * `.` right before it (`Struct` `.` `Field`). Either way it is the field, not a namesake.
      * The tokenizer drops the last dot of a longer chain (`SELF.Grp.Field` arrives as
-     * `SELF.Grp` `Field`), so the dot is also looked for in `lineText`, the token's line.
+     * `SELF.Grp` `Field`), so the dot is also looked for in the token's line, which `getLineText`
+     * reads only when the tokens have not settled it.
      */
-    private isOwnQualifiedTail(tokens: Token[], index: number, fieldPrefixes?: Set<string>, lineText?: string): boolean {
+    private isOwnQualifiedTail(tokens: Token[], index: number, fieldPrefixes?: Set<string>,
+                               getLineText?: () => string | undefined): boolean {
         const token = tokens[index];
         const before = tokens[index - 1];
         if (before && before.line === token.line && before.value === '.' &&
             before.start + 1 === token.start) {
             return true;
         }
-        if (token.start > 0 && lineText?.[token.start - 1] === '.') return true;
         const prefixed = resolvePrefixedName(tokens, index);
-        if (prefixed.startIndex === index) return false;
-        const prefix = prefixed.name.substring(0, prefixed.name.length - token.value.length - 1).toLowerCase();
-        return !!fieldPrefixes?.has(prefix);
+        if (prefixed.startIndex !== index) {
+            const prefix = prefixed.name.substring(0, prefixed.name.length - token.value.length - 1).toLowerCase();
+            if (fieldPrefixes?.has(prefix)) return true;
+        }
+        return token.start > 0 && getLineText?.()?.[token.start - 1] === '.';
     }
 
     /**
@@ -4391,11 +4379,18 @@ export class ReferencesProvider {
      * and labels after the file's data section: those are locals of a procedure or ROUTINE (or
      * statement labels), which no other code can reach. The data section ends at the first
      * procedure body, the PROGRAM's CODE, or a ROUTINE (an INCLUDEd file may hold only one).
+     * A procedure type (`ProcT PROCEDURE(LONG),TYPE`) and a procedure field of a structure are
+     * data, though the tokenizer tags them as procedures too.
      */
     private findLabelDeclarationLine(wordLower: string, tokens: Token[]): number | null {
+        const isProcedureBody = (t: Token): boolean =>
+            (t.subType === TokenType.GlobalProcedure || t.subType === TokenType.MethodImplementation) &&
+            ProcedureUtils.isProcedureKeyword(t.value) &&
+            t.parent === undefined &&
+            !tokensOnLine(tokens, t.line).some(o =>
+                o.type === TokenType.Attribute && o.start > t.start && o.value.toUpperCase() === 'TYPE');
         const endsDataSection = (t: Token): boolean =>
-            ((t.subType === TokenType.GlobalProcedure || t.subType === TokenType.MethodImplementation) &&
-             ProcedureUtils.isProcedureKeyword(t.value)) ||
+            isProcedureBody(t) ||
             (t.type === TokenType.ExecutionMarker && t.value.toUpperCase() === 'CODE' &&
              isBareExecutionMarker(t, line => tokensOnLine(tokens, line))) ||
             ((t.type === TokenType.Routine || t.type === TokenType.Keyword) && t.value.toUpperCase() === 'ROUTINE');
