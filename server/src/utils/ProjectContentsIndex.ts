@@ -34,7 +34,7 @@ const perfLogger = LoggerManager.getLogger('ProjectContentsIndex.Perf', 'perf');
  */
 // The cache file is `{ version, project, files }`, where `files` maps a lower-cased path to
 // `{ mtimeMs, entries }` and each entry is an ImplementationEntry.
-const CACHE_VERSION = 3;
+const CACHE_VERSION = 4;
 /** The cache family: `%TEMP%\clarion-extension-projectcontents` (SourceText lists it as source-derived). */
 export const PROJECT_CONTENTS_CACHE_FAMILY = 'projectcontents';
 const BATCH_SIZE = 64;
@@ -124,9 +124,14 @@ const SELF_PARAMETER = /^\(\s*([A-Za-z_][\w:]*)\s+SELF\s*[,)]/i;
  *
  * A module-level class may share a local class's name (the compiler warns and builds). A
  * body then goes to the local class only for a method that class declares, one body per
- * prototype in file order; any other body of that name is the module-level class's. An
- * interface method (`Class.Interface.Method`) is not declared in the class body, so it goes
- * to the local class whenever there is one.
+ * prototype in file order; any other body of that name is the module-level class's. A body
+ * for a parent's method that the local class does not declare again does not compile.
+ *
+ * An interface method (`Class.Interface.Method`) is not declared in the class body. It goes
+ * to the local class when that class's declaration says IMPLEMENTS(Interface), and otherwise
+ * to the module-level class: the compiler binds it so, and refuses the program when both
+ * classes implement the interface or when only the local class's parent does. All of this
+ * is compiled in test-programs/LocalClassTest (Clarion 10).
  *
  * Limit: only prototypes written in the class body itself are seen. A local class whose
  * method prototypes come from an INCLUDE inside its body declares nothing as far as this
@@ -135,8 +140,8 @@ const SELF_PARAMETER = /^\(\s*([A-Za-z_][\w:]*)\s+SELF\s*[,)]/i;
 export function scanSourceForImplementations(source: string): ImplementationEntry[] {
     const entries: ImplementationEntry[] = [];
     // Class name (lower-cased) → the nearest procedure above that declares it, and how many
-    // bodies each of the class's methods (lower-cased) is still owed.
-    const owners = new Map<string, { line: number; owed: Map<string, number> }>();
+    // bodies each of the class's methods (lower-cased) is still owed, and its interfaces.
+    const owners = new Map<string, { line: number; owed: Map<string, number>; interfaces: Set<string> }>();
     for (const p of scanSourceForProcedures(source, '', { implementationsOnly: true })) {
         const dot = p.name.indexOf('.');
         const className = dot > 0 ? p.name.substring(0, dot) : SELF_PARAMETER.exec(p.signature)?.[1];
@@ -144,7 +149,7 @@ export function scanSourceForImplementations(source: string): ImplementationEntr
             for (const local of p.localClasses ?? []) {
                 const owed = new Map<string, number>();
                 for (const method of local.methods) owed.set(method.toLowerCase(), (owed.get(method.toLowerCase()) ?? 0) + 1);
-                owners.set(local.name.toLowerCase(), { line: p.line, owed });
+                owners.set(local.name.toLowerCase(), { line: p.line, owed, interfaces: new Set(local.implements.map(i => i.toLowerCase())) });
             }
             entries.push({ name: p.name, line: p.line });
             continue;
@@ -154,7 +159,8 @@ export function scanSourceForImplementations(source: string): ImplementationEntr
         if (owner) {
             const method = entry.name.toLowerCase();
             const owed = owner.owed.get(method) ?? 0;
-            if (method.includes('.')) entry.localTo = owner.line;
+            const interfaceEnd = method.indexOf('.');
+            if (interfaceEnd > 0) { if (owner.interfaces.has(method.substring(0, interfaceEnd))) entry.localTo = owner.line; }
             else if (owed > 0) { entry.localTo = owner.line; owner.owed.set(method, owed - 1); }
         }
         entries.push(entry);

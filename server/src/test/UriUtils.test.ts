@@ -1,5 +1,6 @@
 import * as assert from 'assert';
-import { pathToCanonicalUri } from '../utils/UriUtils';
+import * as path from 'path';
+import { pathToCanonicalUri, toFsPath } from '../utils/UriUtils';
 
 /**
  * Tests for the URI canonicalisation helper introduced for task `5b42b29b`.
@@ -66,5 +67,43 @@ suite('UriUtils — pathToCanonicalUri', () => {
             pathToCanonicalUri(repro),
             'file:///f%3A/Playground/SimpleNewSln/SimpleNewSln.clw'
         );
+    });
+});
+
+/** #909 — the reverse: a path, or a file URI in any spelling, to an OS path. */
+suite('UriUtils — toFsPath (#909)', () => {
+    // Separators as this platform's path.normalize writes them.
+    const os = (p: string) => path.normalize(p);
+
+    test('a file URI with an encoded space and colon is decoded', () => {
+        assert.strictEqual(toFsPath('file:///c%3A/My%20Dir/a.clw'), os('c:/My Dir/a.clw'));
+    });
+
+    test('a file URI with a plain colon and two or three slashes', () => {
+        assert.strictEqual(toFsPath('file:///C:/Dir/a.clw'), os('C:/Dir/a.clw'));
+        assert.strictEqual(toFsPath('FILE://C:/Dir/a.clw'), os('C:/Dir/a.clw'));
+    });
+
+    test('the drive letter keeps the case it was given in (callers compare without regard to case)', () => {
+        assert.strictEqual(toFsPath('file:///c%3A/Dir/a.clw')[0], 'c');
+        assert.strictEqual(toFsPath('file:///C%3A/Dir/a.clw')[0], 'C');
+        assert.strictEqual(toFsPath('c:\\Dir\\a.clw')[0], 'c');
+    });
+
+    test('a plain path holding a % is not decoded', () => {
+        assert.strictEqual(toFsPath('C:\\Dir\\50%20off\\a.clw'), os('C:\\Dir\\50%20off\\a.clw'));
+        assert.strictEqual(toFsPath('C:\\Dir\\100%\\a.clw'), os('C:\\Dir\\100%\\a.clw'));
+    });
+
+    test('a plain path is normalized', () => {
+        assert.strictEqual(toFsPath('C:/Dir/sub/../a.clw'), os('C:/Dir/a.clw'));
+    });
+
+    test('a file URI with a malformed escape is left undecoded', () => {
+        assert.strictEqual(toFsPath('file:///c:/Dir/100%/a.clw'), os('c:/Dir/100%/a.clw'));
+    });
+
+    test('a UNC file URI loses its host marker: file://server/share reads as the relative path server/share (as it does today)', () => {
+        assert.strictEqual(toFsPath('file://server/share/a.clw'), os('server/share/a.clw'));
     });
 });

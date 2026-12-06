@@ -42,6 +42,14 @@ const locRunWithInner = ['Loc.Run PROCEDURE()', 'Inner    CLASS', 'Go         PR
 const headWithLoc = member => [...head.slice(0, 8), 'Loc      CLASS', member, '         END', ...head.slice(8)];
 const locGo = ['Loc.Go PROCEDURE()', '  CODE', ''];
 const locRunPlain = ['Loc.Run PROCEDURE()', '  CODE', ''];
+// The same program with more members on Base, and more declarations after it.
+const headPlus = (baseMembers = [], afterBase = []) => [...head.slice(0, 7), ...baseMembers, head[7], ...afterBase, ...head.slice(8)];
+const iface = ['IWork    INTERFACE', 'Work       PROCEDURE()', '         END'];
+const moduleLoc = attributes => ['Loc      CLASS' + attributes, 'Go         PROCEDURE()', '         END'];
+const implementing = 'Loc      CLASS(Base),IMPLEMENTS(IWork)';
+const workUsesLocal = ['Loc.IWork.Work PROCEDURE()', '  CODE', '  LocalVar = 10', ''];
+const workPlain = ['Loc.IWork.Work PROCEDURE()', '  CODE', ''];
+const baseStop = ['Base.Stop PROCEDURE()', '  CODE', ''];
 // A procedure whose label holds a colon.
 const colonLabel = ['  PROGRAM', '  MAP', 'Fn:Co PROCEDURE()', '  END', '  CODE', '  Fn:Co()', '', 'Fn:Co PROCEDURE()', '  CODE', ''];
 
@@ -70,6 +78,13 @@ const CASES = [
     ['moduleClassSameNameSameMethodBothUseLocal', '... both bodies use the procedure\'s local', false, [...headWithLoc('Run        PROCEDURE()'), ...some(), ...locRun, ...other, ...locRun, ...baseRun]],
     ['moduleClassSameNameSameMethodSwapped', '... the body using the procedure\'s local second', false, [...headWithLoc('Run        PROCEDURE()'), ...some(), ...locRunPlain, ...other, ...locRun, ...baseRun]],
     ['moduleClassSameNameSameMethodAbove', '... the module-level body above the procedure', false, [...headWithLoc('Run        PROCEDURE()'), ...locRunPlain, ...some(), ...locRun, ...other, ...baseRun]],
+    ['parentMethodNotRedeclared', 'a body for a parent\'s method that the local class does not declare again', false, [...headPlus(['Stop       PROCEDURE(),VIRTUAL']), ...some(), ...locRun, 'Loc.Stop PROCEDURE()', '  CODE', '', ...other, ...baseRun, ...baseStop]],
+    ['interfaceMethod', 'Loc.IWork.Work for a local class that implements IWork sees the procedure\'s local', true, [...headPlus([], iface), ...some(implementing), ...locRun, ...workUsesLocal, ...other, ...baseRun]],
+    ['interfaceMethodModuleNamesake', '... with a module-level Loc that does not implement it', true, [...headPlus([], [...iface, ...moduleLoc('')]), ...some(implementing), ...locRun, ...workUsesLocal, ...other, ...locGo, ...baseRun]],
+    ['interfaceMethodOfModuleClass', 'only the module-level Loc implements IWork: the body below the procedure', true, [...headPlus([], [...iface, ...moduleLoc(',IMPLEMENTS(IWork)')]), ...some(), ...locRun, ...other, ...workPlain, ...locGo, ...baseRun]],
+    ['interfaceMethodOfModuleClassUsesLocal', '... does not see the procedure\'s local', false, [...headPlus([], [...iface, ...moduleLoc(',IMPLEMENTS(IWork)')]), ...some(), ...locRun, ...other, ...workUsesLocal, ...locGo, ...baseRun]],
+    ['interfaceMethodBoth', 'both implement IWork: the local class is refused', false, [...headPlus([], [...iface, ...moduleLoc(',IMPLEMENTS(IWork)')]), ...some(implementing), ...locRun, ...workUsesLocal, ...other, ...workPlain, ...locGo, ...baseRun]],
+    ['interfaceMethodOfParent', 'the parent implements IWork, the local class does not say so: a body for the local class', false, [...head.slice(0, 5), ...iface, 'Base     CLASS,TYPE,IMPLEMENTS(IWork)', ...head.slice(6), ...some(), ...locRun, ...workPlain, ...other, ...baseRun, 'Base.IWork.Work PROCEDURE()', '  CODE', '']],
     ['colonInProcedureLabel', 'Fn:Co PROCEDURE: a colon in a procedure\'s label', true, colonLabel],
 ];
 

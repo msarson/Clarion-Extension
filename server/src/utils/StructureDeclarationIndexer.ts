@@ -155,11 +155,11 @@ export interface ProcedureDeclarationInfo {
     lineContent: string;
     /**
      * #909 — set by an implementations-only scan alone, on a procedure whose data section
-     * (its PROCEDURE line to its CODE) declares classes: each one's label and the labels of
-     * its method prototypes, one per prototype. Never in the default scan, whose output the
-     * declaration index caches.
+     * (its PROCEDURE line to its CODE) declares classes: each one's label, the labels of its
+     * method prototypes (one per prototype) and the interfaces its declaration says it
+     * IMPLEMENTS. Never in the default scan, whose output the declaration index caches.
      */
-    localClasses?: { name: string; methods: string[] }[];
+    localClasses?: { name: string; methods: string[]; implements: string[] }[];
 }
 
 /** Per-project index */
@@ -243,6 +243,8 @@ const PROCEDURE_PATTERN =
 // index, so widening PROCEDURE_PATTERN itself needs a DISK_CACHE_VERSION bump.
 const IMPLEMENTATION_PATTERN =
     /^([A-Za-z_][\w:.]*)\s+(?:PROCEDURE|FUNCTION)\b(.*)$/i;
+// #909 — each interface a CLASS declaration names: `IMPLEMENTS(IName)`.
+const IMPLEMENTS_PATTERN = /\bIMPLEMENTS\s*\(\s*([A-Za-z_][\w:]*)\s*\)/gi;
 // #362 — MAP/MODULE prototype-context detection (shorthand procedure form).
 // MODULE('...') and a MAP structure both open a prototype context; inside it a
 // keyword-less `Name(...)` (or indented `Name PROCEDURE`) is a declaration.
@@ -525,7 +527,8 @@ export function scanSourceForProcedures(
     // #909 — the procedure whose data section the scan is in (implementations-only scans).
     let dataOwner: ProcedureDeclarationInfo | null = null;
     // #909 — the local class whose body the scan is in, while it is open.
-    let openLocalClass: { name: string; methods: string[] } | null = null;
+    let openLocalClass: { name: string; methods: string[]; implements: string[] } | null = null;
+    let localClassHeaderContinues = false;
 
     for (let i = 0; i < lines.length; i++) {
         const rawLine = lines[i];
@@ -539,6 +542,11 @@ export function scanSourceForProcedures(
 
         // #909 — CODE ends the data section. At column 0 `Code` is a label, not the statement.
         if (dataOwner && !atColumnZero && /^CODE\b/i.test(t)) dataOwner = null;
+        // #909 — a local class's declaration continued with `|`: its attributes go on.
+        if (openLocalClass && localClassHeaderContinues) {
+            for (const im of t.matchAll(IMPLEMENTS_PATTERN)) openLocalClass.implements.push(im[1]);
+            localClassHeaderContinues = t.endsWith('|');
+        }
 
         // --- MAP/MODULE structure tracking -------------------------------------
         // Close first so a MAP/MODULE that ends on the same conceptual line pops.
@@ -580,7 +588,8 @@ export function scanSourceForProcedures(
         if (typeMatch) {
             // #909 — a CLASS declared directly in a procedure's data section is local to it.
             if (dataOwner && atColumnZero && structureStack.length === 0 && typeMatch[2].toUpperCase() === 'CLASS') {
-                openLocalClass = { name: typeMatch[1], methods: [] };
+                openLocalClass = { name: typeMatch[1], methods: [], implements: [...t.matchAll(IMPLEMENTS_PATTERN)].map(im => im[1]) };
+                localClassHeaderContinues = t.endsWith('|');
                 (dataOwner.localClasses ??= []).push(openLocalClass);
             }
             structureStack.push(typeMatch[2].toUpperCase());

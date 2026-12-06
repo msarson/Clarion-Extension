@@ -248,6 +248,60 @@ suite('scanSourceForImplementations: classes local to a procedure (#909)', () =>
         assert.deepStrictEqual(scanSourceForImplementations(src).map(e => e.localTo), [undefined, 0, 0, undefined]);
     });
 
+    // Compiler-verified (LocalClassTest, the interfaceMethod and parentMethod cases).
+    test('an interface method goes to the module-level class when the local class does not implement that interface', () => {
+        const src = [
+            'Loc          CLASS,IMPLEMENTS(IWorker)',       // module-level
+            '             END',
+            'Owner        PROCEDURE()',
+            'Loc            CLASS(Base),IMPLEMENTS(IOther)',
+            'Run              PROCEDURE()',
+            '               END',
+            '  CODE',
+            'Loc.IWorker.Work PROCEDURE()',                 // line 7: the module-level class's
+            '  CODE',
+            'Loc.iother.Go PROCEDURE()',                    // line 9: Owner's
+            '  CODE',
+        ].join('\n');
+        assert.deepStrictEqual(scanSourceForImplementations(src).slice(1), [
+            { name: 'IWorker.Work', line: 7, className: 'Loc' },
+            { name: 'iother.Go', line: 9, className: 'Loc', localTo: 2 },
+        ]);
+    });
+
+    test('a local class names its interfaces on a continued line or several at once', () => {
+        const src = [
+            'Owner        PROCEDURE()',
+            'Loc            CLASS(Base), |  ! IMPLEMENTS(INot)',
+            '                 IMPLEMENTS(IOne),IMPLEMENTS( Glo:ITwo )',
+            'Run              PROCEDURE()',
+            '               END',
+            '  CODE',
+            'Loc.IOne.Work PROCEDURE()',
+            '  CODE',
+            'Loc.Glo:ITwo.Work PROCEDURE()',
+            '  CODE',
+            'Loc.INot.Work PROCEDURE()',
+            '  CODE',
+            'Loc.Run PROCEDURE()',
+            '  CODE',
+        ].join('\n');
+        assert.deepStrictEqual(scanSourceForImplementations(src).map(e => e.localTo), [undefined, 0, 0, undefined, 0]);
+    });
+
+    test('a body for a parent\'s method the local class does not declare again is not local (the compiler refuses it)', () => {
+        const src = [
+            'Owner        PROCEDURE()',
+            'Loc            CLASS(Base)',
+            'Run              PROCEDURE(),VIRTUAL',
+            '               END',
+            '  CODE',
+            'Loc.Stop     PROCEDURE()',
+            '  CODE',
+        ].join('\n');
+        assert.deepStrictEqual(scanSourceForImplementations(src)[1], { name: 'Stop', line: 5, className: 'Loc' });
+    });
+
     test('an interface method of a local class is not declared in its body, and still names the procedure', () => {
         const src = [
             'Owner        PROCEDURE()',
@@ -368,8 +422,8 @@ suite('ProjectContentsIndex: classes local to a procedure (#909)', () => {
         await new ProjectContentsIndex(cacheDir).getContentsForFiles('P', [file]);
         const cacheFile = path.join(cacheDir, fs.readdirSync(cacheDir)[0]);
         const cached = JSON.parse(fs.readFileSync(cacheFile, 'utf8'));
-        assert.strictEqual(cached.version, 3, 'which bodies a local class owns changed');
-        fs.writeFileSync(cacheFile, JSON.stringify({ ...cached, version: 2 }));
+        assert.strictEqual(cached.version, 4, 'which bodies a local class owns changed');
+        fs.writeFileSync(cacheFile, JSON.stringify({ ...cached, version: 3 }));
 
         const next = new ProjectContentsIndex(cacheDir);
         await next.getContentsForFiles('P', [file]);
