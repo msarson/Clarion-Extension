@@ -328,7 +328,6 @@ export class RenameProvider {
             `Rename the variable, or give the control its own equate in the third USE() parameter.`;
     }
 
-    /** Converts a file:// URI to a normalised file-system path. */
     /** #528 — file text for a hit not open in the editor (disk read; null when unreadable). */
     private readFileTextForUri(uri: string): string | null {
         try {

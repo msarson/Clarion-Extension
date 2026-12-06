@@ -103,6 +103,7 @@ const CASES = [
     // 6. A USE() whose parentheses span lines, and a reference in another case.
     ['USE( split over two lines', window(['ENTRY(@n9),AT(4,4,60,10),USE(Order, |', '    100)']), '?Order', 'builds'],
     ['USE( split before the variable', window(['ENTRY(@n9),AT(4,4,60,10),USE( |', '    Order)']), '?Order', 'builds'],
+    ['USE( split, a comment after the |', window(['ENTRY(@n9),AT(4,4,60,10),USE(Order, | ! the field number', '    100)']), '?Order', 'builds'],
     ['a reference in another case', window([E('ORDER')]), '?order', 'builds'],
 ];
 

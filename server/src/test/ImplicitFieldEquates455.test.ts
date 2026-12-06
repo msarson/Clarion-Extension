@@ -469,3 +469,79 @@ suite('#455 the later of two declarations of one equate holds it', () => {
         assert.deepStrictEqual(held('TOOLBAR'), [`?Zoom (derived)@${on('USE(Zoom)')}`]);
     });
 });
+
+/**
+ * Where the reader of a USE( that runs past its line gives up. A USE( that never closes, or
+ * whose variable is cut by the `|`, derives nothing, and takes no name or parenthesis from a
+ * line that is not its own: the controls before and after keep their equates, on their own lines.
+ */
+suite('#455 where the reader of a split USE( stops', () => {
+    let fx: DiskSolution | undefined;
+    teardown(() => { fx?.dispose(); fx = undefined; });
+    suiteSetup(() => setServerInitialized(true));
+
+    const HEAD = [
+        '  MEMBER()',
+        '  MAP',
+        '  END',
+        'Orders PROCEDURE',
+        'Order                LONG',
+        'Wide                 LONG',
+        'Deep                 LONG',
+        'Cust                 GROUP',
+        'Name                   STRING(20)',
+        '                     END',
+        "Window WINDOW('Orders'),AT(,,200,200)",
+        '       ENTRY(@n4),AT(4,4),USE(Order)',
+    ];
+    const TAIL = [
+        '       ENTRY(@n4),AT(4,60),USE(Deep)',
+        '     END',
+        '  CODE',
+        '  OPEN(Window)',
+    ];
+
+    /** `?Name (derived)@line` of every equate the window of HEAD + `middle` + `tail` holds. */
+    const held = (middle: string[], tail: string[] = TAIL): string[] => {
+        fx = createDiskSolution({ 'split.clw': [...HEAD, ...middle, ...tail] });
+        const doc = fx.open('split.clw');
+        const cache = TokenCache.getInstance();
+        const structure = cache.getStructure(doc);
+        const container = cache.getTokens(doc).find(t => t.type === TokenType.Structure && t.value.toUpperCase() === 'WINDOW')!;
+        return structure.getControlsInStructure(container)
+            .map(c => `${c.value}${structure.isDerivedFieldEquate(c) ? ' (derived)' : ''}@${c.line}`)
+            .sort();
+    };
+    const ORDER = `?Order (derived)@${HEAD.length - 1}`;
+    /** The later control's own equate, `after` lines below HEAD. */
+    const deep = (after: number) => `?Deep (derived)@${HEAD.length + after}`;
+
+    test('the file ends on the continued line', () => {
+        // A window with no END holds no equates at all, the earlier USE(Order) included, so
+        // this pins only that the reader runs off the end of the file without an answer.
+        assert.deepStrictEqual(held(['       SPIN(@n4),AT(4,20),USE(Wide, |'], []), []);
+    });
+
+    test('the continuation is followed by a line that neither closes nor continues', () => {
+        assert.deepStrictEqual(held([
+            '       SPIN(@n4),AT(4,20),USE(Wide, |',
+            '             100',
+        ]), [deep(2), ORDER]);
+    });
+
+    // Not a stopping case: a comment after the `|` is ordinary Clarion, and the compiler
+    // declares the equate (test-programs/FieldEquateTest). The comment stays out of the name.
+    test('a comment after the | does not stop it: the USE( closes on the next line', () => {
+        assert.deepStrictEqual(held([
+            '       SPIN(@n4),AT(4,20),USE(Wide, | ! the width',
+            '             100)',
+        ]), [deep(2), ORDER, `?Wide (derived)@${HEAD.length}`]);
+    });
+
+    test('the variable itself is split across the lines', () => {
+        assert.deepStrictEqual(held([
+            '       ENTRY(@s20),AT(4,20),USE(Cust.|',
+            '             Name)',
+        ]), [deep(2), ORDER]);
+    });
+});

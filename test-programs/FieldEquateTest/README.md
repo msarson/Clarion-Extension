@@ -8,7 +8,7 @@ Issue #455. A control declared with `USE(Order)` gets the field equate `?Order` 
 node test-programs/FieldEquateTest/run.js --clarion=<Clarion install root> [--only=REPORT,subscript]
 ```
 
-Each case declares a WINDOW, APPLICATION or REPORT and then reads one equate in code (`Fld = ?Name`). The equate exists when that compiles. Two cases check the harness itself: `?Order` from `USE(Order)` must build, and an equate nothing declares must fail (`Unknown identifier: ?NOSUCH`). Every case also carries what the extension's index does; a result that differs is printed as `MISMATCH` and the run exits 1. A run is 35 builds, about a minute.
+Each case declares a WINDOW, APPLICATION or REPORT and then reads one equate in code (`Fld = ?Name`). The equate exists when that compiles. Two cases check the harness itself: `?Order` from `USE(Order)` must build, and an equate nothing declares must fail (`Unknown identifier: ?NOSUCH`). Every case also carries what the extension's index does; a result that differs is printed as `MISMATCH` and the run exits 1. A run is 36 builds, about a minute.
 
 Results: [Clarion 10](results-10.md) (10.0.12567) and [Clarion 12](results-12.md) (12.0.14204) — identical.
 
@@ -21,7 +21,7 @@ Results: [Clarion 10](results-10.md) (10.0.12567) and [Clarion 12](results-12.md
 - **The same holds between a derived equate and one written out.** `USE(Mark)` beside `USE(?Mark)`, in either order, and `USE(?Mark)` written twice, all build with the same warning on the later line.
 - **`USE(E2)` beside `USE(E2,,?Number2:E2)`** builds with no warning in either order: `?E2` is the plain control's and `?Number2:E2` the other's. This is the *USE* page's own example.
 - **A subscript must be a constant.** `USE(Totals[Idx])` does not compile: `Indices must be constant`. Any constant will do: on a `DIM(3)` array, `USE(Totals[0])` declares `?Totals_0` and `USE(Totals[9])` declares `?Totals_9`, with no error or warning.
-- **The parentheses may span lines.** `USE(Order, |` continued by `100)`, and `USE( |` continued by `Order)`, both declare `?Order`.
+- **The parentheses may span lines.** `USE(Order, |` continued by `100)`, and `USE( |` continued by `Order)`, both declare `?Order`, and so does the first with a `!` comment after the `|`.
 - **Case does not matter.** `?order` reads the equate of `USE(ORDER)`.
 
 The extension's index (`server/src/utils/UseFieldEquate.ts` and `DocumentStructure.linkUsesPass`) follows these results.
