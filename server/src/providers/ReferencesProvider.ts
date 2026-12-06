@@ -44,7 +44,7 @@ import { OmitCompileDetector, DirectiveBlock } from '../utils/OmitCompileDetecto
 import { cooperativeCheckpoint } from '../utils/cooperativeScan';
 import { ReferenceCountIndex } from '../services/ReferenceCountIndex';
 import { resolvePrefixedName } from '../utils/PrefixChain';
-import { resolveFieldEquate } from '../utils/FieldEquateResolver';
+import { controlsOf, resolveFieldEquate } from '../utils/FieldEquateResolver';
 import { isBareExecutionMarker } from '../utils/ExecutionMarker';
 import { tokensOnLine } from '../utils/TokenLineIndex';
 import { onDiskSpelling, pathToCanonicalUri, toCanonicalUri } from '../utils/UriUtils';
@@ -2159,8 +2159,7 @@ export class ReferencesProvider {
         const structure = this.tokenCache.getStructure(document);
         const controlsAt = (line: number): Token[] => {
             const target = resolveFieldEquate(structure, feqToken.value, line);
-            if (!target) return [];
-            return target.kind === 'control' ? [target.control] : target.controls.map(c => c.control);
+            return target ? controlsOf(target) : [];
         };
         const controlKeys = (line: number): Set<string> => new Set(controlsAt(line).map(c => `${c.line}:${c.start}`));
         const declared = controlsAt(feqToken.line);

@@ -14,7 +14,8 @@
  *   USE(?OkButton)      -> nothing derived (the equate is written out)
  *
  * A subscript that is not an integer constant derives nothing: such a USE() does not compile
- * (`Indices must be constant`, test-programs/FieldEquateTest).
+ * (`Indices must be constant`, test-programs/FieldEquateTest). Any constant derives, 0 and
+ * one past the array's dimension included: the compiler declares `?Totals_0` without complaint.
  */
 export interface DerivedFieldEquate {
     /** The equate, with its leading `?`. */

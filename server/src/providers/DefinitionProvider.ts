@@ -12,7 +12,7 @@ import { ClarionDocumentSymbolProvider } from './ClarionDocumentSymbolProvider';
 import { countParametersInCall } from '../utils/ClassMemberScan';
 import { ChainedPropertyResolver } from '../utils/ChainedPropertyResolver';
 import { SelfParentClassResolver } from '../utils/SelfParentClassResolver';
-import { resolveFieldEquate } from '../utils/FieldEquateResolver';
+import { controlsOf, resolveFieldEquate } from '../utils/FieldEquateResolver';
 import { TokenHelper } from '../utils/TokenHelper';
 import { resolveEnclosingClassName } from '../utils/EnclosingClassResolver';
 import { BuiltinFunctionService } from '../utils/BuiltinFunctionService'; // #374
@@ -141,7 +141,7 @@ export class DefinitionProvider {
                 const structure = this.tokenCache.getStructure(document);
                 const target = resolveFieldEquate(structure, feqToken.value, position.line);
                 if (!target) return null;
-                const controls = target.kind === 'control' ? [target.control] : target.controls.map(c => c.control);
+                const controls = controlsOf(target);
                 // #455: an equate derived from USE(variable) is declared by that variable.
                 const at = (c: Token) => {
                     const span = structure.getControlDeclarationSpan(c);

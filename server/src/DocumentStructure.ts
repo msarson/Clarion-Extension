@@ -162,6 +162,8 @@ export class DocumentStructure {
      * not in the token stream, see `deriveFieldEquateAt`.
      */
     private fieldEquatesByStructure: Map<Token, Map<string, Token>> = new Map();
+    /** #455 - derived field equate → the columns of the variable in its USE(); reset by linkUsesPass. */
+    private derivedFieldEquateSpans: Map<Token, { start: number; end: number }> = new Map();
     /**
      * EQUATE Label index keyed by uppercase name. Plain EQUATEs are keyed by
      * their raw label (`MAX_ROWS`); ITEMIZE-EQUATEs are keyed by both their
@@ -1206,6 +1208,9 @@ export class DocumentStructure {
      * is written at the declaration. It sits at the variable inside the USE(), whose extent
      * {@link getControlDeclarationSpan} gives. The name is read from the source text, because
      * the tokens drop the period of a three-part `Grp.Sub.Field`.
+     *
+     * The parentheses may span `|`-continued lines (the compiler takes that); the variable
+     * itself must be whole on one of them.
      */
     private deriveFieldEquateAt(index: number): { equate: Token; end: number } | null {
         const use = this.tokens[index];
@@ -1213,34 +1218,44 @@ export class DocumentStructure {
         const open = this.tokens[index + 1];
         if (!open || open.value !== '(' || open.line !== use.line) return null;
 
+        // The closing parenthesis, and where each continued line's `|` cuts its text off.
         let depth = 1;
         let close: Token | undefined;
+        const continuedAt = new Map<number, number>();
         for (let j = index + 2; j < this.tokens.length; j++) {
             const a = this.tokens[j];
-            if (a.line !== use.line) break; // a USE() split over lines is not derived
+            if (a.type === TokenType.LineContinuation || a.value === '|') { continuedAt.set(a.line, a.start); continue; }
+            if (a.type === TokenType.Comment) continue;
+            if (a.line !== use.line && !continuedAt.has(a.line - 1)) break; // ran off the statement
             if (a.value === '(') depth++;
             else if (a.value === ')' && --depth === 0) { close = a; break; }
         }
         if (!close) return null;
 
-        const argsStart = open.start + 1;
-        const derived = deriveFieldEquateFromUse(this.getPhysicalLineText(use.line).slice(argsStart, close.start));
-        if (!derived) return null;
+        // The argument text, one piece per physical line, joined by a space.
+        const pieces: Array<{ line: number; column: number; offset: number; length: number }> = [];
+        let text = '';
+        for (let line = use.line; line <= close.line; line++) {
+            const from = line === use.line ? open.start + 1 : 0;
+            const to = line === close.line ? close.start : continuedAt.get(line);
+            if (to === undefined) return null;
+            const piece = this.getPhysicalLineText(line).slice(from, to);
+            if (text) text += ' ';
+            pieces.push({ line, column: from, offset: text.length, length: piece.length });
+            text += piece;
+        }
 
+        const derived = deriveFieldEquateFromUse(text);
+        if (!derived) return null;
+        const at = pieces.find(p => derived.start >= p.offset && derived.end <= p.offset + p.length);
+        if (!at) return null;
+
+        const start = at.column + derived.start - at.offset;
         return {
-            equate: {
-                type: TokenType.FieldEquateLabel,
-                value: derived.name,
-                line: use.line,
-                start: argsStart + derived.start,
-                maxLabelLength: 0
-            },
-            end: argsStart + derived.end
+            equate: { type: TokenType.FieldEquateLabel, value: derived.name, line: at.line, start, maxLabelLength: 0 },
+            end: start + (derived.end - derived.start)
         };
     }
-
-    /** #455 - derived field equate → the columns of the variable in its USE(); reset by linkUsesPass. */
-    private derivedFieldEquateSpans: Map<Token, { start: number; end: number }> = new Map();
 
     /**
      * Resolve a StructurePrefix token (`PRE:Name`) to the field token it references.

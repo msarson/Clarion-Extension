@@ -94,6 +94,16 @@ const CASES = [
     ['variable subscript, not referenced', window([E('Totals[Idx]')]), null, 'fails'],
     ['variable subscript: ?Totals_Idx', window([E('Totals[Idx]')]), '?Totals_Idx', 'fails'],
     ['variable subscript: ?Totals', window([E('Totals[Idx]')]), '?Totals', 'fails'],
+
+    // 5. Constant subscripts outside the array (Totals is DIM(3)): the compiler takes them.
+    ['subscript 0, not referenced', window([E('Totals[0]')]), null, 'builds'],
+    ['subscript 0: ?Totals_0', window([E('Totals[0]')]), '?Totals_0', 'builds'],
+    ['subscript past the dimension: ?Totals_9', window([E('Totals[9]')]), '?Totals_9', 'builds'],
+
+    // 6. A USE() whose parentheses span lines, and a reference in another case.
+    ['USE( split over two lines', window(['ENTRY(@n9),AT(4,4,60,10),USE(Order, |', '    100)']), '?Order', 'builds'],
+    ['USE( split before the variable', window(['ENTRY(@n9),AT(4,4,60,10),USE( |', '    Order)']), '?Order', 'builds'],
+    ['a reference in another case', window([E('ORDER')]), '?order', 'builds'],
 ];
 
 const CWPROJ = [

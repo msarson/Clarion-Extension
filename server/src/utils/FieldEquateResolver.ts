@@ -35,6 +35,11 @@ export function resolveFieldEquate(structure: DocumentStructure, name: string, l
     return null;
 }
 
+/** The control, or the candidate controls, a resolved `?Name` names. */
+export function controlsOf(target: FieldEquateTarget): Token[] {
+    return target.kind === 'control' ? [target.control] : target.controls.map(c => c.control);
+}
+
 /**
  * Procedure/method tokens whose windows a `?Name` on `line` could refer to, innermost first.
  *

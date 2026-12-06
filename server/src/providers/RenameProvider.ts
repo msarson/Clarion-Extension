@@ -15,7 +15,7 @@ import { DefinitionProvider } from './DefinitionProvider';
 import LoggerManager from '../logger';
 import { projectOf, isGeneratedIn } from '../utils/GeneratedFile';
 import { readSourceText } from '../utils/SourceText'; // #879
-import { resolveFieldEquate } from '../utils/FieldEquateResolver';
+import { controlsOf, resolveFieldEquate } from '../utils/FieldEquateResolver';
 
 /** #527 — what a rename left alone, for the client to show. */
 export interface RenameReport {
@@ -99,7 +99,7 @@ export class RenameProvider {
             throw new ResponseError(ErrorCodes.InvalidRequest, derivedReason);
         }
 
-        // #547— a dotted `Receiver.Method` resolves through the receiver's class first
+        // #547 — a dotted `Receiver.Method` resolves through the receiver's class first
         // (the hover / F12 path). The per-file symbol finder cannot see through an object
         // to a class declared elsewhere, and the references fallback can come back empty,
         // so the generic "symbol not found" fired for a method that was found perfectly
@@ -309,7 +309,6 @@ export class RenameProvider {
         return a.line < b.line || (a.line === b.line && a.character < b.character);
     }
 
-    /** Converts a file:// URI to a normalised file-system path. */
     /**
      * #455 - the refusal text when the cursor is on a `?Name` the compiler derives from a
      * `USE(variable)`. The equate has no spelling of its own: renaming it would rewrite the
@@ -321,8 +320,7 @@ export class RenameProvider {
         const structure = this.tokenCache.getStructure(document);
         const target = resolveFieldEquate(structure, feq.value, position.line);
         if (!target) return null;
-        const controls = target.kind === 'control' ? [target.control] : target.controls.map(c => c.control);
-        const derived = controls.find(c => structure.isDerivedFieldEquate(c));
+        const derived = controlsOf(target).find(c => structure.isDerivedFieldEquate(c));
         if (!derived) return null;
         const span = structure.getControlDeclarationSpan(derived);
         const variable = document.getText({ start: { line: span.line, character: span.start }, end: { line: span.line, character: span.end } });
@@ -330,6 +328,7 @@ export class RenameProvider {
             `Rename the variable, or give the control its own equate in the third USE() parameter.`;
     }
 
+    /** Converts a file:// URI to a normalised file-system path. */
     /** #528 — file text for a hit not open in the editor (disk read; null when unreadable). */
     private readFileTextForUri(uri: string): string | null {
         try {
