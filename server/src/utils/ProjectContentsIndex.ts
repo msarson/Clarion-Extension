@@ -34,7 +34,7 @@ const perfLogger = LoggerManager.getLogger('ProjectContentsIndex.Perf', 'perf');
  */
 // The cache file is `{ version, project, files }`, where `files` maps a lower-cased path to
 // `{ mtimeMs, entries }` and each entry is an ImplementationEntry.
-const CACHE_VERSION = 4;
+const CACHE_VERSION = 5;
 /** The cache family: `%TEMP%\clarion-extension-projectcontents` (SourceText lists it as source-derived). */
 export const PROJECT_CONTENTS_CACHE_FAMILY = 'projectcontents';
 const BATCH_SIZE = 64;
@@ -48,7 +48,8 @@ export interface ProjectContentsEntry {
 }
 
 /**
- * A class and the methods the project implements for it (not its declaration, which #910 adds).
+ * A class and the methods the project implements for it. A class with no method body in the
+ * project is not listed.
  *
  * A class declared in a procedure's data section is local to that procedure, and `localTo`
  * names it. Generated procedures each declare classes of the same few names, so a local class
@@ -60,6 +61,12 @@ export interface ProjectContentsClass {
     methods: ProjectContentsEntry[];
     /** The procedure whose data section declares the class; absent when it is not local to one. */
     localTo?: ProjectContentsEntry;
+    /**
+     * #910 — where a local class's CLASS line is (0-based), in its procedure's file. Present
+     * exactly when `localTo` is: the scan passes that line. A class that is not local may be
+     * declared in a file the project does not own, which this index does not read.
+     */
+    declaredAt?: { filePath: string; line: number };
 }
 
 /** Sorted by name without regard to case; a class's methods likewise. */
@@ -78,6 +85,8 @@ export interface ImplementationEntry {
     className?: string;
     /** Set for a method of a class local to a procedure: that procedure's line in the same file. */
     localTo?: number;
+    /** Set with `localTo`: the line of that class's CLASS declaration in the same file. */
+    classLine?: number;
 }
 
 interface CachedFile {
@@ -141,7 +150,7 @@ export function scanSourceForImplementations(source: string): ImplementationEntr
     const entries: ImplementationEntry[] = [];
     // Class name (lower-cased) → the nearest procedure above that declares it, and how many
     // bodies each of the class's methods (lower-cased) is still owed, and its interfaces.
-    const owners = new Map<string, { line: number; owed: Map<string, number>; interfaces: Set<string> }>();
+    const owners = new Map<string, { line: number; classLine: number; owed: Map<string, number>; interfaces: Set<string> }>();
     for (const p of scanSourceForProcedures(source, '', { implementationsOnly: true })) {
         const dot = p.name.indexOf('.');
         const className = dot > 0 ? p.name.substring(0, dot) : SELF_PARAMETER.exec(p.signature)?.[1];
@@ -149,7 +158,7 @@ export function scanSourceForImplementations(source: string): ImplementationEntr
             for (const local of p.localClasses ?? []) {
                 const owed = new Map<string, number>();
                 for (const method of local.methods) owed.set(method.toLowerCase(), (owed.get(method.toLowerCase()) ?? 0) + 1);
-                owners.set(local.name.toLowerCase(), { line: p.line, owed, interfaces: new Set(local.implements.map(i => i.toLowerCase())) });
+                owners.set(local.name.toLowerCase(), { line: p.line, classLine: local.line, owed, interfaces: new Set(local.implements.map(i => i.toLowerCase())) });
             }
             entries.push({ name: p.name, line: p.line });
             continue;
@@ -160,8 +169,12 @@ export function scanSourceForImplementations(source: string): ImplementationEntr
             const method = entry.name.toLowerCase();
             const owed = owner.owed.get(method) ?? 0;
             const interfaceEnd = method.indexOf('.');
-            if (interfaceEnd > 0 && owner.interfaces.has(method.substring(0, interfaceEnd))) entry.localTo = owner.line;
-            else if (interfaceEnd <= 0 && owed > 0) { entry.localTo = owner.line; owner.owed.set(method, owed - 1); }
+            const local = interfaceEnd > 0 ? owner.interfaces.has(method.substring(0, interfaceEnd)) : owed > 0;
+            if (local) {
+                entry.localTo = owner.line;
+                entry.classLine = owner.classLine;
+                if (interfaceEnd <= 0) owner.owed.set(method, owed - 1);
+            }
         }
         entries.push(entry);
     }
@@ -173,7 +186,8 @@ function isImplementationEntry(value: unknown): value is ImplementationEntry {
     return typeof e === 'object' && e !== null
         && typeof e.name === 'string' && typeof e.line === 'number'
         && (e.className === undefined || typeof e.className === 'string')
-        && (e.localTo === undefined || typeof e.localTo === 'number');
+        && (e.localTo === undefined || typeof e.localTo === 'number')
+        && (e.classLine === undefined || typeof e.classLine === 'number');
 }
 
 /** A cache entry as written by saveDiskCache; anything else is dropped so its file is scanned again. */
@@ -375,7 +389,11 @@ export class ProjectContentsIndex {
                 let cls = classes.get(classKey);
                 if (!cls) {
                     cls = { name: entry.className, methods: [] };
-                    if (owner) cls.localTo = { name: owner.name, filePath, line: owner.line };
+                    if (owner) {
+                        cls.localTo = { name: owner.name, filePath, line: owner.line };
+                        // Written together with localTo by the scan; the owner's own line if a cache entry lacks it.
+                        cls.declaredAt = { filePath, line: entry.classLine ?? owner.line };
+                    }
                     classes.set(classKey, cls);
                 }
                 cls.methods.push(item);

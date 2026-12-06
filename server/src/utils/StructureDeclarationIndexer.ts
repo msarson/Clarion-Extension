@@ -155,11 +155,12 @@ export interface ProcedureDeclarationInfo {
     lineContent: string;
     /**
      * #909 — set by an implementations-only scan alone, on a procedure whose data section
-     * (its PROCEDURE line to its CODE) declares classes: each one's label, the labels of its
-     * method prototypes (one per prototype) and the interfaces its declaration says it
-     * IMPLEMENTS. Never in the default scan, whose output the declaration index caches.
+     * (its PROCEDURE line to its CODE) declares classes: each one's label, the 0-based line
+     * of its CLASS declaration, the labels of its method prototypes (one per prototype) and
+     * the interfaces its declaration says it IMPLEMENTS. Never in the default scan, whose
+     * output the declaration index caches.
      */
-    localClasses?: { name: string; methods: string[]; implements: string[] }[];
+    localClasses?: { name: string; line: number; methods: string[]; implements: string[] }[];
 }
 
 /** Per-project index */
@@ -527,7 +528,7 @@ export function scanSourceForProcedures(
     // #909 — the procedure whose data section the scan is in (implementations-only scans).
     let dataOwner: ProcedureDeclarationInfo | null = null;
     // #909 — the local class whose body the scan is in, while it is open.
-    let openLocalClass: { name: string; methods: string[]; implements: string[] } | null = null;
+    let openLocalClass: { name: string; line: number; methods: string[]; implements: string[] } | null = null;
     let localClassHeaderContinues = false;
 
     for (let i = 0; i < lines.length; i++) {
@@ -588,7 +589,7 @@ export function scanSourceForProcedures(
         if (typeMatch) {
             // #909 — a CLASS declared directly in a procedure's data section is local to it.
             if (dataOwner && atColumnZero && structureStack.length === 0 && typeMatch[2].toUpperCase() === 'CLASS') {
-                openLocalClass = { name: typeMatch[1], methods: [], implements: [...t.matchAll(IMPLEMENTS_PATTERN)].map(im => im[1]) };
+                openLocalClass = { name: typeMatch[1], line: i, methods: [], implements: [...t.matchAll(IMPLEMENTS_PATTERN)].map(im => im[1]) };
                 localClassHeaderContinues = t.endsWith('|');
                 (dataOwner.localClasses ??= []).push(openLocalClass);
             }
