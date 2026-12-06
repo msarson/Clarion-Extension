@@ -19,7 +19,8 @@ import { topLevelLabels } from '../utils/TokenIndexes';
 import { globalScopeIndex } from '../utils/GlobalScopeIndex';
 import { TextDocument } from 'vscode-languageserver-textdocument';
 import { Token, TokenType } from '../ClarionTokenizer';
-import { ClarionDocumentSymbolProvider, ClarionDocumentSymbol } from '../providers/ClarionDocumentSymbolProvider';
+import { ClarionDocumentSymbolProvider, ClarionDocumentSymbol, symbolLabel } from '../providers/ClarionDocumentSymbolProvider';
+import { SymbolKind } from 'vscode-languageserver-types';
 import { TokenCache } from '../TokenCache';
 import { ScopeAnalyzer } from '../utils/ScopeAnalyzer';
 import { TokenHelper } from '../utils/TokenHelper';
@@ -717,13 +718,10 @@ export class SymbolFinderService {
 
         logger.info(`✅ Found variable: ${varSymbol.name} of type ${varSymbol._clarionType || varSymbol.detail}`);
         
-        // Extract the variable name (without type info that may be in the name).
-        // ClarionDocumentSymbolProvider may encode CLASS/GROUP/QUEUE declarations as
-        // "CLASS (LabelName)" — in that case the label lives inside the parens, not
-        // before the first space.  Fall back to split(' ')[0] for plain "VarName TYPE".
-        const structureNameMatch = varSymbol.name.match(/^(?:GROUP|QUEUE|CLASS)\s*\(([^)]+)\)/i);
-        const varName = varSymbol._clarionVarName
-            || (structureNameMatch ? structureNameMatch[1] : varSymbol.name.split(' ')[0]);
+        // The variable's label as the symbol provider recorded it (#864/#908); the symbol's
+        // name is display text (`CLASS (Label)`, `Label LONG`).
+        const varName = symbolLabel(varSymbol);
+        if (!varName) return null;
         
         // Find the actual token for this variable
         const variableToken = tokens.find(t =>
@@ -2512,19 +2510,11 @@ export class SymbolFinderService {
         if (symbol.children) {
             for (const child of symbol.children) {
                 
-                // Match on name (case-insensitive)
-                if (child.name.toLowerCase() === searchText.toLowerCase()) {
-                    return child;
-                }
-                
-                // Also check _clarionVarName if present (handles prefixed variables)
-                if (child._clarionVarName?.toLowerCase() === searchText.toLowerCase()) {
-                    return child;
-                }
-                
-                // Handle GROUP/QUEUE/CLASS with format "GROUP (VarName)" or "GROUP,PRE(XXX)"
-                const groupMatch = child.name.match(/^(?:GROUP|QUEUE|CLASS)\s*\(([^)]+)\)/i);
-                if (groupMatch && groupMatch[1].toLowerCase() === searchText.toLowerCase()) {
+                // Match on the recorded label (#864/#908), never the display text. A KEY or
+                // INDEX has a label too but is not a variable, so it is not matched here.
+                const label = child.kind === SymbolKind.Key || child.kind === SymbolKind.Field
+                    ? undefined : symbolLabel(child);
+                if (label?.toLowerCase() === searchText.toLowerCase()) {
                     return child;
                 }
                 
