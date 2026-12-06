@@ -129,6 +129,7 @@ const ms = n => `${n.toFixed(1)}ms`;
         const extensions = new Map();
         const implementing = new Map();
         const classSizes = new Map();
+        const tally = { local: { classes: 0, methods: 0 }, notLocal: { classes: 0, methods: 0 } };
         for (const row of cold) {
             if (!row.contents) continue;
             const entries = [...row.contents.procedures, ...row.contents.classes.flatMap(c => c.methods)];
@@ -136,7 +137,12 @@ const ms = n => `${n.toFixed(1)}ms`;
                 const ext = path.extname(e.filePath).toLowerCase();
                 implementing.set(ext, (implementing.get(ext) ?? 0) + 1);
             }
-            for (const c of row.contents.classes) classSizes.set(c.name.toLowerCase(), (classSizes.get(c.name.toLowerCase()) ?? 0) + c.methods.length);
+            for (const c of row.contents.classes) {
+                const kind = c.localTo ? 'local' : 'notLocal';
+                tally[kind].classes++;
+                tally[kind].methods += c.methods.length;
+                if (!c.localTo) classSizes.set(c.name.toLowerCase(), (classSizes.get(c.name.toLowerCase()) ?? 0) + c.methods.length);
+            }
         }
         for (const p of projects) for (const f of p.sourceFiles) {
             const ext = path.extname(f.name).toLowerCase();
@@ -145,6 +151,7 @@ const ms = n => `${n.toFixed(1)}ms`;
         log('\n== inspect (local reading only) ==');
         log('source files by extension: ' + [...extensions].map(([e, n]) => `${e || '(none)'} ${n}`).join(', '));
         log('entries by extension of the implementing file: ' + [...implementing].map(([e, n]) => `${e || '(none)'} ${n}`).join(', '));
-        log('largest classes by implemented methods, solution-wide: ' + [...classSizes].sort((a, b) => b[1] - a[1]).slice(0, 12).map(([c, n]) => `${c} ${n}`).join(', '));
+        log(`classes local to a procedure: ${tally.local.classes} entries, ${tally.local.methods} methods; not local: ${tally.notLocal.classes} entries, ${tally.notLocal.methods} methods`);
+        log('largest classes that are not local, by implemented methods, solution-wide: ' + [...classSizes].sort((a, b) => b[1] - a[1]).slice(0, 12).map(([c, n]) => `${c} ${n}`).join(', '));
     }
 })().catch(e => { console.error('FAILED: ' + (e && e.stack || e)); process.exit(1); });

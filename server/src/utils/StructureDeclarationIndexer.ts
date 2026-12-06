@@ -153,6 +153,12 @@ export interface ProcedureDeclarationInfo {
     /** Text after the PROCEDURE/FUNCTION keyword: params + return type + attributes. */
     signature: string;
     lineContent: string;
+    /**
+     * #909 — set by an implementations-only scan alone, on a procedure whose data section
+     * (its PROCEDURE line to its CODE) declares classes: their labels. Never in the default
+     * scan, whose output the declaration index caches.
+     */
+    localClasses?: string[];
 }
 
 /** Per-project index */
@@ -509,6 +515,8 @@ export function scanSourceForProcedures(
     // END pops correctly instead of prematurely closing an outer CLASS/INTERFACE
     // (e.g. an inline GROUP field declared inside a class).
     const structureStack: string[] = [];
+    // #909 — the procedure whose data section the scan is in (implementations-only scans).
+    let dataOwner: ProcedureDeclarationInfo | null = null;
 
     for (let i = 0; i < lines.length; i++) {
         const rawLine = lines[i];
@@ -519,6 +527,9 @@ export function scanSourceForProcedures(
         if (!t) continue;
 
         const atColumnZero = rawLine[0] !== ' ' && rawLine[0] !== '\t';
+
+        // #909 — CODE ends the data section. At column 0 `Code` is a label, not the statement.
+        if (dataOwner && !atColumnZero && /^CODE\b/i.test(t)) dataOwner = null;
 
         // --- MAP/MODULE structure tracking -------------------------------------
         // Close first so a MAP/MODULE that ends on the same conceptual line pops.
@@ -557,6 +568,10 @@ export function scanSourceForProcedures(
         }
         const typeMatch = TYPE_PATTERN.exec(t);
         if (typeMatch) {
+            // #909 — a CLASS declared directly in a procedure's data section is local to it.
+            if (dataOwner && atColumnZero && structureStack.length === 0 && typeMatch[2].toUpperCase() === 'CLASS') {
+                (dataOwner.localClasses ??= []).push(typeMatch[1]);
+            }
             structureStack.push(typeMatch[2].toUpperCase());
             // `Rec GROUP,PRE(R1).` — opens and closes on the same line.
             let closes = countTrailingTerminators(t);
@@ -585,14 +600,17 @@ export function scanSourceForProcedures(
             const m = PROCEDURE_PATTERN.exec(t);
             if (m) {
                 const name = m[1];
-                results.push({
+                const found: ProcedureDeclarationInfo = {
                     name,
                     filePath,
                     line: i,
                     kind: name.includes('.') ? 'method' : 'procedure',
                     signature: (m[2] ?? '').trim(),
                     lineContent: t
-                });
+                };
+                results.push(found);
+                // #909 — its data section starts here; a method's own is not tracked.
+                if (options.implementationsOnly) dataOwner = found.kind === 'procedure' ? found : null;
                 continue;
             }
         }

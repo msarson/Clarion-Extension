@@ -31,7 +31,8 @@ const perfLogger = LoggerManager.getLogger('ProjectContentsIndex.Perf', 'perf');
  * Bump CACHE_VERSION whenever ImplementationEntry or the scan's semantics change: the
  * modified time says the file did not change, not that the scanner did not.
  */
-const CACHE_VERSION = 1;
+// v2: a method of a class declared inside a procedure carries that procedure (localTo).
+const CACHE_VERSION = 2;
 /** The cache family: `%TEMP%\clarion-extension-projectcontents` (SourceText lists it as source-derived). */
 export const PROJECT_CONTENTS_CACHE_FAMILY = 'projectcontents';
 const BATCH_SIZE = 64;
@@ -44,10 +45,19 @@ export interface ProjectContentsEntry {
     line: number;
 }
 
-/** A class and the methods the project implements for it (not its declaration, which #910 adds). */
+/**
+ * A class and the methods the project implements for it (not its declaration, which #910 adds).
+ *
+ * A class declared in a procedure's data section is local to that procedure, and `localTo`
+ * names it. Generated procedures each declare classes of the same few names, so a local class
+ * is one entry per owning procedure, never merged with its namesakes; a class that is not local
+ * is one entry per name, whatever files implement it.
+ */
 export interface ProjectContentsClass {
     name: string;
     methods: ProjectContentsEntry[];
+    /** The procedure whose data section declares the class; absent when it is not local to one. */
+    localTo?: ProjectContentsEntry;
 }
 
 /** Sorted by name without regard to case; a class's methods likewise. */
@@ -64,6 +74,8 @@ export interface ImplementationEntry {
     line: number;
     /** Set for a method: the class it implements. */
     className?: string;
+    /** Set for a method of a class local to a procedure: that procedure's line in the same file. */
+    localTo?: number;
 }
 
 interface CachedFile {
@@ -99,14 +111,33 @@ const SELF_PARAMETER = /^\(\s*([A-Za-z_][\w:]*)\s+SELF\s*[,)]/i;
  * The procedure and method bodies of one source text. A dotted label is a method of the
  * class before its first dot (`Class.Interface.Method` keeps `Interface.Method` as the
  * method); so is a procedure whose first parameter is named SELF.
+ *
+ * A method belongs to a class local to a procedure when a procedure above it in the file
+ * declares a class of that name in its data section: the nearest such procedure. The help
+ * (CLASS, Local Derived Methods) has the methods follow their procedure directly; the
+ * compiler (Clarion 10) also accepts them after a later procedure and binds them the same
+ * way, so no procedure in between ends the search. Two procedures may declare the same class
+ * name only when each one's methods come before the next declaration, which is what makes
+ * the nearest one the owner.
  */
 export function scanSourceForImplementations(source: string): ImplementationEntry[] {
-    return scanSourceForProcedures(source, '', { implementationsOnly: true }).map(p => {
+    const entries: ImplementationEntry[] = [];
+    // Class name (lower-cased) → the line of the nearest procedure above that declares it.
+    const owners = new Map<string, number>();
+    for (const p of scanSourceForProcedures(source, '', { implementationsOnly: true })) {
         const dot = p.name.indexOf('.');
-        if (dot > 0) return { name: p.name.substring(dot + 1), line: p.line, className: p.name.substring(0, dot) };
-        const self = SELF_PARAMETER.exec(p.signature);
-        return self ? { name: p.name, line: p.line, className: self[1] } : { name: p.name, line: p.line };
-    });
+        const className = dot > 0 ? p.name.substring(0, dot) : SELF_PARAMETER.exec(p.signature)?.[1];
+        if (className === undefined) {
+            for (const local of p.localClasses ?? []) owners.set(local.toLowerCase(), p.line);
+            entries.push({ name: p.name, line: p.line });
+            continue;
+        }
+        const entry: ImplementationEntry = { name: dot > 0 ? p.name.substring(dot + 1) : p.name, line: p.line, className };
+        const owner = owners.get(className.toLowerCase());
+        if (owner !== undefined) entry.localTo = owner;
+        entries.push(entry);
+    }
+    return entries;
 }
 
 function byName<T extends { name: string }>(items: T[]): T[] {
@@ -292,13 +323,24 @@ export class ProjectContentsIndex {
         const procedures: ProjectContentsEntry[] = [];
         const classes = new Map<string, ProjectContentsClass>();
         for (const filePath of state.files) {
-            for (const entry of state.byFile.get(filePath.toLowerCase())?.entries ?? []) {
+            const entries = state.byFile.get(filePath.toLowerCase())?.entries ?? [];
+            const procedureAt = new Map<number, ImplementationEntry>();
+            for (const entry of entries) if (entry.className === undefined) procedureAt.set(entry.line, entry);
+            for (const entry of entries) {
                 const item: ProjectContentsEntry = { name: entry.name, filePath, line: entry.line };
                 if (entry.className === undefined) { procedures.push(item); continue; }
-                // Clarion labels are case-insensitive: one class, in its first spelling.
-                const classKey = entry.className.toLowerCase();
+                // Clarion labels are case-insensitive: one class, in its first spelling. A class
+                // local to a procedure is its own entry, apart from every namesake.
+                const owner = entry.localTo === undefined ? undefined : procedureAt.get(entry.localTo);
+                const classKey = owner
+                    ? `${entry.className.toLowerCase()}|${filePath.toLowerCase()}|${owner.line}`
+                    : entry.className.toLowerCase();
                 let cls = classes.get(classKey);
-                if (!cls) { cls = { name: entry.className, methods: [] }; classes.set(classKey, cls); }
+                if (!cls) {
+                    cls = { name: entry.className, methods: [] };
+                    if (owner) cls.localTo = { name: owner.name, filePath, line: owner.line };
+                    classes.set(classKey, cls);
+                }
                 cls.methods.push(item);
             }
         }
