@@ -211,4 +211,24 @@ suite('Hover: built-in variables against globals declared in other files', () =>
     test('an undeclared TARGET in the same module still gets the built-in card', async () => {
         assertBuiltinCard(await hoverIn('bvmember.clw', 6, 'TARGET'), 'TARGET');
     });
+
+    test('a member spelled like a built-in is the member, never the built-in card', async () => {
+        const lines = [
+            '  PROGRAM',
+            '  MAP',
+            '  END',
+            'Q        QUEUE',
+            'Target     LONG',
+            '         END',
+            'X        LONG',
+            '  CODE',
+            '  X = Q.Target',
+            '  X = Unknown.System{PROP:Text}',
+        ];
+        const field = await hoverAt(lines, 8, 'Target');
+        assert.ok(!/_Built-in variable_/.test(field), `built-in card on Q.Target: ${field.split('\n')[0]}`);
+        assert.ok(/Target/.test(field), `expected the Q.Target field card, got: ${field.split('\n')[0] || '(no hover)'}`);
+        const member = await hoverAt(lines, 9, 'System');
+        assert.ok(!/_Built-in variable_/.test(member), `built-in card on Unknown.System: ${member.split('\n')[0]}`);
+    });
 });
