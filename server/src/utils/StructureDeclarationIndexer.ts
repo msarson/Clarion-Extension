@@ -475,7 +475,8 @@ export function scanSourceForDeclarations(
  */
 export function scanSourceForProcedures(
     source: string,
-    filePath: string
+    filePath: string,
+    options: { implementationsOnly?: boolean } = {}
 ): ProcedureDeclarationInfo[] {
     const results: ProcedureDeclarationInfo[] = [];
     const lines = source.split(/\r?\n/);
