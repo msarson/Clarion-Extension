@@ -25,7 +25,7 @@ suite('The Actions pane is retired (#794)', () => {
     test('the view and its provider are gone', () => {
         const views = pkg.contributes.views.clarionViews.map((v: { id: string }) => v.id);
         assert.ok(!views.includes('clarionSolutionToolbar'), 'no Actions view');
-        assert.deepStrictEqual(views, ['solutionView', 'clarionStructureView']);
+        assert.deepStrictEqual(views, ['solutionView', 'clarionProjectContentsView', 'clarionStructureView']); // #911 added the middle one
         assert.ok(!fs.existsSync(path.join(root, 'client', 'src', 'views', 'SolutionToolbarProvider.ts')));
     });
 
