@@ -250,6 +250,26 @@ suite('#709 Introduce EQUATE places the EQUATE above a use in data', () => {
         assert.strictEqual(scope(scopes, 'This procedure').insertLine, 6);
     });
 
+    // #905: each line was read with its own line ending, so the comment strip (`/!.*$/`) never
+    // matched and a `|` followed by a comment did not read as a continuation.
+    for (const [eol, name] of [['\n', 'LF'], ['\r\n', 'CRLF']] as const) {
+        test(`bug-pin #905: a | continuation followed by a comment (${name}) → before its first line`, () => {
+            const src = [
+                '  PROGRAM',                            // 0
+                '  MAP',                                // 1
+                'P PROCEDURE',                          // 2
+                '  END',                                // 3
+                '  CODE',                               // 4
+                'P PROCEDURE',                          // 5
+                "Msg   STRING(40), |   ! it's external", // 6
+                "      NAME('MessageText')",            // 7
+                '  CODE',                               // 8
+            ].join(eol);
+            const { scopes } = args(invoke(src, `file:///eq905-cont-${name}.clw`, 7, 14));
+            assert.strictEqual(scope(scopes, 'This procedure').insertLine, 6);
+        });
+    }
+
     test('bug-pin: a literal in a PROGRAM\'s global data → Global goes before that declaration', () => {
         const src = [
             '  PROGRAM',                        // 0

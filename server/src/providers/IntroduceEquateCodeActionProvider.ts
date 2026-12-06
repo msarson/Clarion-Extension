@@ -10,6 +10,7 @@ import { SolutionManager } from '../solution/solutionManager';
 import { pathToCanonicalUri } from '../utils/UriUtils';
 import LoggerManager from '../logger';
 import { readSourceText } from '../utils/SourceText'; // #879
+import { stripDeclarationComment } from '../utils/ClassMemberScan';
 
 const logger = LoggerManager.getLogger('IntroduceEquateCodeActionProvider');
 logger.setLevel('error');
@@ -222,8 +223,10 @@ export class IntroduceEquateCodeActionProvider {
         for (const t of tokens) {
             if (t.type === TokenType.Structure && t.line > scopeStart && t.line < start && (t.finishesAt ?? -1) >= line) start = t.line;
         }
-        const code = (l: number) => document.getText({ start: { line: l, character: 0 }, end: { line: l + 1, character: 0 } })
-            .replace(/'[^']*'/g, "''").replace(/!.*$/, '').trimEnd();
+        // #905: the range ends at the next line's start, so the text carries this line's own line
+        // ending; drop it before the comment cut, or `!.*$` never matches.
+        const code = (l: number) => stripDeclarationComment(
+            document.getText({ start: { line: l, character: 0 }, end: { line: l + 1, character: 0 } }).replace(/\r?\n$/, ''));
         while (start - 1 > scopeStart && /\|$/.test(code(start - 1))) start--;
         return start;
     }

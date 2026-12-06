@@ -22,6 +22,10 @@ All notable changes to the Clarion Extension are documented here.
 - **PRINTER, TARGET and SYSTEM are no longer reported as undeclared.** `PRINTER{PROPPRINT:Device}` and `TARGET{PROP:Text}` were flagged by the undeclared-variable check. [#899](https://github.com/msarson/Clarion-Extension/pull/899) @geircodes
 - **The missing-implementation check reads a MAP prototype's DLL attribute correctly.** A `,DLL` written only in a trailing comment no longer exempts a prototype, and in a file with LF line endings `NAME('a!b'),DLL` no longer loses its DLL. [#904](https://github.com/msarson/Clarion-Extension/issues/904)
 
+#### Editing
+
+- **Introduce EQUATE sees a `|` continuation that is followed by a comment.** On a continuation line of a data declaration, the EQUATE went between the declaration's lines instead of before its first line when the line above ended `| ! note`. [#905](https://github.com/msarson/Clarion-Extension/issues/905)
+
 ---
 
 ### [1.0.11] - 2026-11-26
