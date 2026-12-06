@@ -177,6 +177,9 @@ export class ProjectContentsService {
         const announced = this.announcedAt = this.now();
         // Just past the limit, if this is still the announcement waited for and no load took
         // it up: it has lapsed, and every asked project is compared, the held ones included.
+        // The timer is unref'd, so it never keeps the server alive, and it is never cleared:
+        // one that a later announcement or a load has superseded finds on firing that the
+        // announcement it was set for is no longer the one waited for, and does nothing.
         this.setTimer(() => {
             if (this.announcedAt !== announced || this.loads > 0) return;
             this.announcedAt = undefined;
@@ -281,6 +284,8 @@ export class ProjectContentsService {
             const key = keys[i];
             const before = this.asked.get(key);
             if (!before) continue;
+            // Read afresh for each project: a bump this pass made itself, forgetting an
+            // earlier project, is behind this build and does not discard it.
             const generation = this.generation;
             let contents: IndexedProjectContents | null;
             try {

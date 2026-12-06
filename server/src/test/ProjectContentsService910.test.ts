@@ -348,6 +348,33 @@ suite('ProjectContentsService (#910)', () => {
             await service.flush();
             assert.deepStrictEqual(notified, [cwproj, cwproj], 'asked again, so followed again');
         });
+
+        // Forgetting one project moves the generation on. A pass reads the generation afresh
+        // for each project it builds, so the others due in the same pass are still compared.
+        for (const goneFirst of [true, false]) {
+            test(`does not cost another project due in the same pass its notice (the vanished one ${goneFirst ? 'first' : 'last'})`, async () => {
+                const otherDir = path.join(root, 'lib');
+                fs.mkdirSync(otherDir);
+                const otherFile = path.join(otherDir, 'b.clw');
+                fs.writeFileSync(otherFile, A_SOURCE);
+                const other = new ClarionProjectServer('Lib', 'lib', otherDir, '{910-B}');
+                other.sourceFiles.push(new ClarionSourcerFileServer('b.clw', 'b.clw', other));
+                const otherCwproj = path.join(otherDir, 'Lib.cwproj');
+                const hold = (projects: ClarionProjectServer[]) => {
+                    (SolutionManager as unknown as SmHolder).instance = { solution: { projects } } as unknown as SolutionManager;
+                };
+                hold([project, other]);
+                const service = newService();
+                const order = goneFirst ? [cwproj, otherCwproj] : [otherCwproj, cwproj];
+                for (const asked of order) assert.strictEqual((await service.request(asked)).status, 'ready');
+                // One pass: the first project is gone, the other's list has changed.
+                hold([other]);
+                rewrite(otherFile, A_SOURCE + proc('Added'));
+                service.projectFilesChanged();
+                await service.flush();
+                assert.deepStrictEqual(notified, order);
+            });
+        }
     });
 
     suite('the change notification', () => {
@@ -585,12 +612,15 @@ suite('ProjectContentsService (#910)', () => {
     suite('the default class lookup', () => {
         type IndexHolder = { indexes: Map<string, StructureIndex> };
         let key: string;
+        let before: StructureIndex | undefined;
 
         setup(() => {
             // The declaration index's own key for the project's folder, holding one class.
             key = path.normalize(root);
             const inc = path.join(root, 'worker.inc');
-            (StructureDeclarationIndexer.getInstance() as unknown as IndexHolder).indexes.set(key, {
+            const indexes = (StructureDeclarationIndexer.getInstance() as unknown as IndexHolder).indexes;
+            before = indexes.get(key);
+            indexes.set(key, {
                 byName: new Map([['worker', [{
                     name: 'Worker', filePath: inc, line: 12, structureType: 'CLASS', isType: true, lineContent: 'Worker CLASS,TYPE',
                 }]]]),
@@ -600,7 +630,10 @@ suite('ProjectContentsService (#910)', () => {
         });
 
         teardown(() => {
-            (StructureDeclarationIndexer.getInstance() as unknown as IndexHolder).indexes.delete(key);
+            // Whatever the singleton held under this key before the suite is put back.
+            const indexes = (StructureDeclarationIndexer.getInstance() as unknown as IndexHolder).indexes;
+            if (before) indexes.set(key, before);
+            else indexes.delete(key);
         });
 
         const defaultLookup = () => new ProjectContentsService({ index: new ProjectContentsIndex(cacheDir), debounceMs: 60_000 });
