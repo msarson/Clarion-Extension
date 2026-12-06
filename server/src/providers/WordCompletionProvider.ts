@@ -395,9 +395,9 @@ export class WordCompletionProvider {
         const graph = FileRelationshipGraph.getInstance();
         graph.ensureNoSolutionGraphForDocument(document);
         const currentPath = decodeURIComponent(document.uri.replace(/^file:\/\/\//i, '')).replace(/\//g, '\\');
-        const programPath = (graph.isBuilt
-            ? graph.getProgramFile(currentPath)
-            : undefined) ?? this.getProgramFileFromTokens(tokens);
+        // #893: the same module → PROGRAM lookup the globals use, so a module that takes its
+        // MEMBER from an INCLUDEd shim finds its PROGRAM here too.
+        const programPath = this.resolveProgramViaMember(tokens, currentPath, graph);
 
         if (programPath) {
             const result = this.getTokensForFile(programPath);
@@ -405,16 +405,6 @@ export class WordCompletionProvider {
                 this.collectProceduresFromTokens(result.tokens, result.doc, document, undefined, add);
             }
         }
-    }
-
-    /**
-     * Fallback: find program file path by scanning MEMBER token in current file tokens.
-     * Used only while the FileRelationshipGraph is still building.
-     */
-    private getProgramFileFromTokens(tokens: Token[]): string | undefined {
-        return tokens.find(t =>
-            t.type === TokenType.ClarionDocument && t.value.toUpperCase() === 'MEMBER' && t.referencedFile
-        )?.referencedFile;
     }
 
     /**
@@ -941,9 +931,11 @@ export class WordCompletionProvider {
 
     private resolveProgramViaMember(tokens: Token[], filePath: string, graph: FileRelationshipGraph): string | undefined {
         // The graph records the MEMBER edge on the file that holds the MEMBER line: the
-        // module itself, or its shim (MemberHeaderResolver).
+        // module itself, or its shim (MemberHeaderResolver). getModuleProgram follows one shim
+        // hop through the graph (#893), which also finds a shim the graph reached through the
+        // search paths; the token walk below covers an unbuilt graph and chained shims.
         let hostFile = filePath;
-        let raw = graph.isBuilt ? graph.getProgramFile(filePath) : undefined;
+        let raw = graph.isBuilt ? graph.getModuleProgram(filePath) : undefined;
         if (!raw) {
             const header = resolveMemberHeader(tokens, filePath);
             if (!header) return undefined;

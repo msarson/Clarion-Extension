@@ -222,9 +222,10 @@ export class MethodOverloadResolver {
      *
      * Algorithm:
      *   1. Canonical-path the current doc URI.
-     *   2. Detect MEMBER directive in the top ~10 lines.
-     *   3. scan-root = `FRG.getProgramFile(currentDoc)` when MEMBER (fallback
-     *      to current doc if FRG hasn't tracked the MEMBER edge); else current doc.
+     *   2-3. scan-root = `FRG.getModuleProgram(currentDoc)`: the PROGRAM of a
+     *      module, through its own MEMBER or an INCLUDEd shim's (#893); the
+     *      current doc when it has none (a PROGRAM, an included file, or a
+     *      MEMBER edge FRG hasn't tracked).
      *   4. BFS from scan-root via `FRG.getForwardEdges(file).type==='INCLUDE'`.
      *   5. Pre-add current doc to visited (token-based scan already covers it).
      *
@@ -251,12 +252,11 @@ export class MethodOverloadResolver {
 
         const currentDocKey = this.normalizeFilePath(canonicalPath);
 
-        const topLines = document.getText().split('\n').slice(0, 10);
-        const hasMember = topLines.some(l => /^\s*MEMBER\s*\(\s*['"][^'"]+['"]\s*\)/i.test(l));
-
-        const scanRoot = hasMember
-            ? (frg.getProgramFile(canonicalPath) ?? canonicalPath)
-            : canonicalPath;
+        // #893: the module's PROGRAM by its MEMBER edge or, one hop, the MEMBER of a shim it
+        // INCLUDEs. Reading the file's top lines for a MEMBER missed a shim-headed module, which
+        // then scanned from itself and never reached the PROGRAM's INCLUDEs. A PROGRAM or an
+        // included file has no module PROGRAM and scans from itself, as before.
+        const scanRoot = frg.getModuleProgram(canonicalPath) ?? canonicalPath;
 
         const visited = new Set<string>([currentDocKey]);
         const queue: string[] = [];
