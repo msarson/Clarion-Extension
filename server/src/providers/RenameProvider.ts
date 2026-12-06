@@ -15,6 +15,7 @@ import { DefinitionProvider } from './DefinitionProvider';
 import LoggerManager from '../logger';
 import { projectOf, isGeneratedIn } from '../utils/GeneratedFile';
 import { readSourceText } from '../utils/SourceText'; // #879
+import { resolveFieldEquate } from '../utils/FieldEquateResolver';
 
 /** #527 — what a rename left alone, for the client to show. */
 export interface RenameReport {
@@ -92,7 +93,13 @@ export class RenameProvider {
             throw new ResponseError(ErrorCodes.InvalidRequest, cursorReason);
         }
 
-        // #547 — a dotted `Receiver.Method` resolves through the receiver's class first
+        // #455 - an equate derived from USE(variable) has no name of its own to rewrite.
+        const derivedReason = this.derivedFieldEquateRefusal(document, position);
+        if (derivedReason) {
+            throw new ResponseError(ErrorCodes.InvalidRequest, derivedReason);
+        }
+
+        // #547— a dotted `Receiver.Method` resolves through the receiver's class first
         // (the hover / F12 path). The per-file symbol finder cannot see through an object
         // to a class declared elsewhere, and the references fallback can come back empty,
         // so the generic "symbol not found" fired for a method that was found perfectly
@@ -185,6 +192,12 @@ export class RenameProvider {
         const cursorReason = this.generatedCursorRefusal(document, oldName);
         if (cursorReason) {
             throw new ResponseError(ErrorCodes.InvalidRequest, cursorReason);
+        }
+
+        // #455 - as in prepareRename, in case the client skipped it.
+        const derivedReason = this.derivedFieldEquateRefusal(document, position);
+        if (derivedReason) {
+            throw new ResponseError(ErrorCodes.InvalidRequest, derivedReason);
         }
 
         // Gather all reference locations (include declaration so it gets renamed too).
@@ -297,6 +310,26 @@ export class RenameProvider {
     }
 
     /** Converts a file:// URI to a normalised file-system path. */
+    /**
+     * #455 - the refusal text when the cursor is on a `?Name` the compiler derives from a
+     * `USE(variable)`. The equate has no spelling of its own: renaming it would rewrite the
+     * variable inside the USE(), binding the control to another variable or to none.
+     */
+    private derivedFieldEquateRefusal(document: TextDocument, position: { line: number; character: number }): string | null {
+        const feq = TokenHelper.getFieldEquateTokenAt(this.tokenCache.getTokens(document), position.line, position.character);
+        if (!feq) return null;
+        const structure = this.tokenCache.getStructure(document);
+        const target = resolveFieldEquate(structure, feq.value, position.line);
+        if (!target) return null;
+        const controls = target.kind === 'control' ? [target.control] : target.controls.map(c => c.control);
+        const derived = controls.find(c => structure.isDerivedFieldEquate(c));
+        if (!derived) return null;
+        const span = structure.getControlDeclarationSpan(derived);
+        const variable = document.getText({ start: { line: span.line, character: span.start }, end: { line: span.line, character: span.end } });
+        return `Cannot rename '${feq.value}': the name comes from the variable in USE(${variable}). ` +
+            `Rename the variable, or give the control its own equate in the third USE() parameter.`;
+    }
+
     /** #528 — file text for a hit not open in the editor (disk read; null when unreadable). */
     private readFileTextForUri(uri: string): string | null {
         try {

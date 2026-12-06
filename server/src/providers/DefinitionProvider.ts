@@ -138,10 +138,15 @@ export class DefinitionProvider {
             // unrelated `Prompt EQUATE` in a library include.
             const feqToken = TokenHelper.getFieldEquateTokenAt(tokens, position.line, position.character);
             if (feqToken) {
-                const target = resolveFieldEquate(this.tokenCache.getStructure(document), feqToken.value, position.line);
+                const structure = this.tokenCache.getStructure(document);
+                const target = resolveFieldEquate(structure, feqToken.value, position.line);
                 if (!target) return null;
                 const controls = target.kind === 'control' ? [target.control] : target.controls.map(c => c.control);
-                const at = (c: Token) => Location.create(document.uri, Range.create(c.line, c.start, c.line, c.start + c.value.length));
+                // #455: an equate derived from USE(variable) is declared by that variable.
+                const at = (c: Token) => {
+                    const span = structure.getControlDeclarationSpan(c);
+                    return Location.create(document.uri, Range.create(span.line, span.start, span.line, span.end));
+                };
                 return controls.length === 1 ? at(controls[0]) : controls.map(at);
             }
 

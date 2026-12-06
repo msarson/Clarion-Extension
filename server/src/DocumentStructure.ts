@@ -10,6 +10,7 @@ import { ViewDescriptor, ViewDescriptorParser } from './tokenizer/ViewDescriptor
 import { ControlService } from './utils/ControlService';
 import { ScopeResolver } from './scope/ScopeResolver';
 import { firstTokenAfterLine } from './utils/TokenLineIndex';
+import { deriveFieldEquateFromUse } from './utils/UseFieldEquate';
 import { isBareExecutionMarker } from './utils/ExecutionMarker';
 import { OmitCompileDetector } from './utils/OmitCompileDetector';
 
@@ -157,6 +158,8 @@ export class DocumentStructure {
      * WINDOW/REPORT/APPLICATION/TOOLBAR/MENUBAR token. First-occurrence-wins
      * when a window declares the same `?name` twice (Clarion compile error;
      * see TODO(Gap C follow-up) for the diagnostic candidate).
+     * Also holds the equates derived from `USE(variable)` (#455): records that are
+     * not in the token stream, see `deriveFieldEquateAt`.
      */
     private fieldEquatesByStructure: Map<Token, Map<string, Token>> = new Map();
     /**
@@ -1083,19 +1086,52 @@ export class DocumentStructure {
 
         // 2. Per-structure maps. Walk each known container and grab the FieldEquateLabel
         //    tokens between its open and close. First-occurrence wins on duplicate names.
+        //    A control whose USE() names a variable adds the equate derived from it (#455).
+        this.derivedFieldEquateSpans.clear();
+        const derivedByLine = new Map<number, Token[]>();
         for (const kw of containerKeywords) {
             const containers = this.structuresByType.get(kw);
             if (!containers) continue;
+            const ownsControls = kw !== 'TOOLBAR' && kw !== 'MENUBAR';
             for (const c of containers) {
                 if (c.finishesAt === undefined) continue;
                 const perName = new Map<string, Token>();
+                const derived = new Map<string, { equate: Token; end: number } | null>();
                 // #711: start at the container, not the top of the document (quadratic per WINDOW).
                 for (let k = firstTokenAfterLine(this.tokens, c.line); k < this.tokens.length; k++) {
                     const token = this.tokens[k];
                     if (token.line >= c.finishesAt) break;
-                    if (token.type !== TokenType.FieldEquateLabel) continue;
-                    const key = token.value.toUpperCase();
-                    if (!perName.has(key)) perName.set(key, token);
+                    if (token.type === TokenType.FieldEquateLabel) {
+                        const key = token.value.toUpperCase();
+                        if (!perName.has(key)) perName.set(key, token);
+                    } else if (ownsControls) {
+                        const found = this.deriveFieldEquateAt(k);
+                        if (!found) continue;
+                        // Two controls with the same USE variable in one structure: the
+                        // compiler discards the equate for both, so neither is recorded.
+                        const key = found.equate.value.toUpperCase();
+                        derived.set(key, derived.has(key) ? null : found);
+                    }
+                }
+                if (ownsControls) {
+                    for (const [key, found] of derived) {
+                        // A `?Name` written out in this structure keeps the name.
+                        if (!found || perName.has(key)) continue;
+                        const equate = found.equate;
+                        perName.set(key, equate);
+                        this.derivedFieldEquateSpans.set(equate, { start: equate.start, end: found.end });
+                        const onLine = derivedByLine.get(equate.line);
+                        if (onLine) onLine.push(equate); else derivedByLine.set(equate.line, [equate]);
+                    }
+                } else {
+                    // A TOOLBAR or MENUBAR sits inside a WINDOW or APPLICATION, which is the
+                    // structure the duplicate rule counts over: take what survived there.
+                    for (let line = c.line + 1; line < c.finishesAt; line++) {
+                        for (const equate of derivedByLine.get(line) ?? []) {
+                            const key = equate.value.toUpperCase();
+                            if (!perName.has(key)) perName.set(key, equate);
+                        }
+                    }
                 }
                 if (perName.size > 0) this.fieldEquatesByStructure.set(c, perName);
             }
@@ -1162,6 +1198,51 @@ export class DocumentStructure {
             // Multi-token argument forms — defer.
         }
     }
+
+    /**
+     * #455 - the field equate the control declares when `tokens[index]` is the `USE` of a
+     * `USE(variable)`: `USE(Order)` makes `?Order`. Null for any other token, for a `USE(?Name)`,
+     * and when a third parameter names the equate (utils/UseFieldEquate has the rules).
+     *
+     * The result is a FieldEquateLabel-shaped record that is NOT in the token stream: no `?Name`
+     * is written at the declaration. It sits at the variable inside the USE(), whose extent
+     * {@link getControlDeclarationSpan} gives. The name is read from the source text, because
+     * the tokens drop the period of a three-part `Grp.Sub.Field`.
+     */
+    private deriveFieldEquateAt(index: number): { equate: Token; end: number } | null {
+        const use = this.tokens[index];
+        if (use.value.length !== 3 || use.value.toUpperCase() !== 'USE') return null;
+        const open = this.tokens[index + 1];
+        if (!open || open.value !== '(' || open.line !== use.line) return null;
+
+        let depth = 1;
+        let close: Token | undefined;
+        for (let j = index + 2; j < this.tokens.length; j++) {
+            const a = this.tokens[j];
+            if (a.line !== use.line) break; // a USE() split over lines is not derived
+            if (a.value === '(') depth++;
+            else if (a.value === ')' && --depth === 0) { close = a; break; }
+        }
+        if (!close) return null;
+
+        const argsStart = open.start + 1;
+        const derived = deriveFieldEquateFromUse(this.getPhysicalLineText(use.line).slice(argsStart, close.start));
+        if (!derived) return null;
+
+        return {
+            equate: {
+                type: TokenType.FieldEquateLabel,
+                value: derived.name,
+                line: use.line,
+                start: argsStart + derived.start,
+                maxLabelLength: 0
+            },
+            end: argsStart + derived.end
+        };
+    }
+
+    /** #455 - derived field equate → the columns of the variable in its USE(); reset by linkUsesPass. */
+    private derivedFieldEquateSpans: Map<Token, { start: number; end: number }> = new Map();
 
     /**
      * Resolve a StructurePrefix token (`PRE:Name`) to the field token it references.
@@ -2928,7 +3009,8 @@ export class DocumentStructure {
      * Returns every FieldEquateLabel (`?Name`) token contained in `structureToken`,
      * which is expected to be a WINDOW / APPLICATION / REPORT / TOOLBAR / MENUBAR
      * — i.e. a structure that owns named controls. Pulled from the per-structure
-     * index built by `linkUsesPass`. Order is declaration order.
+     * index built by `linkUsesPass`. Order is declaration order for the equates
+     * written out, then those derived from a `USE(variable)` (#455).
      */
     public getControlsInStructure(structureToken: Token): Token[] {
         const map = this.fieldEquatesByStructure.get(structureToken);
@@ -3011,6 +3093,28 @@ export class DocumentStructure {
             }
         }
         return out;
+    }
+
+    /**
+     * True when `control` (from {@link findControl}, {@link findControlDeclarations} or
+     * {@link getControlsInStructure}) is an equate the compiler derives from a `USE(variable)`
+     * rather than one written as `USE(?Name)` (#455). Its name is the variable's, so it cannot
+     * be renamed on its own.
+     */
+    public isDerivedFieldEquate(control: Token): boolean {
+        return this.derivedFieldEquateSpans.has(control);
+    }
+
+    /**
+     * Where a control's field equate is declared: the `?Name` itself, or for a derived equate
+     * the variable expression inside its `USE()` (`Totals[2]` for `?Totals_2`), which is not
+     * as long as the equate's name (#455).
+     */
+    public getControlDeclarationSpan(control: Token): { line: number; start: number; end: number } {
+        const span = this.derivedFieldEquateSpans.get(control);
+        return span
+            ? { line: control.line, start: span.start, end: span.end }
+            : { line: control.line, start: control.start, end: control.start + control.value.length };
     }
 
     /**

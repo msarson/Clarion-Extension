@@ -2157,17 +2157,27 @@ export class ReferencesProvider {
      */
     private provideFieldEquateReferences(document: TextDocument, feqToken: Token, includeDeclaration: boolean): Location[] | null {
         const structure = this.tokenCache.getStructure(document);
-        const controlKeys = (line: number): Set<string> => {
+        const controlsAt = (line: number): Token[] => {
             const target = resolveFieldEquate(structure, feqToken.value, line);
-            if (!target) return new Set();
-            const controls = target.kind === 'control' ? [target.control] : target.controls.map(c => c.control);
-            return new Set(controls.map(c => `${c.line}:${c.start}`));
+            if (!target) return [];
+            return target.kind === 'control' ? [target.control] : target.controls.map(c => c.control);
         };
-        const wanted = controlKeys(feqToken.line);
+        const controlKeys = (line: number): Set<string> => new Set(controlsAt(line).map(c => `${c.line}:${c.start}`));
+        const declared = controlsAt(feqToken.line);
+        const wanted = new Set(declared.map(c => `${c.line}:${c.start}`));
         if (wanted.size === 0) return null;
 
         const nameLower = feqToken.value.toLowerCase();
         const locations: Location[] = [];
+        // #455: an equate derived from USE(variable) has no `?Name` at its declaration. The
+        // variable in the USE() declares it, so that is what is listed, whole.
+        if (includeDeclaration) {
+            for (const control of declared) {
+                if (!structure.isDerivedFieldEquate(control)) continue;
+                const span = structure.getControlDeclarationSpan(control);
+                locations.push(Location.create(document.uri, Range.create(span.line, span.start, span.line, span.end)));
+            }
+        }
         for (const t of this.tokenCache.getTokens(document)) {
             if (t.type !== TokenType.FieldEquateLabel || t.value.toLowerCase() !== nameLower) continue;
             if (![...controlKeys(t.line)].some(k => wanted.has(k))) continue;
