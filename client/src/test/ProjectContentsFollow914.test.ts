@@ -170,12 +170,20 @@ suite('Procedures and Classes view follows the editor (#914)', () => {
             assert.deepStrictEqual(source.asked, [BETA, BETA], 'the remembered owner is still fetched');
         });
 
-        test('a file no project holds is remembered as such', async () => {
+        // A source file added to a project nobody has expanded sends no notice, so "none" kept
+        // would stay wrong for good.
+        test('a file no project holds is asked about again: only a project is remembered', async () => {
             await tree.locate(SRC + 'elsewhere.clw', 3);
             await tree.locate(SRC + 'elsewhere.clw', 9);
-            assert.deepStrictEqual(source.ownerAsks, ['elsewhere.clw']);
-            await tree.locate(SRC + 'another.clw', 9);
-            assert.deepStrictEqual(source.ownerAsks, ['elsewhere.clw', 'another.clw']);
+            assert.deepStrictEqual(source.ownerAsks, ['elsewhere.clw', 'elsewhere.clw']);
+        });
+
+        test('a file that joins a project is followed at the next lookup, with no notice in between', async () => {
+            assert.strictEqual(await tree.locate(SRC + 'elsewhere.clw', 3), undefined);
+            source.files.get(BETA)!.push('elsewhere.clw');
+            source.answers.set(BETA, ready({ procedures: [entry('Added', 'elsewhere.clw', 1)] }));
+            assert.strictEqual(await at('elsewhere.clw', 3), 'Beta > Added');
+            assert.deepStrictEqual(source.asked, [BETA]);
         });
 
         test('nothing is asked for a file an expanded project has a row in', async () => {
@@ -185,29 +193,30 @@ suite('Procedures and Classes view follows the editor (#914)', () => {
         });
 
         test('a change notice for any project forgets the answers, an unexpanded project included', async () => {
-            await tree.locate(SRC + 'elsewhere.clw', 3);
-            tree.projectChanged(BETA);
-            source.files.get(BETA)!.push('elsewhere.clw');
-            source.answers.set(BETA, ready({ procedures: [entry('Added', 'elsewhere.clw', 1)] }));
-            assert.strictEqual(await at('elsewhere.clw', 3), 'Beta > Added');
-            assert.deepStrictEqual(source.ownerAsks, ['elsewhere.clw', 'elsewhere.clw']);
+            source.answers.set(BETA, indexing);
+            await tree.locate(SRC + 'beta.clw', 15);
+            tree.projectChanged(ALPHA); // never expanded, and not the project that holds the file
+            await tree.locate(SRC + 'beta.clw', 15);
+            assert.deepStrictEqual(source.ownerAsks, ['beta.clw', 'beta.clw']);
         });
 
         test('a solution with other projects forgets the answers', async () => {
-            await tree.locate(SRC + 'elsewhere.clw', 3);
+            source.answers.set(BETA, indexing);
+            await tree.locate(SRC + 'beta.clw', 15);
             source.projects = () => [{ name: 'Beta', projectPath: BETA }];
             assert.strictEqual(tree.solutionChanged(), true);
             tree.roots();
-            await tree.locate(SRC + 'elsewhere.clw', 3);
-            assert.deepStrictEqual(source.ownerAsks, ['elsewhere.clw', 'elsewhere.clw']);
+            await tree.locate(SRC + 'beta.clw', 15);
+            assert.deepStrictEqual(source.ownerAsks, ['beta.clw', 'beta.clw']);
         });
 
         test('the Solution View repainting with the same projects keeps the answers', async () => {
-            await tree.locate(SRC + 'elsewhere.clw', 3);
+            source.answers.set(BETA, indexing);
+            await tree.locate(SRC + 'beta.clw', 15);
             assert.strictEqual(tree.solutionChanged(), false);
             tree.roots();
-            await tree.locate(SRC + 'elsewhere.clw', 3);
-            assert.deepStrictEqual(source.ownerAsks, ['elsewhere.clw']);
+            await tree.locate(SRC + 'beta.clw', 15);
+            assert.deepStrictEqual(source.ownerAsks, ['beta.clw']);
         });
 
         test('a source that cannot say yet is asked again: not known is not remembered as none', async () => {
@@ -243,15 +252,51 @@ suite('Procedures and Classes view follows the editor (#914)', () => {
         });
 
         test('an answer that a change notice overtook is used once and not remembered', async () => {
+            source.answers.set(BETA, indexing);
             const ownersOf = source.ownersOf.bind(source);
             source.ownersOf = async filePath => {
                 const answer = await ownersOf(filePath);
                 tree.projectChanged(ALPHA);
                 return answer;
             };
-            await tree.locate(SRC + 'elsewhere.clw', 3);
-            await tree.locate(SRC + 'elsewhere.clw', 3);
-            assert.deepStrictEqual(source.ownerAsks, ['elsewhere.clw', 'elsewhere.clw']);
+            await tree.locate(SRC + 'beta.clw', 15);
+            assert.deepStrictEqual(source.asked, [BETA], 'used for this lookup');
+            source.ownersOf = ownersOf;
+            await tree.locate(SRC + 'beta.clw', 15);
+            assert.deepStrictEqual(source.ownerAsks, ['beta.clw', 'beta.clw']);
+        });
+
+        // The answer the fetch brings is dropped when a notice arrives for that project meanwhile,
+        // and the follower does not come back for this move.
+        test('a change notice for the project while it is fetched: it is fetched once more, and the row is from that answer', async () => {
+            const fetch = source.fetch.bind(source);
+            source.fetch = async projectPath => {
+                const answer = await fetch(projectPath);
+                if (source.asked.length === 1) {
+                    tree.projectChanged(BETA);
+                    source.answers.set(BETA, ready({ procedures: [entry('Renamed', 'beta.clw', 10)] }));
+                }
+                return answer;
+            };
+            assert.strictEqual(await at('beta.clw', 15), 'Beta > Renamed');
+            assert.deepStrictEqual(source.asked, [BETA, BETA]);
+        });
+
+        test('a change notice during every fetch: two fetches and no more', async () => {
+            const fetch = source.fetch.bind(source);
+            source.fetch = async projectPath => {
+                const answer = await fetch(projectPath);
+                tree.projectChanged(BETA);
+                return answer;
+            };
+            assert.strictEqual(await tree.locate(SRC + 'beta.clw', 15), undefined);
+            assert.deepStrictEqual(source.asked, [BETA, BETA]);
+        });
+
+        test('a project still indexing is not fetched a second time for the same move', async () => {
+            source.answers.set(BETA, indexing);
+            assert.strictEqual(await tree.locate(SRC + 'beta.clw', 15), undefined);
+            assert.deepStrictEqual(source.asked, [BETA]);
         });
 
         test('a project expanded while the owners are asked for is searched, not fetched again', async () => {
