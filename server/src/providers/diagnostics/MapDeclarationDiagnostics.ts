@@ -12,7 +12,7 @@ import { getLocalMapScope } from '../../utils/LocalMapScopeHelper';
 import { pathToCanonicalUri } from '../../utils/UriUtils';
 import { moduleTargetMatchesFile } from '../../utils/ClarionSourceNaming';
 import { makeTimeSlicer } from '../../utils/cooperativeScan';
-import { logicalLine } from '../../utils/ClassMemberScan';
+import { logicalLine, stripDeclarationComment } from '../../utils/ClassMemberScan';
 import * as fs from 'fs';
 import * as nodePath from 'path';
 import { resolveMemberHeaderTokenForUri } from '../../utils/MemberHeaderResolver';
@@ -503,7 +503,9 @@ export async function validateMissingImplementations(
             // prototype even inside a source-named MODULE. Note the docs allow the flag to be an
             // undefined label (still active), so any DLL(...) or bare DLL counts.
             const declLineText = logicalLine(docLines, decl.line);
-            if (/,\s*DLL\b/i.test(declLineText.replace(/!.*$/, ''))) {
+            // #904: cut the comment at a `!` outside strings, and drop a CRLF line's '\r' (with
+            // it, `/!.*$/` never matched, so a ,DLL in a comment counted).
+            if (/,\s*DLL\b/i.test(stripDeclarationComment(declLineText))) {
                 continue;
             }
 
