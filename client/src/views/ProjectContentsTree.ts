@@ -148,6 +148,8 @@ export async function openEntry(filePath: string, line: number, editor: EntryOpe
 
 export class ProjectContentsTree {
     private states = new Map<string, ProjectState>();
+    /** Kept beside the rows, not on them: a row stays plain data. */
+    private parents = new WeakMap<ViewNode, ViewNode>();
 
     constructor(private readonly source: ProjectContentsSource) {}
 
@@ -202,6 +204,7 @@ export class ProjectContentsTree {
         }
         // A project the server does not know has nothing to list: the same row as an empty one.
         const rows = projectRows(result);
+        this.adopt(state.node, rows);
         if (generation === state.generation) {
             state.waiting = undefined;
             state.retried = false; // an answer earns a later failure its one retry
@@ -211,8 +214,59 @@ export class ProjectContentsTree {
         return rows;
     }
 
-    async locate(_filePath: string, _line: number): Promise<ViewNode | undefined> { return undefined; }
-    parentOf(_node: ViewNode): ViewNode | undefined { return undefined; }
+    /** The row above this one; a project row has none. */
+    parentOf(node: ViewNode): ViewNode | undefined {
+        return this.parents.get(node);
+    }
+
+    private adopt(parent: ViewNode, rows: ViewNode[]): void {
+        for (const row of rows) {
+            this.parents.set(row, parent);
+            if (row.children) this.adopt(row, row.children);
+        }
+    }
+
+    /**
+     * The row for a place in a file (#914): the nearest procedure, method or module-level class
+     * at or above the line. The contract gives each entry a start and no end, so a class declared
+     * in a procedure is not a candidate: its CLASS line sits in the procedure's data section,
+     * with the procedure's own code below it, and would claim that code.
+     *
+     * Looked for first in the projects already expanded, which costs nothing. Failing that, the
+     * first project by name whose source list holds the file is fetched, exactly as expanding it
+     * would. A file no project lists, and a line above a file's first entry, find nothing.
+     */
+    async locate(filePath: string, line: number): Promise<ViewNode | undefined> {
+        if (!this.states.size) this.roots();
+        const file = keyOf(filePath);
+        let best: ViewNode | undefined;
+        for (const state of this.states.values()) {
+            if (state.rows) best = this.nearest(state.rows, file, line, best);
+        }
+        if (best) return best;
+
+        const owners = (this.source.ownersOf?.(filePath) ?? [])
+            .map(owner => this.states.get(keyOf(owner)))
+            .filter((state): state is ProjectState => !!state && !state.rows)
+            .sort((a, b) => a.node.label.localeCompare(b.node.label, undefined, { sensitivity: 'base' }));
+        const owner = owners[0];
+        if (!owner) return undefined;
+        await this.children(owner.node);
+        // Only kept rows are the ones the view will be given; an indexing answer has none.
+        return owner.rows ? this.nearest(owner.rows, file, line, undefined) : undefined;
+    }
+
+    private nearest(rows: ViewNode[], file: string, line: number, best: ViewNode | undefined): ViewNode | undefined {
+        for (const row of rows) {
+            const local = row.kind === 'class' && this.parents.get(row)?.kind === 'procedure';
+            if (!local && row.target && row.target.line <= line && keyOf(row.target.filePath) === file) {
+                // A later start wins; on the same line the first found stays, which is the outer row.
+                if (!best?.target || row.target.line > best.target.line) best = row;
+            }
+            if (row.children) best = this.nearest(row.children, file, line, best);
+        }
+        return best;
+    }
 
     /**
      * `clarion/projectContentsChanged`: forget that project's rows and return its node, which is
@@ -271,10 +325,62 @@ export interface FollowHost {
     reveal(node: ViewNode): PromiseLike<unknown>;
 }
 
+/**
+ * Follows the editor (#914): after a pause, reveals the row the cursor is in. Nothing is looked
+ * up while the view is hidden or the setting is off, so a hidden view never asks the server.
+ */
 export class EditorFollower {
-    constructor(_tree: ProjectContentsTree, _host: FollowHost, _delayMs = 250,
-        _setTimer: (run: () => void, ms: number) => unknown = setTimeout,
-        _clearTimer: (handle: unknown) => void = h => clearTimeout(h as ReturnType<typeof setTimeout>)) {}
-    moved(_filePath: string | undefined, _line: number): void {}
-    dispose(): void {}
+    private timer: unknown;
+    private latest = 0;
+    private disposed = false;
+
+    constructor(
+        private readonly tree: ProjectContentsTree,
+        private readonly host: FollowHost,
+        private readonly delayMs = 250,
+        private readonly setTimer: (run: () => void, ms: number) => unknown = setTimeout,
+        private readonly clearTimer: (handle: unknown) => void = h => clearTimeout(h as ReturnType<typeof setTimeout>)
+    ) {}
+
+    /** The active editor or its cursor moved; no file path means there is nothing to follow. */
+    moved(filePath: string | undefined, line: number): void {
+        if (this.timer !== undefined) this.clearTimer(this.timer);
+        this.timer = undefined;
+        this.latest++; // a lookup already on its way is for a place the cursor has left
+        if (this.disposed || !filePath) return;
+        this.timer = this.setTimer(() => {
+            this.timer = undefined;
+            void this.follow(filePath, line);
+        }, this.delayMs);
+    }
+
+    private async follow(filePath: string, line: number): Promise<void> {
+        if (this.disposed || !this.host.enabled() || !this.host.visible()) return;
+        // The cursor is where the selected row opens: the user has just clicked that row, or is
+        // on its first line. Leave it selected. Looking it up could pick another row for the
+        // same place: the procedure around a class declared in it, or the same file's row in a
+        // second project that compiles it.
+        const selected = this.host.selected();
+        if (selected?.target && selected.target.line === line && keyOf(selected.target.filePath) === keyOf(filePath)) return;
+        const mine = ++this.latest;
+        let node: ViewNode | undefined;
+        try {
+            node = await this.tree.locate(filePath, line);
+        } catch {
+            return;
+        }
+        if (!node || this.disposed || mine !== this.latest || !this.host.visible()) return;
+        if (node === this.host.selected()) return;
+        try {
+            await this.host.reveal(node);
+        } catch {
+            // The row can be gone by now: a change notice replaced the project's rows.
+        }
+    }
+
+    dispose(): void {
+        this.disposed = true;
+        if (this.timer !== undefined) this.clearTimer(this.timer);
+        this.timer = undefined;
+    }
 }

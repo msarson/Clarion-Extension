@@ -1102,6 +1102,11 @@
           "default": true,
           "description": "Automatically save all unsaved files before triggering any Clarion build. Ensures the compiler always builds against the latest content."
         },
+        "clarion.projectContents.followEditor": {
+          "type": "boolean",
+          "default": true,
+          "description": "The Procedures and Classes view selects the procedure or method the cursor is in. A project is loaded into the view when a file of it is opened."
+        },
         "clarion.procedurePrototypeStyle": {
           "type": "string",
           "enum": [

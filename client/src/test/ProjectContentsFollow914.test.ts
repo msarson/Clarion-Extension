@@ -242,6 +242,18 @@ suite('Procedures and Classes view follows the editor (#914)', () => {
             assert.deepStrictEqual(host.shown, []);
         });
 
+        test('a click on a class declared in a procedure keeps the class: its procedure is not selected instead', async () => {
+            // The class row opens line 45, which the lookup gives to the procedure around it.
+            const procedure = (await tree.locate(SRC + 'orders.clw', 45))!;
+            host.selection = (await tree.children(procedure)).find(n => n.label === 'ThisWindow');
+            follower.moved(SRC + 'orders.clw', 45);
+            await settle();
+            assert.deepStrictEqual(host.shown, []);
+            follower.moved(SRC + 'orders.clw', 46);
+            await settle();
+            assert.deepStrictEqual(host.shown, ['Alpha > Procedures > BrowseOrders'], 'moving off the line follows again');
+        });
+
         test('no editor, or one with no file, changes nothing', async () => {
             follower.moved(SRC + 'orders.clw', 40);
             follower.moved(undefined, 0);

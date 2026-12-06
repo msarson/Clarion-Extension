@@ -22,6 +22,7 @@ All notable changes to the Clarion Extension are documented here.
 - **Completion in a module offers the procedures its program's MAP declares.** When the module's MAP and the program's MAP started on the same line, the usual layout, the program's procedures were left out. [#907](https://github.com/msarson/Clarion-Extension/issues/907)
 - **A field equate that comes from a control's USE variable resolves.** `USE(Order)` makes `?Order`, `USE(Totals[2])` makes `?Totals_2` and `USE(Cust.Name)` makes `?Cust:Name`; hover, Go to Definition and Find All References answered nothing for them, and `?` completion did not offer them. When two controls in one window declare the same equate it names the later one, as the compiler has it. [#455](https://github.com/msarson/Clarion-Extension/issues/455)
 - **A Procedures and Classes view lists what each project implements.** Beside the Solution View, each project expands to its classes, with their methods, and its procedures, each with the classes declared inside it; a click opens the file at that line. A project's contents are fetched when it is first expanded. [#911](https://github.com/msarson/Clarion-Extension/issues/911)
+- **The Procedures and Classes view follows the editor.** While it is showing, it selects the procedure or method the cursor is in, loading that file's project if it is not yet expanded. `clarion.projectContents.followEditor` turns it off. [#914](https://github.com/msarson/Clarion-Extension/issues/914)
 
 #### Diagnostics
 

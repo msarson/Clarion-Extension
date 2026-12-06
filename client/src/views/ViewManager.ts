@@ -1,6 +1,6 @@
 import { commands, window, window as vscodeWindow, workspace, ExtensionContext, TreeView, Range, Uri } from 'vscode';
 import { ProjectContentsViewProvider } from './ProjectContentsViewProvider';
-import { OPEN_ENTRY_COMMAND, openEntry, PROJECT_CONTENTS_VIEW_ID } from './ProjectContentsTree';
+import { EditorFollower, OPEN_ENTRY_COMMAND, openEntry, PROJECT_CONTENTS_VIEW_ID } from './ProjectContentsTree';
 import { SolutionTreeDataProvider } from '../SolutionTreeDataProvider';
 import { StructureViewProvider } from './StructureViewProvider';
 import { StatusViewProvider } from '../StatusViewProvider';
@@ -224,9 +224,25 @@ export async function createStatusView(
 export function createProjectContentsView(context: ExtensionContext): ProjectContentsViewProvider {
     if (globalProjectContentsProvider) return globalProjectContentsProvider;
     const provider = new ProjectContentsViewProvider();
+    const view = vscodeWindow.createTreeView(PROJECT_CONTENTS_VIEW_ID, { treeDataProvider: provider, showCollapseAll: true });
+    // #914: the row for the procedure or method the cursor is in, while the view is showing.
+    const follower = new EditorFollower(provider.tree, {
+        visible: () => view.visible,
+        enabled: () => workspace.getConfiguration('clarion').get<boolean>('projectContents.followEditor', true),
+        selected: () => view.selection[0],
+        reveal: node => view.reveal(node, { select: true, focus: false })
+    });
+    const follow = (editor = vscodeWindow.activeTextEditor) =>
+        follower.moved(editor?.document.uri.scheme === 'file' ? editor.document.uri.fsPath : undefined, editor?.selection.active.line ?? 0);
     context.subscriptions.push(
         provider,
-        vscodeWindow.createTreeView(PROJECT_CONTENTS_VIEW_ID, { treeDataProvider: provider, showCollapseAll: true }),
+        view,
+        follower,
+        vscodeWindow.onDidChangeActiveTextEditor(editor => follow(editor)),
+        vscodeWindow.onDidChangeTextEditorSelection(event => {
+            if (event.textEditor === vscodeWindow.activeTextEditor) follow(event.textEditor);
+        }),
+        view.onDidChangeVisibility(event => { if (event.visible) follow(); }),
         commands.registerCommand(OPEN_ENTRY_COMMAND, (filePath: string, line: number) => openEntry(filePath, line, {
             open: (file, at) => vscodeWindow.showTextDocument(Uri.file(file), { selection: new Range(at, 0, at, 0) }),
             showError: text => { void vscodeWindow.showErrorMessage(text); }

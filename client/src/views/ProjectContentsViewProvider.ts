@@ -14,6 +14,15 @@ export const liveProjectContentsSource: ProjectContentsSource = {
         if (!client || !isClientReady()) return { status: 'indexing', procedures: [], classes: [] };
         const params: ProjectContentsParams = { projectPath };
         return client.sendRequest<ProjectContentsResult>(PROJECT_CONTENTS_REQUEST, params);
+    },
+    ownersOf: (filePath: string) => {
+        const wanted = path.normalize(filePath).toLowerCase();
+        const name = path.basename(wanted);
+        return (SolutionCache.getInstance().getSolutionInfo()?.projects ?? [])
+            .filter(p => (p.sourceFiles ?? []).some(f =>
+                path.basename(f.relativePath ?? f.name).toLowerCase() === name
+                && path.normalize(path.join(p.path, f.relativePath ?? f.name)).toLowerCase() === wanted))
+            .map(p => path.join(p.path, p.filename));
     }
 };
 
@@ -30,9 +39,12 @@ const COLLAPSIBLE = {
 export class ProjectContentsViewProvider implements TreeDataProvider<ViewNode>, Disposable {
     private readonly changed = new EventEmitter<ViewNode | undefined>();
     readonly onDidChangeTreeData: Event<ViewNode | undefined> = this.changed.event;
-    private readonly tree: ProjectContentsTree;
+    /** The rows, for what follows the editor (#914). */
+    readonly tree: ProjectContentsTree;
     private readonly repaints = new Set<ReturnType<typeof setTimeout>>();
     private disposed = false;
+    /** The counts each project row was last drawn with. */
+    private readonly drawn = new WeakMap<ViewNode, string | undefined>();
 
     constructor(source: ProjectContentsSource = liveProjectContentsSource) {
         this.tree = new ProjectContentsTree(source);
@@ -40,6 +52,7 @@ export class ProjectContentsViewProvider implements TreeDataProvider<ViewNode>, 
 
     getTreeItem(node: ViewNode): TreeItem {
         const shown = itemOf(node);
+        if (node.kind === 'project') this.drawn.set(node, node.description);
         const item = new TreeItem(shown.label, COLLAPSIBLE[shown.collapsible]);
         item.description = shown.description;
         item.tooltip = shown.tooltip;
@@ -49,13 +62,19 @@ export class ProjectContentsViewProvider implements TreeDataProvider<ViewNode>, 
         return item;
     }
 
+    /** Lets the view reveal a row: the editor walks up from it to a project. */
+    getParent(node: ViewNode): ViewNode | undefined {
+        return this.tree.parentOf(node);
+    }
+
     async getChildren(node?: ViewNode): Promise<ViewNode[]> {
         if (!node) return this.tree.roots();
-        const before = node.description;
         const rows = await this.tree.children(node);
-        // A project's counts are known only once it has answered: repaint its own row. Its rows
-        // are kept by then, so the repaint asks the server nothing.
-        if (node.kind === 'project' && node.description !== before) this.repaintSoon(node);
+        // A project's counts are known only once it has answered: repaint its own row if it was
+        // drawn without them. Following the editor (#914) can have fetched the project before
+        // the editor asks here, so the test is what was drawn, not what this call changed. Its
+        // rows are kept by then, so the repaint asks the server nothing.
+        if (node.kind === 'project' && node.description !== this.drawn.get(node)) this.repaintSoon(node);
         return rows;
     }
 
