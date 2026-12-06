@@ -22,8 +22,12 @@ export interface ProjectRef {
 export interface ProjectContentsSource {
     projects(): ProjectRef[];
     fetch(projectPath: string): Promise<ProjectContentsResult>;
-    /** The project files whose source lists hold this file (#914); a source without lists has none. */
-    ownersOf?(filePath: string): string[];
+    /**
+     * The project files of the projects whose source lists hold this file (#914), each spelled
+     * as `fetch` takes it: an empty list for a file no project holds, and nothing at all when
+     * the source cannot say yet. A source that does not answer this follows expanded projects only.
+     */
+    ownersOf?(filePath: string): Promise<string[] | undefined>;
 }
 
 export interface ViewNode {
@@ -151,6 +155,16 @@ export class ProjectContentsTree {
     /** Kept beside the rows, not on them: a row stays plain data. */
     private parents = new WeakMap<ViewNode, ViewNode>();
     private drawn = new WeakMap<ViewNode, string | undefined>();
+    /**
+     * What the source said holds each file (#914), by the file's normalised path; an empty list
+     * is a file no project holds. A cursor resting where no expanded project has a row looks
+     * its file up on every move, and the source's answer is a request to the server.
+     */
+    private owners = new Map<string, string[]>();
+    /** Moves on whenever the owners are forgotten: an answer asked for before is not kept. */
+    private ownersAge = 0;
+    /** Moves on when the solution's projects change: a lookup begun before finds nothing. */
+    private solutionAge = 0;
 
     constructor(private readonly source: ProjectContentsSource) {}
 
@@ -259,19 +273,37 @@ export class ProjectContentsTree {
      * an expanded owner that found nothing settles it. A file no project lists, and a line above
      * a file's first entry, find nothing.
      *
+     * Which projects list a file is the source's to say, and is asked once per file: the answer
+     * is kept, "none" included, until a change notice or a solution with other projects.
+     *
      * Nothing is found before the view has listed its projects: that is roots()'s to do, and
      * doing it here would hide a solution's arrival from solutionChanged().
      */
     async locate(filePath: string, line: number): Promise<ViewNode | undefined> {
         if (!this.states.size) return undefined;
         const file = keyOf(filePath);
-        let best: ViewNode | undefined;
-        for (const state of this.states.values()) {
-            if (state.rows) best = this.nearest(state.rows, file, line, best);
-        }
-        if (best) return best;
+        const shown = this.inExpanded(file, line);
+        if (shown) return shown;
 
-        const owners = (this.source.ownersOf?.(filePath) ?? [])
+        let holders = this.owners.get(file);
+        if (!holders) {
+            if (!this.source.ownersOf) return undefined;
+            const solution = this.solutionAge;
+            const age = this.ownersAge;
+            try {
+                holders = await this.source.ownersOf(filePath);
+            } catch {
+                return undefined; // asked again at the next move
+            }
+            // The answer is for the solution it was asked of, and the source may not know yet.
+            if (solution !== this.solutionAge || !holders) return undefined;
+            if (age === this.ownersAge) this.owners.set(file, holders);
+            // A project expanded while the source was asked has rows now.
+            const since = this.inExpanded(file, line);
+            if (since) return since;
+        }
+
+        const owners = holders
             .map(owner => this.states.get(keyOf(owner)))
             .filter((state): state is ProjectState => !!state)
             .sort((a, b) => a.node.label.localeCompare(b.node.label, undefined, { sensitivity: 'base' }));
@@ -283,6 +315,21 @@ export class ProjectContentsTree {
         // a solution that changed meanwhile has dropped this project's state altogether.
         if (this.states.get(key) !== owner || !owner.rows) return undefined;
         return this.nearest(owner.rows, file, line, undefined);
+    }
+
+    /** The nearest row in the projects that have rows now. */
+    private inExpanded(file: string, line: number): ViewNode | undefined {
+        let best: ViewNode | undefined;
+        for (const state of this.states.values()) {
+            if (state.rows) best = this.nearest(state.rows, file, line, best);
+        }
+        return best;
+    }
+
+    /** A project's source list may have changed, or the projects themselves. */
+    private forgetOwners(): void {
+        this.owners.clear();
+        this.ownersAge++;
     }
 
     private nearest(rows: ViewNode[], file: string, line: number, best: ViewNode | undefined): ViewNode | undefined {
@@ -300,8 +347,12 @@ export class ProjectContentsTree {
     /**
      * `clarion/projectContentsChanged`: forget that project's rows and return its node, which is
      * the only one to repaint. A project nobody expanded has nothing to redo.
+     *
+     * Whatever project it names, a notice can mean a source file joined or left a project, so
+     * which projects hold which file (#914) is asked afresh.
      */
     projectChanged(projectPath: string): ViewNode | undefined {
+        this.forgetOwners();
         const state = this.states.get(keyOf(projectPath));
         if (!state?.opened) return undefined;
         state.rows = undefined;
@@ -342,6 +393,8 @@ export class ProjectContentsTree {
         const before = [...this.states.keys()].sort();
         if (now.length === before.length && now.every((key, i) => key === before[i])) return false;
         this.states = new Map();
+        this.forgetOwners();
+        this.solutionAge++;
         return true;
     }
 }

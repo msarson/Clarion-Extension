@@ -2,6 +2,7 @@ import * as path from 'path';
 import {
     ProjectContentsClass,
     ProjectContentsEntry,
+    ProjectContentsOwnersResult,
     ProjectContentsProcedure,
     ProjectContentsResult,
 } from '../../../common/projectContents';
@@ -16,6 +17,8 @@ export interface ProjectContentsSource {
     invalidateFile(filePath: string): string[];
     invalidateProject(projectPath: string): void;
     clear(): void;
+    /** #914 — the project files of the projects that hold this file; an index without it knows none. */
+    ownersOf?(filePath: string): string[];
 }
 
 export interface ProjectContentsServiceOptions {
@@ -161,6 +164,21 @@ export class ProjectContentsService {
         // cleared under this one, and the next pass says when it has an answer.
         if (!this.pending) this.schedule([key]);
         return empty('indexing');
+    }
+
+    /**
+     * `clarion/projectContentsOwners` (#914): the projects that hold a file, so the view can
+     * follow the editor into a project it has not listed yet. `indexing` while a solution is
+     * on its way, as for the lists themselves: the projects are not known until it lands, and
+     * the client must not take that for a file no project holds.
+     *
+     * Read from the solution each time and never kept here: one ask resolves only the source
+     * files of that name, and the client remembers the answer until a notice or another
+     * solution tells it to forget.
+     */
+    owners(filePath: string): ProjectContentsOwnersResult {
+        if (this.pending) return { status: 'indexing', projectPaths: [] };
+        return { status: 'ready', projectPaths: this.index.ownersOf?.(filePath) ?? [] };
     }
 
     /**

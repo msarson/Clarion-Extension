@@ -16,6 +16,32 @@ export const PROJECT_CONTENTS_REQUEST = 'clarion/projectContents';
  */
 export const PROJECT_CONTENTS_CHANGED = 'clarion/projectContentsChanged';
 
+/**
+ * Request (#914): the projects whose source lists hold a file. Params
+ * {@link ProjectContentsOwnersParams}, result {@link ProjectContentsOwnersResult}. The client has
+ * no source lists to answer from: `clarion/getSolutionTree` gives it projects without their files.
+ */
+export const PROJECT_CONTENTS_OWNERS_REQUEST = 'clarion/projectContentsOwners';
+
+export interface ProjectContentsOwnersParams {
+    /** A source file's full path, or its file URI. */
+    filePath: string;
+}
+
+export interface ProjectContentsOwnersResult {
+    /**
+     * `indexing` (with no project) while a solution is on its way: who holds the file is not
+     * known yet, which is not the same as nobody. Otherwise `ready`, also when no solution is
+     * loaded at all.
+     */
+    status: 'ready' | 'indexing';
+    /**
+     * Each one as `clarion/projectContents` takes it ({@link ProjectContentsParams.projectPath}),
+     * in the solution's order. Empty for a file no project holds.
+     */
+    projectPaths: string[];
+}
+
 export interface ProjectContentsParams {
     /** The project file's full path: the project's `path` and `filename` from `clarion/getSolutionTree`, joined. */
     projectPath: string;

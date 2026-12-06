@@ -252,6 +252,33 @@ export class ProjectContentsIndex {
     }
 
     /**
+     * #914 — the projects of the loaded solution whose source lists hold this file, as their
+     * project files' paths (what getProjectContents takes), in the solution's order. None when
+     * no solution is loaded.
+     *
+     * A source file is where getProjectContents finds it: `getAbsolutePath`, which follows the
+     * project's redirection, so a generated file outside the project folder is still its
+     * project's. That costs an existence check or more per file, so only the source files of
+     * the asked file's own name are resolved: wherever one is found, it keeps its name.
+     */
+    ownersOf(filePath: string): string[] {
+        const wanted = path.normalize(toFsPath(filePath)).toLowerCase();
+        const name = path.basename(wanted);
+        if (!name) return [];
+        const owners: string[] = [];
+        for (const project of SolutionManager.getInstance()?.solution?.projects ?? []) {
+            const holds = (project.sourceFiles ?? []).some(sourceFile => {
+                const named = [sourceFile.name, sourceFile.relativePath].some(n => !!n && path.basename(n).toLowerCase() === name);
+                if (!named) return false;
+                const absolute = sourceFile.getAbsolutePath();
+                return !!absolute && path.normalize(absolute).toLowerCase() === wanted;
+            });
+            if (holds) owners.push(ProjectContentsIndex.projectFileOf(project));
+        }
+        return owners;
+    }
+
+    /**
      * What the given files implement, held under `projectKey`. The file list is taken on the
      * first ask for a key and kept until invalidateProject; a later ask with nothing
      * invalidated is answered from memory, and concurrent asks share one build.

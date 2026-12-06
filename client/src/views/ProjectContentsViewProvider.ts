@@ -1,11 +1,18 @@
 import * as path from 'path';
 import { Disposable, Event, EventEmitter, ThemeIcon, TreeDataProvider, TreeItem, TreeItemCollapsibleState } from 'vscode';
-import { PROJECT_CONTENTS_REQUEST, ProjectContentsParams, ProjectContentsResult } from '../../../common/projectContents';
+import {
+    PROJECT_CONTENTS_OWNERS_REQUEST, PROJECT_CONTENTS_REQUEST,
+    ProjectContentsOwnersParams, ProjectContentsOwnersResult, ProjectContentsParams, ProjectContentsResult
+} from '../../../common/projectContents';
 import { getLanguageClient, isClientReady } from '../LanguageClientManager';
 import { SolutionCache } from '../SolutionCache';
 import { itemOf, ProjectContentsSource, ProjectContentsTree, ViewNode } from './ProjectContentsTree';
 
-/** The open solution's projects, and the server's `clarion/projectContents` (#910). */
+/**
+ * The open solution's projects, and the server's `clarion/projectContents` (#910) and
+ * `clarion/projectContentsOwners` (#914). Which projects hold a file is the server's to say:
+ * the solution the client keeps has each project without its files.
+ */
 export const liveProjectContentsSource: ProjectContentsSource = {
     projects: () => (SolutionCache.getInstance().getSolutionInfo()?.projects ?? [])
         .map(p => ({ name: p.name, projectPath: path.join(p.path, p.filename) })),
@@ -15,32 +22,15 @@ export const liveProjectContentsSource: ProjectContentsSource = {
         const params: ProjectContentsParams = { projectPath };
         return client.sendRequest<ProjectContentsResult>(PROJECT_CONTENTS_REQUEST, params);
     },
-    ownersOf: (filePath: string) => ownersByFile().get(path.normalize(filePath).toLowerCase()) ?? []
-};
-
-let owners: { projects: unknown; files: number; byFile: Map<string, string[]> } | undefined;
-
-/**
- * Each source file's projects, built once per solution and source-file count. A cursor that
- * rests where no expanded project has a row asks this every time, so it must not walk every
- * project's source list each time.
- */
-function ownersByFile(): Map<string, string[]> {
-    const projects = SolutionCache.getInstance().getSolutionInfo()?.projects ?? [];
-    const files = projects.reduce((n, p) => n + (p.sourceFiles?.length ?? 0), 0);
-    if (owners?.projects === projects && owners.files === files) return owners.byFile;
-    const byFile = new Map<string, string[]>();
-    for (const p of projects) {
-        const project = path.join(p.path, p.filename);
-        for (const f of p.sourceFiles ?? []) {
-            const file = path.normalize(path.join(p.path, f.relativePath ?? f.name)).toLowerCase();
-            const list = byFile.get(file);
-            if (list) list.push(project); else byFile.set(file, [project]);
-        }
+    // Nothing, not an empty list, while the server cannot say: the tree keeps an answer.
+    ownersOf: async (filePath: string) => {
+        const client = getLanguageClient();
+        if (!client || !isClientReady()) return undefined;
+        const params: ProjectContentsOwnersParams = { filePath };
+        const result = await client.sendRequest<ProjectContentsOwnersResult>(PROJECT_CONTENTS_OWNERS_REQUEST, params);
+        return result?.status === 'ready' ? result.projectPaths : undefined;
     }
-    owners = { projects, files, byFile };
-    return byFile;
-}
+};
 
 const COLLAPSIBLE = {
     none: TreeItemCollapsibleState.None,

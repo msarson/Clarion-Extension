@@ -95,7 +95,10 @@ import { DocumentLinkProvider } from './providers/DocumentLinkProvider';
 import { MemberLocatorService } from './services/MemberLocatorService';
 import { CrossFileCache } from './providers/hover/CrossFileCache';
 import { LoggingConfig } from '../../common/LoggingConfig';
-import { PROJECT_CONTENTS_CHANGED, PROJECT_CONTENTS_REQUEST, ProjectContentsParams, ProjectContentsResult } from '../../common/projectContents';
+import {
+    PROJECT_CONTENTS_CHANGED, PROJECT_CONTENTS_OWNERS_REQUEST, PROJECT_CONTENTS_REQUEST,
+    ProjectContentsOwnersParams, ProjectContentsOwnersResult, ProjectContentsParams, ProjectContentsResult
+} from '../../common/projectContents';
 import { SymbolFinderService } from './services/SymbolFinderService';
 import { ReferenceIndex } from './services/ReferenceIndex';
 import { ScopeAnalyzer } from './utils/ScopeAnalyzer';
@@ -1591,6 +1594,11 @@ function tellProjectContents(act: (service: ProjectContentsServiceInstance) => v
 
 connection.onRequest(PROJECT_CONTENTS_REQUEST, async (params: ProjectContentsParams): Promise<ProjectContentsResult> => {
     return (await projectContentsService()).request(params?.projectPath ?? '');
+});
+
+// #914: the view follows the editor into a project it has not listed yet.
+connection.onRequest(PROJECT_CONTENTS_OWNERS_REQUEST, async (params: ProjectContentsOwnersParams): Promise<ProjectContentsOwnersResult> => {
+    return (await projectContentsService()).owners(params?.filePath ?? '');
 });
 
 connection.onDidChangeWatchedFiles(params => {
