@@ -111,6 +111,55 @@ suite('UnreachableCodeProvider: OMIT and COMPILE blocks (#874)', () => {
         ]), []);
     });
 
+    const caseWithElseIn = (directive: string, equate?: string) => [
+        equate ?? '! no switch',
+        'Proc PROCEDURE',
+        '  CODE',
+        '  CASE x#',
+        '  OF 1',
+        '    RETURN',
+        `  ${directive}`,
+        '  ELSE',
+        '  !***',
+        '    x# = 5',
+        '  END',
+    ];
+
+    test('an ELSE in a COMPILE whose EQUATE is 0 opens no branch', () => {
+        assert.deepStrictEqual(flagged(caseWithElseIn("COMPILE('***',Sw)", 'Sw   EQUATE(0)')), [9]);
+    });
+
+    test('an ELSE in a COMPILE whose EQUATE is 1 opens a branch', () => {
+        assert.deepStrictEqual(flagged(caseWithElseIn("COMPILE('***',Sw)", 'Sw   EQUATE(1)')), []);
+    });
+
+    test('an ELSE in a COMPILE that cannot be decided opens a branch (it may compile)', () => {
+        assert.deepStrictEqual(flagged(caseWithElseIn("COMPILE('***',_NotDefinedAnywhere_)")), []);
+    });
+
+    test('an OMIT inside a COMPILE that cannot be decided: neither RETURN greys anything', () => {
+        assert.deepStrictEqual(flagged([
+            'Proc PROCEDURE',
+            '  CODE',
+            "  COMPILE('***',_NotDefinedAnywhere_)",
+            '  RETURN',
+            "  OMIT('+++')",
+            '  RETURN',
+            '  !+++',
+            '  !***',
+            '  x# = 2',
+        ]), []);
+    });
+
+    test('a RETURN on the directive line of a block that cannot be decided greys nothing', () => {
+        assert.deepStrictEqual(flagged([
+            'Proc PROCEDURE',
+            '  CODE',
+            "  COMPILE('***',_NotDefinedAnywhere_); RETURN !***",
+            '  x# = 2',
+        ]), []);
+    });
+
     test('sentinel: a RETURN outside any block still greys the code after it', () => {
         assert.deepStrictEqual(flagged([
             'Proc PROCEDURE',

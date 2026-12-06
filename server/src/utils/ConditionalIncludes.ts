@@ -155,11 +155,15 @@ export function inactiveCodeTest(filePath: string | null, text: string): (line: 
 }
 
 /**
- * #874 — whether a line sits in a COMPILE/OMIT block whose condition cannot be decided: it is read
- * as code, but a build may leave it out. Same reading and cache as `inactiveCodeTest`.
+ * #874 — `inactiveCodeTest`, and whether a line sits in a COMPILE/OMIT block whose condition
+ * cannot be decided: read as code, but a build may leave it out. One reading for both.
  */
-export function undecidedCodeTest(filePath: string | null, text: string): (line: number) => boolean {
-    return inRuns(decide(filePath, text).undecided);
+export function conditionalCodeTests(filePath: string | null, text: string): {
+    notCompiled: (line: number) => boolean;
+    undecided: (line: number) => boolean;
+} {
+    const decision = decide(filePath, text);
+    return { notCompiled: inRuns(decision.code), undecided: inRuns(decision.undecided) };
 }
 
 /** A test for membership of inclusive [first, last] line runs, in order. */

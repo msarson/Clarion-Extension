@@ -170,6 +170,8 @@ export function scanConditionalCompile(lines: string[], context: ConditionalCont
             // Undecided: compiled, as before. Otherwise COMPILE omits when false, OMIT when true.
             const omits = holds === undefined ? false : isCompile ? !holds : holds;
             if (omits) inactive[line] = 1;
+            // #874: the rest of an undecided directive's own line is in its block too.
+            if (holds === undefined) undecided[line] = 1;
             // The rest of the directive's own line can hold the terminator (`COMPILE('**',X); F() !**`):
             // the block opens and closes on that line. An undecided block is read as compiled.
             if (closes(text.slice(directive[0].length), terminator, omits)) continue;

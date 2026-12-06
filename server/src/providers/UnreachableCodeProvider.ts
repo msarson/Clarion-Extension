@@ -20,7 +20,7 @@ import { TextDocument } from 'vscode-languageserver-textdocument';
 import { Token, TokenType } from '../tokenizer/TokenTypes';
 import { TokenCache } from '../TokenCache';
 import { isBareExecutionMarker } from '../utils/ExecutionMarker';
-import { inactiveCodeTest, undecidedCodeTest } from '../utils/ConditionalIncludes';
+import { conditionalCodeTests } from '../utils/ConditionalIncludes';
 import LoggerManager from '../logger';
 
 const logger = LoggerManager.getLogger("UnreachableCodeProvider");
@@ -46,11 +46,13 @@ export class UnreachableCodeProvider {
             // #874: which lines are in an OMIT/COMPILE block that does not compile (an unconditional
             // OMIT, or a condition decided from the EQUATEs and project switches, #270), and which
             // are in one whose condition is not decided. Shared with the diagnostics' reading.
-            const filePath = /^file:/i.test(document.uri)
-                ? decodeURIComponent(document.uri.replace(/^file:\/\/\/?/i, '')).replace(/\//g, '\\')
-                : null;
-            const notCompiled = inactiveCodeTest(filePath, text);
-            const undecided = undecidedCodeTest(filePath, text);
+            let filePath: string | null = null;
+            if (/^file:/i.test(document.uri)) {
+                try {
+                    filePath = decodeURIComponent(document.uri.replace(/^file:\/\/\/?/i, '')).replace(/\//g, '\\');
+                } catch { /* a malformed escape: read the text alone, without project switches */ }
+            }
+            const { notCompiled, undecided } = conditionalCodeTests(filePath, text);
 
             // #445 — true iff a physical line ends with a `|` continuation marker,
             // so the NEXT line continues its statement rather than starting one.
@@ -121,7 +123,6 @@ export class UnreachableCodeProvider {
                 // structureStack[i] = {structure: Token, terminated: boolean}
                 const structureStack: Array<{structure: Token, terminated: boolean}> = [];
 
-                // Scan from CODE marker to procedure end
                 // Remove the structures that end on a line.
                 const popEnded = (lineNum: number) => {
                     const endsOnLine = structureStack.filter(s => s.structure.finishesAt === lineNum);
@@ -131,10 +132,12 @@ export class UnreachableCodeProvider {
                     }
                 };
 
+                // Scan from CODE marker to procedure end
                 for (let lineNum = codeToken.line + 1; lineNum <= procEnd; lineNum++) {
                     // #874: a line that does not compile is not code: no structure, branch or
                     // terminator is read from it and it is never greyed. A structure written in an
-                    // OMIT body pairs inside it (#873), so the stack around the block is unchanged.
+                    // unconditional OMIT body pairs inside it (#873); one in a conditional block
+                    // decided not to compile still pairs as code, as DocumentStructure reads it.
                     if (notCompiled(lineNum)) {
                         popEnded(lineNum);
                         continue;
@@ -237,10 +240,16 @@ export class UnreachableCodeProvider {
                             t.value.toUpperCase() === 'END'
                         );
                         
-                        // Skip empty lines, comments, and END statements for unreachable marking
+                        // #874: nor an OMIT/COMPILE directive, which is not a statement.
+                        const hasDirective = lineTokens.some(t =>
+                            t.type === TokenType.Directive && /^(OMIT|COMPILE)$/i.test(t.value)
+                        );
+
+                        // Skip empty lines, comments, END statements and directives for unreachable marking
                         const shouldMarkUnreachable = trimmed !== '' && 
                                                      !trimmed.startsWith('!') && 
-                                                     !hasEndStatement;
+                                                     !hasEndStatement &&
+                                                     !hasDirective;
                         
                         if (shouldMarkUnreachable) {
                             ranges.push(Range.create(lineNum, 0, lineNum, line.length));
