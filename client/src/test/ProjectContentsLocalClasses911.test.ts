@@ -92,4 +92,60 @@ suite('Procedures and Classes view: classes declared in a procedure (#911)', () 
         assert.deepStrictEqual(labels(await both.tree.children(classes)), ['InvoiceWriter']);
         assert.deepStrictEqual(labels(await both.tree.children(procedures)), ['BrowseOrders']);
     });
+
+    test('two procedures each declaring a ThisWindow expand to their own', async () => {
+        const update: ProjectContentsProcedure = { ...entry('UpdateOrder', 'orders003.clw', 12), classes: [windowClass('orders003.clw', 300)] };
+        const { tree, project } = treeFor({ status: 'ready', classes: [], procedures: [browse, update] });
+        const [browseRow, updateRow] = await tree.children(project());
+        const [browseWindow] = await tree.children(browseRow);
+        const [updateWindow] = await tree.children(updateRow);
+        assert.deepStrictEqual([browseWindow.label, updateWindow.label], ['ThisWindow', 'ThisWindow']);
+        assert.notStrictEqual(browseWindow, updateWindow);
+        assert.deepStrictEqual(browseWindow.target, { filePath: 'C:\\Work\\Src\\orders001.clw', line: 60 });
+        assert.deepStrictEqual(updateWindow.target, { filePath: 'C:\\Work\\Src\\orders003.clw', line: 300 });
+        assert.deepStrictEqual((await tree.children(browseWindow)).map(m => m.target), [
+            { filePath: 'C:\\Work\\Src\\orders001.clw', line: 100 },
+            { filePath: 'C:\\Work\\Src\\orders001.clw', line: 150 }
+        ]);
+        assert.deepStrictEqual((await tree.children(updateWindow)).map(m => m.target), [
+            { filePath: 'C:\\Work\\Src\\orders003.clw', line: 340 },
+            { filePath: 'C:\\Work\\Src\\orders003.clw', line: 390 }
+        ]);
+    });
+
+    test('two procedures of the same name in different files are two rows, each with its own classes', async () => {
+        const first: ProjectContentsProcedure = { ...entry('Main', 'tools001.clw', 8), classes: [windowClass('tools001.clw', 30)] };
+        const second: ProjectContentsProcedure = entry('Main', 'tools002.clw', 14);
+        const { tree, project } = treeFor({ status: 'ready', classes: [], procedures: [first, second] });
+        const rows = await tree.children(project());
+        assert.deepStrictEqual(rows.map(r => [r.label, r.description, r.collapsible]), [
+            ['Main', 'tools001.clw', 'collapsed'],
+            ['Main', 'tools002.clw', 'none']
+        ]);
+        assert.deepStrictEqual(rows.map(r => r.target), [
+            { filePath: 'C:\\Work\\Src\\tools001.clw', line: 8 },
+            { filePath: 'C:\\Work\\Src\\tools002.clw', line: 14 }
+        ]);
+        assert.deepStrictEqual(labels(await tree.children(rows[0])), ['ThisWindow']);
+        assert.deepStrictEqual(await tree.children(rows[1]), []);
+        assert.strictEqual(project().description, '2 procedures');
+    });
+
+    test('a local class named like a module-level class: each is listed where it is declared', async () => {
+        const moduleLevel: ProjectContentsClass = { ...entry('ThisWindow', 'shared.inc', 3), methods: [entry('Ask', 'shared.clw', 70)] };
+        const { tree, project } = treeFor({ status: 'ready', classes: [moduleLevel], procedures: [browse] });
+        const [classes, procedures] = await tree.children(project());
+        assert.deepStrictEqual(labels([classes, procedures]), ['Classes', 'Procedures']);
+
+        const [shared, ...others] = await tree.children(classes);
+        assert.deepStrictEqual(others, [], 'the local class is not in the Classes group');
+        assert.deepStrictEqual(shared.target, { filePath: 'C:\\Work\\Src\\shared.inc', line: 3 });
+        assert.deepStrictEqual(labels(await tree.children(shared)), ['Ask']);
+
+        const [browseRow] = await tree.children(procedures);
+        const [local] = await tree.children(browseRow);
+        assert.deepStrictEqual(local.target, { filePath: 'C:\\Work\\Src\\orders001.clw', line: 60 });
+        assert.deepStrictEqual(labels(await tree.children(local)), ['Init', 'Kill']);
+        assert.strictEqual(project().description, '1 class, 1 procedure');
+    });
 });

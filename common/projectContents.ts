@@ -27,18 +27,26 @@ export interface ProjectContentsEntry {
 
 /**
  * A class's own `filePath`/`line` is its CLASS declaration when the declaration index has one,
- * otherwise its first method implementation. A class declared in a procedure (see
- * {@link ProjectContentsProcedure.classes}) has the CLASS line inside that procedure.
+ * otherwise its first method implementation.
+ *
+ * For a class declared in a procedure (see {@link ProjectContentsProcedure.classes}) they are
+ * its CLASS line, in the file that declares it: normally the procedure's own file.
  */
 export interface ProjectContentsClass extends ProjectContentsEntry {
-    /** Sorted by name. */
+    /**
+     * The method bodies bound to this class, sorted by name, case-insensitive. Each has its own
+     * `filePath` and `line`: a method is listed wherever in the project it is implemented, which
+     * need not be the file that declares the class.
+     */
     methods: ProjectContentsEntry[];
 }
 
 export interface ProjectContentsProcedure extends ProjectContentsEntry {
     /**
      * The classes declared in this procedure's data section, sorted by name, case-insensitive,
-     * each with its methods sorted by name. Absent or empty when the procedure declares none.
+     * each with its methods sorted the same way. Absent or empty when the procedure declares none.
+     * Two procedures may each declare a class of the same name, and a local class may share its
+     * name with a module-level one: they are separate classes, each listed where it is declared.
      * A generated app declares its window manager class in every procedure, which is why these
      * are listed under their procedure and not with the module-level classes.
      */
@@ -50,6 +58,6 @@ export interface ProjectContentsResult {
     status: 'ready' | 'indexing' | 'unknownProject';
     /** Sorted by name, case-insensitive. */
     procedures: ProjectContentsProcedure[];
-    /** Module-level classes only, sorted by name; a procedure's own classes are on the procedure. */
+    /** Module-level classes only, sorted by name, case-insensitive; a procedure's own classes are on the procedure. */
     classes: ProjectContentsClass[];
 }
