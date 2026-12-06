@@ -706,7 +706,8 @@ export class SignatureHelpProvider {
 
         let programPath: string | undefined;
         if (graph.isBuilt) {
-            programPath = graph.getProgramFile(currentPath);
+            // #893: a module headed by an INCLUDEd MEMBER shim has its program through the shim.
+            programPath = graph.getModuleProgram(currentPath);
         } else {
             // Fallback while graph is building — scan MEMBER token
             const tokens = this.tokenCache.getCachedTokens(document);

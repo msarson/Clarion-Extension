@@ -225,11 +225,12 @@ export class IncludeVerifier {
      *
      * Includers come from the file graph, nearest first, up to MAX_INCLUDER_HOPS
      * (an include inside an include). Their PROGRAMs are tried first when the graph
-     * knows them: every generated module of one program shares that answer, and the
-     * program's reachable set is the same cache the MEMBER-parent route fills. Then a
-     * bounded number of includers are asked directly, through isClassIncluded itself,
-     * which follows a `MEMBER('program')` reached through an INCLUDE'd shim (the graph
-     * records no program edge for those) and stops recursing at MAX_INCLUDER_DEPTH.
+     * knows them (its own MEMBER edge or, #893, one through an INCLUDE'd shim): every
+     * generated module of one program shares that answer, and the program's reachable
+     * set is the same cache the MEMBER-parent route fills. Then a bounded number of
+     * includers are asked directly, through isClassIncluded itself, which also follows
+     * a deeper shim chain the graph lookup does not, and stops recursing at
+     * MAX_INCLUDER_DEPTH.
      *
      * A bare `MEMBER()` module has no program edge and, compiler-verified, no global
      * scope; it contributes only its own include chain, so the warning stands there.
@@ -262,7 +263,9 @@ export class IncludeVerifier {
         // Programs the graph knows, deduped: one chain check answers for all their modules.
         const programsTried = new Set<string>();
         for (const includer of includers) {
-            const program = graph.getProgramFile(includer);
+            // #893: a shim-headed includer's program, too - past MAX_INCLUDER_HOSTS it is not
+            // asked one by one, so this check is the only one that sees it.
+            const program = graph.getModuleProgram(includer);
             if (!program || programsTried.has(program)) continue;
             programsTried.add(program);
             const programPath = program.replace(/\//g, '\\');

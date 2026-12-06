@@ -986,7 +986,8 @@ export class SymbolFinderService {
         }
 
         const currentFilePath = decodeURIComponent(document.uri.replace(/^file:\/\/\//i, '')).replace(/\//g, '\\');
-        const programFile = graph.getProgramFile(currentFilePath);
+        // #893: a module headed by an INCLUDEd MEMBER shim has its program through the shim.
+        const programFile = graph.getModuleProgram(currentFilePath);
         if (!programFile) {
             return null;
         }
