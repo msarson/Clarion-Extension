@@ -465,7 +465,9 @@ export class MethodOverloadResolver {
                 logger.info(`Found INTERFACE ${interfaceName} at line ${j} in ${resolvedPath}`);
                 foundInThis = true;
                 for (let k = j + 1; k < includeLines.length; k++) {
-                    if (/^\s*END\s*$/i.test(includeLines[k]) || /^END\s*$/i.test(includeLines[k])) break;
+                    // #906: the interface ends at END or '.', either one possibly followed by a
+                    // comment; without this the scan ran on into the next interface's prototypes.
+                    if (/^(END|\.)\s*$/i.test(TokenCache.codePart(includeLines[k]).trim())) break;
                     const methodMatch = includeLines[k].match(new RegExp(`^\\s*(${methodName})\\s+(?:PROCEDURE|FUNCTION)`, 'i'));
                     if (methodMatch) {
                         const signature = includeLines[k].trim();
