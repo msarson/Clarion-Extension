@@ -268,6 +268,23 @@ suite('#709 Introduce EQUATE places the EQUATE above a use in data', () => {
             const { scopes } = args(invoke(src, `file:///eq905-cont-${name}.clw`, 7, 14));
             assert.strictEqual(scope(scopes, 'This procedure').insertLine, 6);
         });
+
+        // The cut must skip a `!` inside a string, or `STRING('a!b'), |` loses its `|`.
+        test(`#905: a | continuation after a string holding a ! (${name}) → before its first line`, () => {
+            const src = [
+                '  PROGRAM',                            // 0
+                '  MAP',                                // 1
+                'P PROCEDURE',                          // 2
+                '  END',                                // 3
+                '  CODE',                               // 4
+                'P PROCEDURE',                          // 5
+                "Msg   STRING('a!b'), |",               // 6
+                "      NAME('MessageText')",            // 7
+                '  CODE',                               // 8
+            ].join(eol);
+            const { scopes } = args(invoke(src, `file:///eq905-bang-${name}.clw`, 7, 14));
+            assert.strictEqual(scope(scopes, 'This procedure').insertLine, 6);
+        });
     }
 
     test('bug-pin: a literal in a PROGRAM\'s global data → Global goes before that declaration', () => {
