@@ -127,6 +127,10 @@ const SELF_PARAMETER = /^\(\s*([A-Za-z_][\w:]*)\s+SELF\s*[,)]/i;
  * prototype in file order; any other body of that name is the module-level class's. An
  * interface method (`Class.Interface.Method`) is not declared in the class body, so it goes
  * to the local class whenever there is one.
+ *
+ * Limit: only prototypes written in the class body itself are seen. A local class whose
+ * method prototypes come from an INCLUDE inside its body declares nothing as far as this
+ * scan can tell, so its bodies read as not local.
  */
 export function scanSourceForImplementations(source: string): ImplementationEntry[] {
     const entries: ImplementationEntry[] = [];

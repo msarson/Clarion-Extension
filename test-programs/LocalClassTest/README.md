@@ -20,7 +20,7 @@ Twenty-four builds, about a minute. Run on Clarion 10 (10.0.12567) only.
 - **A module-level class and a local class may share a name** (warning `Label duplicated, second used`). A body below the procedure goes to the local class only for a method that class declares, and only the first such body: a method the local class does not declare, and a second body of one it does, are the module-level class's and do not see the procedure's locals. A module-level body placed above the procedure builds when the local class does not declare that method, and is `Ambiguous label` when it does.
 - **A procedure's label may hold a colon** (`Fn:Co PROCEDURE`), as the help's *Declaration and Statement Labels* page says of labels in general.
 
-Together: a method body belongs to the nearest procedure above it, in the same file, whose data section declares a class of that name with that method, one body per prototype. That is the rule `scanSourceForImplementations` (`server/src/utils/ProjectContentsIndex.ts`) follows. It does not track a class declared in a method's data section.
+Together: a method body belongs to the nearest procedure above it, in the same file, whose data section declares a class of that name with that method, one body per prototype. That is the rule `scanSourceForImplementations` (`server/src/utils/ProjectContentsIndex.ts`) follows. It does not track a class declared in a method's data section, and it does not see method prototypes that a local class takes from an INCLUDE inside its body (their bodies read as not local).
 
 ## Traps
 
