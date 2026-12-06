@@ -946,9 +946,17 @@ export class FileRelationshipGraph {
      * file - the PROGRAM of the modules that include it (resolveProgramViaIncluders).
      */
     public getProgramFor(filePath: string): string | undefined {
-        return this.getProgramFile(filePath)
-            ?? this.programViaIncludedShim(filePath)
+        return this.getModuleProgram(filePath)
             ?? this.resolveProgramViaIncluders(filePath);
+    }
+
+    /**
+     * #893: the PROGRAM a module belongs to: its own MEMBER edge or, one hop, the MEMBER of a shim
+     * it INCLUDEs. Unlike getProgramFor it does not walk up to the files that include this one, so
+     * a class header or TYPE file has no PROGRAM here.
+     */
+    public getModuleProgram(modulePath: string): string | undefined {
+        return this.getProgramFile(modulePath) ?? this.programViaIncludedShim(modulePath);
     }
 
     /**
@@ -985,8 +993,7 @@ export class FileRelationshipGraph {
                 const key = this.normalizePath(includer);
                 if (visited.has(key)) continue;
                 visited.add(key);
-                const program = this.getProgramFile(includer)
-                    ?? this.programViaIncludedShim(includer)
+                const program = this.getModuleProgram(includer)
                     ?? (this.getMemberFiles(includer).length > 0 ? includer : undefined);
                 if (program) programs.set(this.normalizePath(program), program);
                 else queue.push(includer);
@@ -1011,7 +1018,7 @@ export class FileRelationshipGraph {
                 const key = this.normalizePath(includer);
                 if (visited.has(key)) continue;
                 visited.add(key);
-                if (this.getProgramFile(includer) ?? this.programViaIncludedShim(includer)) continue;
+                if (this.getModuleProgram(includer)) continue;
                 if (this.getMemberFiles(includer).length > 0) programs.set(key, includer);
                 else queue.push(includer);
             }
@@ -1046,7 +1053,7 @@ export class FileRelationshipGraph {
         // A shim-headed module (`INCLUDE('member.clw')` holding the MEMBER) has no MEMBER edge of
         // its own; without the shim lookup it had no PROGRAM here, so a prototype INCLUDEd by that
         // PROGRAM answered `false` and was dropped in favour of a stale copy the graph never saw.
-        const programOf = (f: string): string | undefined => this.getProgramFile(f) ?? this.programViaIncludedShim(f);
+        const programOf = (f: string): string | undefined => this.getModuleProgram(f);
         const program = programOf(from);
         const belongsHere = (f: string): boolean =>
             f === from || (program !== undefined && (f === program || programOf(f) === program));

@@ -419,7 +419,7 @@ export class ScopeTypeIndexService {
         const graph = FileRelationshipGraph.getInstance();
         if (!graph.isBuilt) return null;
         const fsPath = decodeURIComponent(fileUri.replace(/^file:\/\/\//i, '')).replace(/\//g, '\\');
-        const programFsPath = graph.getProgramFile(fsPath) ?? graph.programViaIncludedShim(fsPath);
+        const programFsPath = graph.getModuleProgram(fsPath);
         if (programFsPath) {
             const programUri = 'file:///' + programFsPath.replace(/\\/g, '/');
             if (programUri.toLowerCase() !== fileUri.toLowerCase()) return this.loadGlobalScopeFromProgramFile(programUri);
@@ -455,7 +455,7 @@ export class ScopeTypeIndexService {
             .replace(/\//g, '\\');
 
         // A shim-headed module's program is the shim's (#867), as for a scanned file.
-        const programFsPath = graph.getProgramFile(docFsPath) ?? graph.programViaIncludedShim(docFsPath);
+        const programFsPath = graph.getModuleProgram(docFsPath);
         if (programFsPath) {
             const programUri = 'file:///' + programFsPath.replace(/\\/g, '/');
             // Self-MEMBER edge case (cursor file MEMBERs itself) — fall back to
