@@ -16,9 +16,14 @@ import { setServerInitialized } from '../serverState';
  * recorded (#864), so the Outline's display text can change without moving any lookup.
  *
  * Each case runs twice: against the real symbols, and against symbols whose display names are
- * rewritten. Both must give the same answer. The cases pin the results from before the change,
- * and all of them passed then too: `_clarionVarName` carried every match, so the display-text
- * parsing never decided one. The change removes it rather than fixing a result.
+ * rewritten. Both must give the same answer. All of them passed before the change too:
+ * `_clarionVarName` carried every match, so the display-text parsing never decided one, and the
+ * change removes it rather than fixing a result. The real-symbol runs pin those results; the
+ * rewritten runs are what prove the lookup no longer reads display text.
+ *
+ * One difference is not visible in a result: an unlabelled control whose text is its keyword
+ * (`TOOLBAR`, `TEXT`) no longer matches a same-named local by display name. The old code matched
+ * it and then discarded it, so the second fixture puts the controls before the locals.
  */
 
 const LINES = [
@@ -81,6 +86,33 @@ const CASES: [string, string | undefined, number | null][] = [
     ['DoIt', undefined, null],
 ];
 
+/** Unlabelled controls named by their keyword, declared before the same-named locals. */
+const CONTROLS_FIRST = [
+    '  PROGRAM',                                            // 0
+    '  MAP',                                                // 1
+    '  END',                                                // 2
+    '  CODE',                                               // 3
+    'Work PROCEDURE()',                                     // 4
+    "Win        WINDOW('w'),AT(0,0,100,100)",               // 5
+    '             TOOLBAR,AT(0,0,100,20),USE(?Tb)',         // 6
+    '             END',                                     // 7
+    '             TEXT,AT(1,30,50,10),USE(?Memo)',          // 8
+    '           END',                                       // 9
+    'Toolbar    LONG',                                      // 10
+    'Text       LONG',                                      // 11
+    '  CODE',                                               // 12
+    '  Toolbar = Text',                                     // 13
+];
+const CONTROLS_FIRST_CASES: [string, string | undefined, number | null][] = [
+    ['Toolbar', undefined, 10],
+    ['Text', undefined, 11],
+];
+
+const FIXTURES: { name: string; lines: string[]; codeLine: number; cases: [string, string | undefined, number | null][] }[] = [
+    { name: 'locals', lines: LINES, codeLine: CODE_LINE, cases: CASES },
+    { name: 'controls first', lines: CONTROLS_FIRST, codeLine: 13, cases: CONTROLS_FIRST_CASES },
+];
+
 suite('#908 local-variable lookup reads the recorded label, not the display text', () => {
     let original: ClarionDocumentSymbolProvider['provideDocumentSymbols'];
     let n = 0;
@@ -95,12 +127,12 @@ suite('#908 local-variable lookup reads the recorded label, not the display text
         TokenCache.getInstance().clearAllTokens();
     });
 
-    const lookup = (word: string, qualified: string | undefined): number | null => {
+    const lookup = (lines: string[], codeLine: number, word: string, qualified: string | undefined): number | null => {
         // A fresh document each time: the service memoizes symbol trees by token array.
-        const doc = TextDocument.create(`file:///c:/test908/local${n++}.clw`, 'clarion', 1, LINES.join('\r\n'));
+        const doc = TextDocument.create(`file:///c:/test908/local${n++}.clw`, 'clarion', 1, lines.join('\r\n'));
         const cache = TokenCache.getInstance();
         const tokens = cache.getTokens(doc);
-        const scope = TokenHelper.getInnermostScopeAtLine(tokens, CODE_LINE);
+        const scope = TokenHelper.getInnermostScopeAtLine(tokens, codeLine);
         assert.ok(scope, 'no scope at the CODE line');
         const service = new SymbolFinderService(cache, new ScopeAnalyzer(cache, SolutionManager.getInstance()));
         const result = service.findLocalVariable(word, tokens, scope, doc, qualified);
@@ -121,14 +153,16 @@ suite('#908 local-variable lookup reads the recorded label, not the display text
         };
     };
 
-    for (const [word, qualified, line] of CASES) {
-        const what = qualified ?? word;
-        test(`${what} -> ${line ?? 'not a local'}`, () => {
-            assert.strictEqual(lookup(word, qualified), line);
-        });
-        test(`${what} -> ${line ?? 'not a local'}, display names rewritten`, () => {
-            decorateNames();
-            assert.strictEqual(lookup(word, qualified), line);
-        });
+    for (const fixture of FIXTURES) {
+        for (const [word, qualified, line] of fixture.cases) {
+            const what = `${fixture.name}: ${qualified ?? word} -> ${line ?? 'not a local'}`;
+            test(what, () => {
+                assert.strictEqual(lookup(fixture.lines, fixture.codeLine, word, qualified), line);
+            });
+            test(`${what}, display names rewritten`, () => {
+                decorateNames();
+                assert.strictEqual(lookup(fixture.lines, fixture.codeLine, word, qualified), line);
+            });
+        }
     }
 });

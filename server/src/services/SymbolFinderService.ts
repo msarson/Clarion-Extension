@@ -528,6 +528,9 @@ export class SymbolFinderService {
         // the control Structure token and no data label for this name, discard the match
         // so the declaration scan below binds the real variable — otherwise the control
         // (which has no type) shadows it and hover renders type UNKNOWN.
+        // Since #908 findVariableInSymbol matches recorded labels only, and an unlabelled
+        // control records none, so this no longer fires for such a control; it stays as a
+        // guard should a control ever be matched again.
         let varSymbolIsControl = false;
         if (rawVarSymbol !== null && bareSearch) {
             const nameLower = searchText.toLowerCase();
