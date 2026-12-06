@@ -18,6 +18,7 @@ All notable changes to the Clarion Extension are documented here.
 - **A `!` inside a string no longer cuts a declaration short.** `Bang STRING(5),NAME('a!b'),PRIVATE` lost everything after the `!` in hover, the outline and completion, and a one-line structure with such a string left its class open to the end of the file. [#898](https://github.com/msarson/Clarion-Extension/pull/898) @geircodes
 - **An interface method's prototype is looked up in its own interface only.** For a `Class.Interface.Method` implementation whose interface is in an INCLUDE file, an interface ending with `END ! comment` or with `.` let the lookup run on and pick a prototype of the next interface. [#906](https://github.com/msarson/Clarion-Extension/issues/906)
 - **Find All References searches the right project when two projects have a file of the same name.** For a procedure prototyped in the PROGRAM's MAP, a global used in a MEMBER module, or a local class, the search could run over the other project's files, listing its same-named symbols and missing real uses. [#894](https://github.com/msarson/Clarion-Extension/issues/894)
+- **A module that takes its MEMBER from an INCLUDEd file is treated as a module of its program everywhere.** Find All References on its own MAP procedures, module data and local classes searched the wrong files; completion left out the program's MAP procedures; signature help, a sibling module's variables, the include check and overload selection could not see the program. [#893](https://github.com/msarson/Clarion-Extension/issues/893)
 
 #### Diagnostics
 
