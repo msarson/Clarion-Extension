@@ -396,7 +396,8 @@ export class WordCompletionProvider {
         graph.ensureNoSolutionGraphForDocument(document);
         const currentPath = decodeURIComponent(document.uri.replace(/^file:\/\/\//i, '')).replace(/\//g, '\\');
         // #893: the same module → PROGRAM lookup the globals use, so a module that takes its
-        // MEMBER from an INCLUDEd shim finds its PROGRAM here too.
+        // MEMBER from an INCLUDEd shim finds its PROGRAM here too. Its token walk also follows a
+        // shim INCLUDEd by a shim (up to MAX_SHIM_HOPS); the graph lookups elsewhere go one hop.
         const programPath = this.resolveProgramViaMember(tokens, currentPath, graph);
 
         if (programPath) {

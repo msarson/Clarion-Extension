@@ -1527,7 +1527,8 @@ export class ReferencesProvider {
         if (graph.isBuilt) {
             const docFsPath = decodeURIComponent(document.uri.replace(/^file:\/\/\//i, ''))
                 .replace(/\//g, '\\');
-            const programFsPath = graph.getProgramFile(docFsPath);
+            // #893: through a MEMBER shim too, as every module → PROGRAM lookup here does.
+            const programFsPath = graph.getModuleProgram(docFsPath);
             if (programFsPath) {
                 const programUri = 'file:///' + programFsPath.replace(/\\/g, '/');
                 const programTokens = this.getTokensForUri(programUri);
@@ -3889,7 +3890,8 @@ export class ReferencesProvider {
             const tokens = this.getTokensForUri(uri);
             if (tokens.some(t => t.type === TokenType.ClarionDocument && t.value.toUpperCase() === 'MEMBER')) return true;
             // #893: a module headed by an INCLUDEd shim (`INCLUDE('member.clw')`) has no MEMBER
-            // token of its own; the graph records the MEMBER edge on the shim.
+            // token of its own; the graph records the MEMBER edge on the shim, so such a module is
+            // recognised only once the graph is built (before that it reads as it did before #893).
             const graph = FileRelationshipGraph.getInstance();
             return graph.isBuilt &&
                 graph.getModuleProgram(decodeURIComponent(uri.replace(/^file:\/\/\//i, '')).replace(/\//g, '\\')) !== undefined;
