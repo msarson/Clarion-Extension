@@ -156,9 +156,10 @@ export class ProjectContentsTree {
     private parents = new WeakMap<ViewNode, ViewNode>();
     private drawn = new WeakMap<ViewNode, string | undefined>();
     /**
-     * What the source said holds each file (#914), by the file's normalised path; an empty list
-     * is a file no project holds. A cursor resting where no expanded project has a row looks
-     * its file up on every move, and the source's answer is a request to the server.
+     * The projects the source said hold each file (#914), by the file's normalised path. A
+     * cursor resting where no expanded project has a row looks its file up on every move, and
+     * the source's answer is a request to the server. A file no project holds is not kept: it
+     * can join a project nobody has expanded, and no notice says so.
      */
     private owners = new Map<string, string[]>();
     /** Moves on whenever the owners are forgotten: an answer asked for before is not kept. */
@@ -273,8 +274,11 @@ export class ProjectContentsTree {
      * an expanded owner that found nothing settles it. A file no project lists, and a line above
      * a file's first entry, find nothing.
      *
-     * Which projects list a file is the source's to say, and is asked once per file: the answer
-     * is kept, "none" included, until a change notice or a solution with other projects.
+     * Which projects list a file is the source's to say. An answer that names a project is kept
+     * until a change notice or a solution with other projects; "none" is asked again each time.
+     *
+     * A change notice for the project while it is fetched drops the answer on its way. The
+     * project is then fetched once more, since nothing brings the follower back for this move.
      *
      * Nothing is found before the view has listed its projects: that is roots()'s to do, and
      * doing it here would hide a solution's arrival from solutionChanged().
@@ -297,7 +301,9 @@ export class ProjectContentsTree {
             }
             // The answer is for the solution it was asked of, and the source may not know yet.
             if (solution !== this.solutionAge || !holders) return undefined;
-            if (age === this.ownersAge) this.owners.set(file, holders);
+            // A notice during the ask may have changed who holds the file. This answer still
+            // serves this lookup, where the worst it can do is fetch a project without the file.
+            if (age === this.ownersAge && holders.length) this.owners.set(file, holders);
             // A project expanded while the source was asked has rows now.
             const since = this.inExpanded(file, line);
             if (since) return since;
@@ -310,7 +316,12 @@ export class ProjectContentsTree {
         const owner = owners[0];
         if (!owner || owners.some(state => state.rows)) return undefined;
         const key = owner.node.projectKey!;
+        const solution = this.solutionAge;
+        const generation = owner.generation;
         await this.children(owner.node);
+        // A change notice for this project overtook its answer: once more, and only once.
+        const overtaken = !owner.rows && owner.generation !== generation;
+        if (overtaken && solution === this.solutionAge && this.states.get(key) === owner) await this.children(owner.node);
         // Only kept rows are the ones the view will be given: an indexing answer has none, and
         // a solution that changed meanwhile has dropped this project's state altogether.
         if (this.states.get(key) !== owner || !owner.rows) return undefined;
