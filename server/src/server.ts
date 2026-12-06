@@ -95,6 +95,7 @@ import { DocumentLinkProvider } from './providers/DocumentLinkProvider';
 import { MemberLocatorService } from './services/MemberLocatorService';
 import { CrossFileCache } from './providers/hover/CrossFileCache';
 import { LoggingConfig } from '../../common/LoggingConfig';
+import { PROJECT_CONTENTS_CHANGED, PROJECT_CONTENTS_REQUEST, ProjectContentsParams, ProjectContentsResult } from '../../common/projectContents';
 import { SymbolFinderService } from './services/SymbolFinderService';
 import { ReferenceIndex } from './services/ReferenceIndex';
 import { ScopeAnalyzer } from './utils/ScopeAnalyzer';
@@ -1569,8 +1570,33 @@ function revalidateRelatedDocuments(changedDocument: TextDocument, tokens: Token
 // changed file immediately; revalidate open documents once, debounced (a
 // regeneration touches hundreds of files — one sweep, not one per event).
 let watchedFilesRevalidateTimer: ReturnType<typeof setTimeout> | undefined;
+
+// #910 — the Procedures and Classes view's lists. The service is imported lazily, like the
+// declaration index it reads, so neither loads before the initialize reply; its notices go out
+// from here. Every event below reaches it through this, in the order the events arrived.
+async function projectContentsService() {
+    const { ProjectContentsService } = await import('./solution/ProjectContentsService');
+    const service = ProjectContentsService.getInstance();
+    service.onChanged ??= (projectPath: string) => {
+        const params: ProjectContentsParams = { projectPath };
+        connection.sendNotification(PROJECT_CONTENTS_CHANGED, params);
+    };
+    return service;
+}
+type ProjectContentsServiceInstance = Awaited<ReturnType<typeof projectContentsService>>;
+function tellProjectContents(act: (service: ProjectContentsServiceInstance) => void): void {
+    projectContentsService().then(act).catch(err =>
+        logger.error(`❌ [#910] project contents: ${err instanceof Error ? err.message : String(err)}`));
+}
+
+connection.onRequest(PROJECT_CONTENTS_REQUEST, async (params: ProjectContentsParams): Promise<ProjectContentsResult> => {
+    return (await projectContentsService()).request(params?.projectPath ?? '');
+});
+
 connection.onDidChangeWatchedFiles(params => {
     try {
+        // #910: a source file changed outside the editor may add or remove a procedure.
+        tellProjectContents(service => { for (const change of params.changes) service.fileChanged(change.uri); });
         let evicted = 0;
         for (const change of params.changes) {
             // Open documents are authoritative via their live buffer/version —
@@ -2052,6 +2078,9 @@ documents.onDidSave(event => {
             return;
         }
         
+        // #910: the lists are read from disk, so a save is when an edit can change them.
+        tellProjectContents(service => service.fileChanged(uri));
+
         // Ensure tokens are up-to-date
         logger.info(`🔍 [CRITICAL] Refreshing tokens for saved document: ${uri}`);
         try {
@@ -2117,6 +2146,7 @@ let solutionAnnounced = false;
 connection.onNotification('clarion/solutionPending', (params: { solutionFilePath?: string }) => {
     solutionAnnounced = true;
     startupBackgroundActive = true;
+    tellProjectContents(service => service.solutionPending()); // #910: the lists answer `indexing` from here
     perfLogger.perf("Phase: clarion/solutionPending received", {
         since_module_load_ms: Date.now() - serverModuleLoadedAt,
         solution: params?.solutionFilePath ? path.basename(params.solutionFilePath) : '(unnamed)'
@@ -2142,6 +2172,9 @@ connection.onNotification('clarion/updatePaths', async (params: {
 }) => {
     const startTime = performance.now();
     logger.info(`🕒 Starting solution initialization`);
+    // #910: until this load ends the project lists answer `indexing`; the `finally` below ends it
+    // on every way out, with a solution or without one.
+    tellProjectContents(service => service.solutionPending());
     
     try {
         // Update server settings
@@ -2436,6 +2469,8 @@ connection.onNotification('clarion/updatePaths', async (params: {
                 sdiPipelineReady = true;
                 deferredAsyncDocs.clear();
                 lastValidatedVersions.clear();
+                // #910: a class listed before this point sat at its first method; it can now sit at its declaration.
+                tellProjectContents(service => service.declarationIndexReady());
 
                 // #290/#294: the automatic CodeLens precompute is GONE. Even scoped to open
                 // documents, it ran a project-wide reference scan PER LENS (a large generated
@@ -2701,6 +2736,10 @@ connection.onNotification('clarion/updatePaths', async (params: {
                 projects: []
             };
         }
+    } finally {
+        // #910: the projects are whatever this load left. Lists built for the solution, install
+        // or redirection before it are dropped, and every project a client asked about is compared.
+        tellProjectContents(service => service.solutionLoaded());
     }
 });
 
@@ -2739,6 +2778,8 @@ const projectConstantsCoalescer = new TrailingCoalescer(500, async () => {
 
     // Rebuild the file relationship graph — the project file list may have changed.
     const graphFiles = await rebuildFileRelationshipGraph('constants-change', true);
+    // #910: the projects' source lists were just read again; a file added to or removed from one changes its list.
+    tellProjectContents(service => service.projectFilesChanged());
 
     // One doc at a time — same discipline as the startup revalidation chain.
     let docCount = 0;
@@ -2776,6 +2817,7 @@ connection.onNotification('clarion/updateSourceEncoding', (params: { encoding?: 
     TokenCache.getInstance().clearAllTokens();
     bumpCrossFileEpoch();
     lastValidatedVersions.clear();
+    tellProjectContents(service => service.reset()); // #910: the names in memory were decoded with the old encoding
 });
 
 connection.onNotification('clarion/updateDiagnosticSettings', async (params: FeatureFlagParams) => {
@@ -3076,6 +3118,7 @@ connection.onRequest('clarion/removeSourceFile', async (params: { projectGuid: s
             // Rebuild the solution to reflect the changes
             try {
                 globalSolution = await buildClarionSolution();
+                tellProjectContents(service => service.solutionLoaded()); // #910
                 logger.info(`✅ Solution rebuilt successfully after removing source file`);
             } catch (buildError: any) {
                 logger.error(`❌ Error rebuilding solution after removing source file: ${buildError.message || buildError}`);
@@ -3117,6 +3160,7 @@ connection.onRequest('clarion/addSourceFile', async (params: { projectGuid: stri
             // Rebuild the solution to reflect the changes
             try {
                 globalSolution = await buildClarionSolution();
+                tellProjectContents(service => service.solutionLoaded()); // #910
                 logger.info(`✅ Solution rebuilt successfully after adding source file`);
             } catch (buildError: any) {
                 logger.error(`❌ Error rebuilding solution after adding source file: ${buildError.message || buildError}`);
@@ -3180,6 +3224,7 @@ connection.onRequest('clarion/addModuleWithProcedure', async (params: {
         if (result.success) {
             try {
                 globalSolution = await buildClarionSolution();
+                tellProjectContents(service => service.solutionLoaded()); // #910
             } catch (buildError: any) {
                 logger.error(`❌ Error rebuilding solution after addModuleWithProcedure: ${buildError.message || buildError}`);
             }

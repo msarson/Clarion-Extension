@@ -72,8 +72,7 @@ suite('ProjectContentsService (#910)', () => {
         const service = new ProjectContentsService({
             index,
             findClassDeclaration: (name) => declared.get(name.toLowerCase()),
-            // Long enough that only flush() runs a pass: a test that sees one notice for two
-            // changes has seen them gathered, not two passes that happened to agree.
+            // Long enough that only flush() runs a pass.
             debounceMs: 60_000,
         });
         service.onChanged = p => notified.push(p);
@@ -343,6 +342,65 @@ suite('ProjectContentsService (#910)', () => {
             service.solutionLoaded();
             await service.flush();
             assert.deepStrictEqual(notified, [cwproj]);
+        });
+    });
+
+    // The server only forwards: these pin that each event still reaches the service. What the
+    // service does with it is tested above.
+    suite('the server forwards its events', () => {
+        const src = fs.readFileSync(path.join(__dirname, '..', '..', '..', '..', 'server', 'src', 'server.ts'), 'utf8');
+        const between = (from: string, to: string) => {
+            const start = src.indexOf(from);
+            assert.ok(start >= 0, `server.ts has ${from}`);
+            const end = src.indexOf(to, start + from.length);
+            assert.ok(end > start, `server.ts has ${to} after ${from}`);
+            return src.slice(start, end);
+        };
+
+        test('the request is answered by the service', () => {
+            assert.match(between('connection.onRequest(PROJECT_CONTENTS_REQUEST', 'connection.onDidChangeWatchedFiles('), /\.request\(params\?\.projectPath/);
+        });
+
+        test('the notice is sent under the shared name', () => {
+            assert.match(between('async function projectContentsService()', 'connection.onRequest(PROJECT_CONTENTS_REQUEST'),
+                /sendNotification\(PROJECT_CONTENTS_CHANGED, params\)/);
+        });
+
+        test('a save', () => {
+            assert.match(between('documents.onDidSave(', 'documents.onDidClose('), /service\.fileChanged\(uri\)/);
+        });
+
+        test('a watched-file change', () => {
+            assert.match(between('connection.onDidChangeWatchedFiles(', 'function '), /service\.fileChanged\(change\.uri\)/);
+        });
+
+        test('a project file change, after the source lists are read again', () => {
+            const pass = between('const projectConstantsCoalescer', "connection.onNotification('clarion/updateSourceEncoding'");
+            assert.ok(pass.indexOf('service.projectFilesChanged()') > pass.indexOf("rebuildFileRelationshipGraph('constants-change', true)"));
+        });
+
+        test('a solution load: pending when it starts, loaded on every way out', () => {
+            assert.match(between("connection.onNotification('clarion/solutionPending'", "connection.onNotification('clarion/updatePaths'"),
+                /service\.solutionPending\(\)/);
+            const load = between("connection.onNotification('clarion/updatePaths'", 'async function rebuildFileRelationshipGraph');
+            assert.ok(load.indexOf('service.solutionPending()') < load.indexOf('try {'), 'pending before the load begins');
+            assert.match(load, /\} finally \{[^}]*service\.solutionLoaded\(\)/);
+        });
+
+        test('each solution rebuild after a project edit', () => {
+            const rebuilds = between("connection.onRequest('clarion/getSolutionTree'", 'connection.onShutdown(')
+                .split('globalSolution = await buildClarionSolution();').slice(1);
+            assert.strictEqual(rebuilds.length, 3, 'remove a source file, add one, add a module with a procedure');
+            for (const after of rebuilds) assert.match(after.slice(0, 120), /service\.solutionLoaded\(\)/);
+        });
+
+        test('the declaration index becoming ready', () => {
+            assert.match(between('sdiPipelineReady = true;', 'await buildFileRelationshipGraph()'), /service\.declarationIndexReady\(\)/);
+        });
+
+        test('a source encoding change', () => {
+            assert.match(between("connection.onNotification('clarion/updateSourceEncoding'", "connection.onNotification('clarion/updateDiagnosticSettings'"),
+                /service\.reset\(\)/);
         });
     });
 

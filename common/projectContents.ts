@@ -7,9 +7,12 @@
 export const PROJECT_CONTENTS_REQUEST = 'clarion/projectContents';
 
 /**
- * Notification, params {@link ProjectContentsParams}: a project's list changed. Sent when its
- * scan finishes after an `indexing` answer, or one of its files is saved or changed on disk;
- * not sent when nothing in the list moved.
+ * Notification, params {@link ProjectContentsParams}: a project's list changed. Sent for a
+ * project that was asked about, with the path it was asked with, when the answer would differ
+ * from the last one given: after an `indexing` answer once the solution has loaded, and after a
+ * file of the project is saved or changed on disk, a project file changes, the solution is
+ * loaded again, or the declaration index is built (a class moves to its declaration). Not sent
+ * when nothing in the list moved.
  */
 export const PROJECT_CONTENTS_CHANGED = 'clarion/projectContentsChanged';
 
