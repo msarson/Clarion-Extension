@@ -11,6 +11,8 @@
  * - Branch keywords reset termination: ELSE/ELSIF (IF), OF/OROF/ELSE (CASE)
  * - EXECUTE has no branch keywords: each statement in it is a branch (#808)
  * - Top-level RETURN (outside any structure) always terminates the procedure
+ * - A line in an OMIT/COMPILE block that does not compile is not code (#874); a RETURN in a
+ *   block whose condition is not decided ends nothing, since a build may leave it out
  */
 
 import { Range } from 'vscode-languageserver/node';
@@ -18,6 +20,7 @@ import { TextDocument } from 'vscode-languageserver-textdocument';
 import { Token, TokenType } from '../tokenizer/TokenTypes';
 import { TokenCache } from '../TokenCache';
 import { isBareExecutionMarker } from '../utils/ExecutionMarker';
+import { inactiveCodeTest, undecidedCodeTest } from '../utils/ConditionalIncludes';
 import LoggerManager from '../logger';
 
 const logger = LoggerManager.getLogger("UnreachableCodeProvider");
@@ -36,8 +39,18 @@ export class UnreachableCodeProvider {
 
             const structure = TokenCache.getInstance().getStructure(document);
 
-            const lines = document.getText().split(/\r?\n/);
+            const text = document.getText();
+            const lines = text.split(/\r?\n/);
             const ranges: Range[] = [];
+
+            // #874: which lines are in an OMIT/COMPILE block that does not compile (an unconditional
+            // OMIT, or a condition decided from the EQUATEs and project switches, #270), and which
+            // are in one whose condition is not decided. Shared with the diagnostics' reading.
+            const filePath = /^file:/i.test(document.uri)
+                ? decodeURIComponent(document.uri.replace(/^file:\/\/\/?/i, '')).replace(/\//g, '\\')
+                : null;
+            const notCompiled = inactiveCodeTest(filePath, text);
+            const undecided = undecidedCodeTest(filePath, text);
 
             // #445 — true iff a physical line ends with a `|` continuation marker,
             // so the NEXT line continues its statement rather than starting one.
@@ -109,7 +122,24 @@ export class UnreachableCodeProvider {
                 const structureStack: Array<{structure: Token, terminated: boolean}> = [];
 
                 // Scan from CODE marker to procedure end
+                // Remove the structures that end on a line.
+                const popEnded = (lineNum: number) => {
+                    const endsOnLine = structureStack.filter(s => s.structure.finishesAt === lineNum);
+                    if (endsOnLine.length > 0) {
+                        logger.info(`Line ${lineNum}: ${endsOnLine.length} structure(s) end here, popping from stack`);
+                        structureStack.splice(structureStack.findIndex(s => s.structure.finishesAt === lineNum), endsOnLine.length);
+                    }
+                };
+
                 for (let lineNum = codeToken.line + 1; lineNum <= procEnd; lineNum++) {
+                    // #874: a line that does not compile is not code: no structure, branch or
+                    // terminator is read from it and it is never greyed. A structure written in an
+                    // OMIT body pairs inside it (#873), so the stack around the block is unchanged.
+                    if (notCompiled(lineNum)) {
+                        popEnded(lineNum);
+                        continue;
+                    }
+
                     const lineTokens = tokensByLine.get(lineNum) || [];
 
                     // Check if this line starts a ROUTINE (ROUTINEs are always reachable)
@@ -222,7 +252,9 @@ export class UnreachableCodeProvider {
                     // #445 — skipped on a continuation line for the same reason: any
                     // RETURN/EXIT/HALT text there belongs to the statement that began
                     // on an earlier line and was already accounted for there.
-                    const terminator = isContinuationLine ? undefined : lineTokens.find(t =>
+                    // #874: nor in a block whose condition is not decided: a build that leaves the
+                    // block out runs the code after it, so it cannot be called unreachable.
+                    const terminator = isContinuationLine || undecided(lineNum) ? undefined : lineTokens.find(t =>
                         t.type === TokenType.Keyword &&
                         /^(RETURN|EXIT|HALT)$/i.test(t.value)
                     );
@@ -290,12 +322,7 @@ export class UnreachableCodeProvider {
 
                     // Check if any structures END on this line
                     // This must happen after terminator processing so single-line structures can be properly cleaned up
-                    const endsOnLine = structureStack.filter(s => s.structure.finishesAt === lineNum);
-                    if (endsOnLine.length > 0) {
-                        logger.info(`Line ${lineNum}: ${endsOnLine.length} structure(s) end here, popping from stack`);
-                        // Remove structures that end on this line
-                        structureStack.splice(structureStack.findIndex(s => s.structure.finishesAt === lineNum), endsOnLine.length);
-                    }
+                    popEnded(lineNum);
                 }
             }
 

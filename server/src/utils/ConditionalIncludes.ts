@@ -132,11 +132,13 @@ interface Decision {
     lines: Set<number>;
     /** Every line in a block that does not compile, as inclusive [first, last] pairs in order. */
     code: number[];
+    /** #874: every line in a block whose condition is not decided, in the same form. */
+    undecided: number[];
 }
 const resultCache = new Map<string, Decision & { length: number; hash: string; deps: Map<string, number> }>();
 const hashOf = (text: string) => crypto.createHash('md5').update(text).digest('hex');
 const RESULT_CACHE_MAX = 2000;
-const NOTHING_INACTIVE: Decision = { lines: new Set(), code: [] };
+const NOTHING_INACTIVE: Decision = { lines: new Set(), code: [], undecided: [] };
 
 export function inactiveIncludeLines(filePath: string | null, text: string): Set<number> {
     return decide(filePath, text).lines;
@@ -149,7 +151,19 @@ export function inactiveIncludeLines(filePath: string | null, text: string): Set
  * for a file with no OMIT or COMPILE.
  */
 export function inactiveCodeTest(filePath: string | null, text: string): (line: number) => boolean {
-    const code = decide(filePath, text).code;
+    return inRuns(decide(filePath, text).code);
+}
+
+/**
+ * #874 — whether a line sits in a COMPILE/OMIT block whose condition cannot be decided: it is read
+ * as code, but a build may leave it out. Same reading and cache as `inactiveCodeTest`.
+ */
+export function undecidedCodeTest(filePath: string | null, text: string): (line: number) => boolean {
+    return inRuns(decide(filePath, text).undecided);
+}
+
+/** A test for membership of inclusive [first, last] line runs, in order. */
+function inRuns(code: number[]): (line: number) => boolean {
     if (code.length === 0) return () => false;
     return line => {
         // The last pair starting at or before the line.
@@ -189,14 +203,19 @@ function decide(filePath: string | null, text: string): Decision {
     });
     const lines = new Set(scan.includes.filter(i => !i.active).map(i => i.line));
     // Held as runs, not a line set: a module can hold thousands of lines that do not compile.
-    const code: number[] = [];
-    for (let line = 0; line < textLines.length; line++) {
-        if (!scan.isInactive(line)) continue;
-        if (code.length > 0 && code[code.length - 1] === line - 1) code[code.length - 1] = line;
-        else code.push(line, line);
-    }
+    const runsOf = (test: (line: number) => boolean) => {
+        const runs: number[] = [];
+        for (let line = 0; line < textLines.length; line++) {
+            if (!test(line)) continue;
+            if (runs.length > 0 && runs[runs.length - 1] === line - 1) runs[runs.length - 1] = line;
+            else runs.push(line, line);
+        }
+        return runs;
+    };
+    const code = runsOf(line => scan.isInactive(line));
+    const undecided = runsOf(line => scan.isUndecided(line));
     if (askedProject) for (const [f, m] of project.deps) deps.set(f, m);
-    const decision = { lines, code };
+    const decision = { lines, code, undecided };
     if (key !== undefined) {
         resultCache.delete(key);
         resultCache.set(key, { length: text.length, hash, deps, ...decision });

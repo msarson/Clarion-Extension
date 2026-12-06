@@ -39,6 +39,8 @@ export interface ConditionalScan {
     equates: Map<string, number>;
     /** Whether a line is in a block decided not to compile. */
     isInactive(line: number): boolean;
+    /** #874: whether a line is in a block whose condition is not decided (read as compiled). */
+    isUndecided(line: number): boolean;
 }
 
 const NAME = '[A-Za-z_][A-Za-z0-9_:]*';
@@ -132,6 +134,7 @@ export function scanConditionalCompile(lines: string[], context: ConditionalCont
     };
     const includes: ConditionalScan['includes'] = [];
     const inactive = new Uint8Array(lines.length);
+    const undecided = new Uint8Array(lines.length);
     // Open blocks, innermost last; `omits` when decided not to compile, `undecided` when not decided.
     const stack: { terminator: string; omits: boolean; undecided: boolean }[] = [];
     const omitting = () => stack.length > 0 && stack[stack.length - 1].omits;
@@ -157,6 +160,7 @@ export function scanConditionalCompile(lines: string[], context: ConditionalCont
         const open = stack[stack.length - 1];
         const live = code(text);
         const uncertain = stack.some(s => s.undecided);
+        if (uncertain) undecided[line] = 1;
         const directive = DIRECTIVE.exec(live);
         if (directive) {
             const isCompile = directive[1].toUpperCase() === 'COMPILE';
@@ -211,7 +215,8 @@ export function scanConditionalCompile(lines: string[], context: ConditionalCont
             includes,
             get equates() { if (!read) { read = true; readPending(); } return equates; },
             isInactive: line => inactive[line] === 1,
+            isUndecided: line => undecided[line] === 1,
         };
     }
-    return { includes, equates, isInactive: line => inactive[line] === 1 };
+    return { includes, equates, isInactive: line => inactive[line] === 1, isUndecided: line => undecided[line] === 1 };
 }
