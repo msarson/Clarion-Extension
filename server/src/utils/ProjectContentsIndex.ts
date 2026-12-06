@@ -40,7 +40,7 @@ export const PROJECT_CONTENTS_CACHE_FAMILY = 'projectcontents';
 const BATCH_SIZE = 64;
 
 /** One implemented procedure or method: where its `PROCEDURE` line is. */
-export interface ProjectContentsEntry {
+export interface IndexedEntry {
     name: string;
     filePath: string;
     /** 0-based line number */
@@ -56,11 +56,11 @@ export interface ProjectContentsEntry {
  * is one entry per owning procedure, never merged with its namesakes; a class that is not local
  * is one entry per name, whatever files implement it.
  */
-export interface ProjectContentsClass {
+export interface IndexedClass {
     name: string;
-    methods: ProjectContentsEntry[];
+    methods: IndexedEntry[];
     /** The procedure whose data section declares the class; absent when it is not local to one. */
-    localTo?: ProjectContentsEntry;
+    localTo?: IndexedEntry;
     /**
      * #910 — where a local class's CLASS line is (0-based), in its procedure's file. Present
      * exactly when `localTo` is: the scan passes that line. A class that is not local may be
@@ -70,9 +70,9 @@ export interface ProjectContentsClass {
 }
 
 /** Sorted by name without regard to case; a class's methods likewise. */
-export interface ProjectContents {
-    procedures: ProjectContentsEntry[];
-    classes: ProjectContentsClass[];
+export interface IndexedProjectContents {
+    procedures: IndexedEntry[];
+    classes: IndexedClass[];
 }
 
 /** One implementation found in a file, as cached: the file's path is the cache key. */
@@ -112,7 +112,7 @@ interface ProjectState {
     dirty: Set<string>;
     /** False until the first build has loaded the disk cache and checked every file. */
     loaded: boolean;
-    contents: ProjectContents | null;
+    contents: IndexedProjectContents | null;
 }
 
 // `Name PROCEDURE(Class SELF, ...)`: a method implemented without the class in its label.
@@ -207,7 +207,7 @@ function byName<T extends { name: string }>(items: T[]): T[] {
 export class ProjectContentsIndex {
     private static instance: ProjectContentsIndex;
     private projects: Map<string, ProjectState> = new Map();
-    private pending: Map<string, Promise<ProjectContents>> = new Map();
+    private pending: Map<string, Promise<IndexedProjectContents>> = new Map();
 
     /** Stats of the most recent build (for the perf line, the measurements and the tests). */
     public lastBuildStats: { files: number; scanned: number; reusedFromDisk: number; ms: number } | null = null;
@@ -232,7 +232,7 @@ export class ProjectContentsIndex {
      * has no such project. The project's source list is read on the first ask and again
      * after invalidateProject.
      */
-    async getProjectContents(projectPath: string): Promise<ProjectContents | null> {
+    async getProjectContents(projectPath: string): Promise<IndexedProjectContents | null> {
         const wanted = toFsPath(projectPath).toLowerCase();
         const project = SolutionManager.getInstance()?.solution?.projects
             ?.find(p => ProjectContentsIndex.projectFileOf(p).toLowerCase() === wanted);
@@ -256,7 +256,7 @@ export class ProjectContentsIndex {
      * first ask for a key and kept until invalidateProject; a later ask with nothing
      * invalidated is answered from memory, and concurrent asks share one build.
      */
-    async getContentsForFiles(projectKey: string, files: string[]): Promise<ProjectContents> {
+    async getContentsForFiles(projectKey: string, files: string[]): Promise<IndexedProjectContents> {
         const k = projectKey.toLowerCase();
         const inFlight = this.pending.get(k);
         if (inFlight) return inFlight;
@@ -277,7 +277,7 @@ export class ProjectContentsIndex {
         }
 
         const building = state;
-        const build: Promise<ProjectContents> = this.build(building).finally(() => {
+        const build: Promise<IndexedProjectContents> = this.build(building).finally(() => {
             if (this.pending.get(k) === build) this.pending.delete(k);
         });
         this.pending.set(k, build);
@@ -313,7 +313,7 @@ export class ProjectContentsIndex {
         this.pending.clear();
     }
 
-    private async build(state: ProjectState): Promise<ProjectContents> {
+    private async build(state: ProjectState): Promise<IndexedProjectContents> {
         const start = Date.now();
         const first = !state.loaded;
         const disk = first ? await this.loadDiskCache(state.key) : null;
@@ -370,15 +370,15 @@ export class ProjectContentsIndex {
         return state.contents;
     }
 
-    private compose(state: ProjectState): ProjectContents {
-        const procedures: ProjectContentsEntry[] = [];
-        const classes = new Map<string, ProjectContentsClass>();
+    private compose(state: ProjectState): IndexedProjectContents {
+        const procedures: IndexedEntry[] = [];
+        const classes = new Map<string, IndexedClass>();
         for (const filePath of state.files) {
             const entries = state.byFile.get(filePath.toLowerCase())?.entries ?? [];
             const procedureAt = new Map<number, ImplementationEntry>();
             for (const entry of entries) if (entry.className === undefined) procedureAt.set(entry.line, entry);
             for (const entry of entries) {
-                const item: ProjectContentsEntry = { name: entry.name, filePath, line: entry.line };
+                const item: IndexedEntry = { name: entry.name, filePath, line: entry.line };
                 if (entry.className === undefined) { procedures.push(item); continue; }
                 // Clarion labels are case-insensitive: one class, in its first spelling. A class
                 // local to a procedure is its own entry, apart from every namesake.
