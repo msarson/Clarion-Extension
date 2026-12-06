@@ -1,4 +1,6 @@
-import { commands, window, window as vscodeWindow, workspace, ExtensionContext, TreeView } from 'vscode';
+import { commands, window, window as vscodeWindow, workspace, ExtensionContext, TreeView, Range, Uri } from 'vscode';
+import { ProjectContentsViewProvider } from './ProjectContentsViewProvider';
+import { OPEN_ENTRY_COMMAND, PROJECT_CONTENTS_VIEW_ID } from './ProjectContentsTree';
 import { SolutionTreeDataProvider } from '../SolutionTreeDataProvider';
 import { StructureViewProvider } from './StructureViewProvider';
 import { StatusViewProvider } from '../StatusViewProvider';
@@ -17,6 +19,7 @@ let globalStructureView: TreeView<any> | undefined;
 let globalStructureProvider: StructureViewProvider | undefined;
 let globalStatusView: TreeView<any> | undefined;
 let globalStatusProvider: StatusViewProvider | undefined;
+let globalProjectContentsProvider: ProjectContentsViewProvider | undefined;
 
 /**
  * Safely refreshes the solution tree view without re-creating it
@@ -212,6 +215,32 @@ export async function createStatusView(
     };
     
     return { statusView: view, provider };
+}
+
+/**
+ * Creates the Procedures and Classes view (#911): each project's procedures and classes, fetched
+ * from the server when the project is expanded. Call after createSolutionTreeView.
+ */
+export function createProjectContentsView(context: ExtensionContext): ProjectContentsViewProvider {
+    if (globalProjectContentsProvider) return globalProjectContentsProvider;
+    const provider = new ProjectContentsViewProvider();
+    context.subscriptions.push(
+        vscodeWindow.createTreeView(PROJECT_CONTENTS_VIEW_ID, { treeDataProvider: provider, showCollapseAll: true }),
+        commands.registerCommand(OPEN_ENTRY_COMMAND, (filePath: string, line: number) =>
+            vscodeWindow.showTextDocument(Uri.file(filePath), { selection: new Range(line, 0, line, 0) }))
+    );
+    // The Solution View repaints whenever the solution it shows may have moved; this view starts
+    // again only when the projects themselves differ.
+    if (globalSolutionProvider) {
+        context.subscriptions.push(globalSolutionProvider.onDidChangeTreeData(() => provider.solutionChanged()));
+    }
+    globalProjectContentsProvider = provider;
+    return provider;
+}
+
+/** `clarion/projectContentsChanged` (#910): one project's list changed. */
+export function projectContentsChanged(projectPath: string): void {
+    globalProjectContentsProvider?.projectChanged(projectPath);
 }
 
 /** The Solution page follows the solution it shows (#792; it replaced the Actions pane, #794). */

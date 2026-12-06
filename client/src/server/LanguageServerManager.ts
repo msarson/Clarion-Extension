@@ -4,6 +4,8 @@ import { LanguageClient, LanguageClientOptions, ServerOptions, TransportKind, Er
 import { globalSettings, globalSolutionFile } from '../globals';
 import { setLanguageClient, getClientReadyPromise } from '../LanguageClientManager';
 import { StructureViewProvider } from '../views/StructureViewProvider';
+import { projectContentsChanged } from '../views/ViewManager';
+import { PROJECT_CONTENTS_CHANGED, ProjectContentsParams } from '../../../common/projectContents';
 import LoggerManager from '../utils/LoggerManager';
 import * as path from 'path';
 import { attributeEditLinksFeature, trustAttributeEditLinks } from '../hover/AttributeEditCommand';
@@ -187,6 +189,11 @@ export async function startLanguageServer(
             if (structureViewProvider) {
                 structureViewProvider.refresh();
             }
+        });
+
+        // #911: a project's procedures and classes changed; the view repaints that project only.
+        client.onNotification(PROJECT_CONTENTS_CHANGED, (params: ProjectContentsParams) => {
+            if (params?.projectPath) projectContentsChanged(params.projectPath);
         });
 
         // Make the editor re-ask for document links once the server says they are ready

@@ -174,6 +174,17 @@ suite('Procedures and Classes view (#911)', () => {
         assert.deepStrictEqual(labels(await tree.children(project(tree, 'Alpha'))), ['Classes', 'Procedures']);
     });
 
+    test('projects still waiting for an answer are the ones to ask again when the solution settles', async () => {
+        source.answers.set(ALPHA, { status: 'indexing', procedures: [], classes: [] });
+        source.answers.set(BETA, ready({ procedures: [entry('Main', 'main.clw', 3)] }));
+        tree.roots();
+        assert.deepStrictEqual(tree.unsettled(), [], 'a project nobody opened is not waiting');
+        await tree.children(project(tree, 'Alpha'));
+        await tree.children(project(tree, 'beta'));
+        await tree.children(project(tree, 'gamma')); // the request fails
+        assert.deepStrictEqual(labels(tree.unsettled()).sort(), ['Alpha', 'gamma']);
+    });
+
     test('a different solution starts again; the same one keeps what was fetched', async () => {
         source.answers.set(ALPHA, BOTH);
         await tree.children(project(tree, 'Alpha'));

@@ -34,7 +34,7 @@ import { ProjectPropertiesEditorProvider } from './project/ProjectPropertiesEdit
 import { SolutionPanel } from './solution/SolutionPanel';
 import { registerMapModuleCommands } from './commands/MapModuleCommands';
 import { registerDebugCommands } from './commands/DebugCommands';
-import { createSolutionTreeView, createStructureView, refreshSolutionPage } from './views/ViewManager';
+import { createSolutionTreeView, createStructureView, createProjectContentsView, refreshSolutionPage } from './views/ViewManager';
 import { registerLanguageFeatures } from './providers/LanguageFeatureManager';
 import * as SolutionOpener from './solution/SolutionOpener';
 import { showClarionQuickOpen } from './navigation/QuickOpenProvider';
@@ -253,6 +253,8 @@ export async function activate(context: ExtensionContext): Promise<void> {
     treeView = solutionTreeResult.treeView;
     solutionTreeDataProvider = solutionTreeResult.provider;
     context.subscriptions.push(treeView);
+
+    createProjectContentsView(context); // #911
 
     const structureViewResult = await createStructureView(context, structureView, structureViewProvider);
     structureView = structureViewResult.structureView;

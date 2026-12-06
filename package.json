@@ -239,6 +239,12 @@
           "icon": "images/sv57x57.png"
         },
         {
+          "id": "clarionProjectContentsView",
+          "name": "Procedures and Classes",
+          "icon": "symbol-class",
+          "when": "clarion.solutionOpen"
+        },
+        {
           "id": "clarionStructureView",
           "name": "Structure",
           "icon": "symbol-structure"

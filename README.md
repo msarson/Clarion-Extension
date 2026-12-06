@@ -25,6 +25,7 @@ Works in the current file with no solution open; opens out across files when a s
 - Reference counts above every procedure, method, class and routine, exact once the index is warm.
 - Rename across the workspace, document highlight, workspace symbol search, and chained access such as `SELF.Order.RangeList.Init` resolved through CLASS, QUEUE and GROUP types.
 - Call hierarchy (Shift+Alt+H) for procedures, methods and routines, in both directions.
+- A Procedures and Classes view beside the Solution View: each project's classes, with their methods, and its procedures, one click from the source.
 - Hover on a keyword that only makes sense in context: an `END` or a period says which structure it closes and links back to it; `ELSE`, `ELSIF`, `OF` and `OROF` say which IF or CASE they belong to.
 - In a solution with several projects, a name is resolved through the redirection of the project that compiles the file you are in.
 - [Navigation in detail](docs/features/navigation.md)
