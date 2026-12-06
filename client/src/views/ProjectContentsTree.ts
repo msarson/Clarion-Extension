@@ -214,6 +214,10 @@ export class ProjectContentsTree {
         return rows;
     }
 
+    projectOf(_node: ViewNode): ViewNode | undefined { return undefined; }
+    drew(_project: ViewNode): void {}
+    stale(_project: ViewNode): boolean { return false; }
+
     /** The row above this one; a project row has none. */
     parentOf(node: ViewNode): ViewNode | undefined {
         return this.parents.get(node);

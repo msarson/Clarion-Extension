@@ -154,6 +154,40 @@ suite('Procedures and Classes view follows the editor (#914)', () => {
         });
     });
 
+    test('before the view has listed any project, nothing is found and the tree is not started behind its back', async () => {
+        const fresh = new ProjectContentsTree(source);
+        assert.strictEqual(await fresh.locate(SRC + 'beta.clw', 15), undefined);
+        assert.deepStrictEqual(source.asked, []);
+        assert.strictEqual(fresh.solutionChanged(), true, 'the projects are still news to the view');
+    });
+
+    test('an expanded project that lists the file settles it: no second project is fetched for the same file', async () => {
+        await open('Alpha'); // lists shared.clw and has no entry in it
+        source.asked = [];
+        assert.strictEqual(await tree.locate(SRC + 'shared.clw', 8), undefined);
+        assert.deepStrictEqual(source.asked, []);
+    });
+
+    test('a solution that changes while a project is being fetched finds nothing in the old rows', async () => {
+        const fetch = source.fetch.bind(source);
+        source.fetch = async projectPath => {
+            source.projects = () => [{ name: 'Beta', projectPath: BETA }];
+            tree.solutionChanged();
+            return fetch(projectPath);
+        };
+        assert.strictEqual(await tree.locate(SRC + 'beta.clw', 15), undefined);
+    });
+
+    test('a project fetched for the cursor has counts its row was not drawn with, until it is drawn again', async () => {
+        const beta = tree.roots().find(n => n.label === 'Beta')!;
+        tree.drew(beta);
+        const found = (await tree.locate(SRC + 'beta.clw', 15))!;
+        assert.strictEqual(tree.projectOf(found), beta);
+        assert.strictEqual(tree.stale(beta), true);
+        tree.drew(beta);
+        assert.strictEqual(tree.stale(beta), false);
+    });
+
     test('a change notice forgets the old rows: the row found afterwards is a new one', async () => {
         await open('Alpha');
         const before = await tree.locate(SRC + 'orders.clw', 40);
@@ -266,6 +300,24 @@ suite('Procedures and Classes view follows the editor (#914)', () => {
             follower.moved(SRC + 'orders.clw', 40);
             await settle();
             assert.deepStrictEqual(host.shown, []);
+        });
+
+        test('a reveal that fails is tried once more, with the row looked up again', async () => {
+            let calls = 0;
+            const reveal = host.reveal.bind(host);
+            host.reveal = async node => { if (++calls === 1) throw new Error('rows replaced'); return reveal(node); };
+            follower.moved(SRC + 'orders.clw', 40);
+            await settle();
+            assert.strictEqual(calls, 2);
+            assert.deepStrictEqual(host.shown, ['Alpha > Procedures > BrowseOrders']);
+        });
+
+        test('a reveal that keeps failing is tried twice and no more', async () => {
+            let calls = 0;
+            host.reveal = async () => { calls++; throw new Error('rows replaced'); };
+            follower.moved(SRC + 'orders.clw', 40);
+            await settle();
+            assert.strictEqual(calls, 2);
         });
 
         test('nothing is revealed after it is disposed', async () => {
