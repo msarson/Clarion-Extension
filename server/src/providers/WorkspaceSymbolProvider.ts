@@ -1,9 +1,9 @@
-import { SymbolInformation, SymbolKind } from 'vscode-languageserver-types';
+import { SymbolInformation } from 'vscode-languageserver-types';
 import * as path from 'path';
 import * as fs from 'fs';
 import { TokenCache } from '../TokenCache';
 import { SolutionManager } from '../solution/solutionManager';
-import { ClarionDocumentSymbolProvider, ClarionDocumentSymbol } from './ClarionDocumentSymbolProvider';
+import { ClarionDocumentSymbolProvider, ClarionDocumentSymbol, symbolLabel } from './ClarionDocumentSymbolProvider';
 import { TextDocument } from 'vscode-languageserver-textdocument';
 import { ClarionTokenizer } from '../ClarionTokenizer';
 import { CancellationToken } from 'vscode-languageserver';
@@ -17,15 +17,6 @@ logger.setLevel("error");
 
 /** Outline grouping nodes, and the parts of a VIEW: nothing Ctrl+T should list. */
 const GROUPING_NODE = /^(?:MAP$|MODULE\b|PROJECT\b|JOIN\b)/i;
-
-/** Kinds whose display text starts with the label: `Label ( LONG p )`, `Label (Routine)`, `Label KEY(...)`. */
-const LABEL_FIRST_KINDS: SymbolKind[] = [SymbolKind.Function, SymbolKind.Method, SymbolKind.Key];
-
-/**
- * An INDEX has the KEY's display shape, `Label INDEX(...)`, but kind Field, which a
- * VIEW's `PROJECT(...)` also has, so it is matched by shape rather than by kind.
- */
-const INDEX_SHAPE = /^\S+ INDEX\(/i;
 
 /**
  * Provides Workspace Symbol Search (Ctrl+T) — returns SymbolInformation[] for
@@ -129,17 +120,16 @@ export class WorkspaceSymbolProvider {
     }
 
     /**
-     * #859 — the label a symbol is searched and listed by. A symbol's own name is the
-     * Outline's display text (`GROUP (Label),PRE(X)`, `Label LONG`, `Label ( LONG p )`).
-     * A window control has no label, so it keeps its text. Returns undefined for a
+     * #859 — the label a symbol is searched and listed by: the label the symbol provider
+     * recorded (#864), since a symbol's own name is the Outline's display text
+     * (`GROUP (Label),PRE(X)`, `Label LONG`, `Label ( LONG p )`). A symbol without a label,
+     * such as a window control, keeps its text. Returns undefined for a
      * grouping node, which is not listed. (No "Functions" or "Methods" containers are
      * produced any more, so those names are real procedures and are listed.)
      */
     private labelOf(sym: ClarionDocumentSymbol): string | undefined {
-        if (sym._clarionVarName) return sym._clarionVarName;
-        if (LABEL_FIRST_KINDS.includes(sym.kind) || INDEX_SHAPE.test(sym.name)) {
-            return /^[^\s(]+/.exec(sym.name)?.[0];
-        }
+        const label = symbolLabel(sym);
+        if (label !== undefined) return label;
         return GROUPING_NODE.test(sym.name) ? undefined : sym.name;
     }
 

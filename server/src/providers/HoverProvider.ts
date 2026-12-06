@@ -4,7 +4,7 @@ import { TextDocument } from 'vscode-languageserver-textdocument';
 import LoggerManager from '../logger';
 import { ClarionTokenizer, Token, TokenType } from '../ClarionTokenizer';
 import { TokenCache } from '../TokenCache';
-import { ClarionDocumentSymbolProvider } from './ClarionDocumentSymbolProvider';
+import { ClarionDocumentSymbolProvider, symbolLabel } from './ClarionDocumentSymbolProvider';
 import { TokenHelper } from '../utils/TokenHelper';
 import { resolveViaProjectRedirection } from '../utils/RedirectionResolution';
 import { findSectionLocation } from '../utils/SectionLocator';
@@ -623,8 +623,8 @@ export class HoverProvider {
             }
             // Check if this is a variable symbol (SymbolKind.Variable = 13)
             else if (child.kind === 13) {
-                // Use _clarionVarName if available (more reliable), otherwise extract from name
-                const varName = (child as any)._clarionVarName || child.name.match(/^([^\s]+)/)?.[1] || child.name;
+                // The recorded label (#864); a WINDOW control mapped to Variable has none.
+                const varName = symbolLabel(child) ?? child.name;
                 
                 logger.info(`  PREFIX-CHECK: Checking child: varName="${varName}", _isPartOfStructure=${!!(child as any)._isPartOfStructure}, _possibleReferences=${(child as any)._possibleReferences ? JSON.stringify((child as any)._possibleReferences) : 'undefined'}`);
                 

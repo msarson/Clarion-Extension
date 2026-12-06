@@ -38,6 +38,13 @@ export interface ClarionDocumentSymbol extends DocumentSymbol {
     _clarionType?: string;  // Just the data type (e.g., "long", "string(20)")
     _clarionDeclaration?: string;  // Complete declaration with attributes
     _clarionVarName?: string;
+    /**
+     * #864: the declaration's label as the source writes it (`Cust`, `ByName`, `MyClass.Init`,
+     * `MyRoutine`), set on every symbol that has one. Undefined for a symbol without a label: a
+     * MAP, MODULE, PROJECT or JOIN, an unlabelled structure, a window control. Read it through
+     * symbolLabel() rather than parsing `name`, which is display text.
+     */
+    _symbolLabel?: string;
     _isPartOfStructure?: boolean;
     _structurePrefix?: string;
     _structureName?: string;
@@ -53,6 +60,15 @@ export interface ClarionDocumentSymbol extends DocumentSymbol {
     
     // Override children to use our type
     children?: ClarionDocumentSymbol[];
+}
+
+/**
+ * #864: a document symbol's label, or undefined when it has none. Hover, F12 and Ctrl+T all
+ * read a symbol's label here, so they agree, and a change to the Outline's display text cannot
+ * break them.
+ */
+export function symbolLabel(sym: DocumentSymbol): string | undefined {
+    return (sym as ClarionDocumentSymbol)._symbolLabel;
 }
 
 const ClarionSymbolKind = {
@@ -706,6 +722,7 @@ export class ClarionDocumentSymbolProvider {
                 }
 
                 routineSymbol._clarionVarName = routineName;
+                routineSymbol._symbolLabel = routineName;
                 routineSymbol._clarionType = 'ROUTINE';
 
                 // Mark special routines
@@ -1174,6 +1191,7 @@ export class ClarionDocumentSymbolProvider {
         // resolution has the same data as variable symbols without re-parsing tokens.
         if (labelName) {
             structureSymbol._clarionVarName = labelName;
+            structureSymbol._symbolLabel = labelName;
             // CLASS, QUEUE and GROUP may carry an optional base/type arg: CLASS(Base)
             if (upperValue === "CLASS" || upperValue === "QUEUE" || upperValue === "GROUP") {
                 const sameLineAfter = (tokensByLine.get(line) ?? []).filter(t => t.start > token.start);
@@ -1252,6 +1270,7 @@ export class ClarionDocumentSymbolProvider {
                         this.getTokenRange(tokens, childToken.line, childToken.line),
                         []
                     );
+                    if (keyLabel) keySymbol._symbolLabel = prev.value;
                     structureSymbol.children!.push(keySymbol);
                 }
                 // Add RECORD as container - FIXED: Don't manually create
@@ -1510,6 +1529,12 @@ export class ClarionDocumentSymbolProvider {
         const procedureSymbol = this.createProcedureSymbol(
             tokens, displayName, classMatch, line, finishesAt ?? line, token.subType || subType
         );
+        // The label the display name starts with: `Class.Method` for an implementation.
+        if (procedureName !== "UnnamedProcedure") {
+            procedureSymbol._symbolLabel =
+                token.subType === TokenType.MethodImplementation || subType === TokenType.MethodImplementation
+                    ? procedureName : methodName;
+        }
 
         // For method implementations, mark the symbol
         if (token.subType === TokenType.MethodImplementation || subType === TokenType.MethodImplementation) {
@@ -1758,6 +1783,8 @@ export class ClarionDocumentSymbolProvider {
             this.getTokenRange(tokens, line, line),
             []
         );
+
+        if (token.label) procedureDefSymbol._symbolLabel = token.label;
 
         // Mark method declarations
         if (token.subType === TokenType.MethodDeclaration) {
@@ -2189,7 +2216,8 @@ export class ClarionDocumentSymbolProvider {
             variableSymbol._clarionType = fullType; // Just the type (e.g., "long", "string(20)")
             variableSymbol._clarionDeclaration = fullDeclaration; // Complete declaration with attributes
             variableSymbol._clarionVarName = variableName;
-            
+            variableSymbol._symbolLabel = variableName;
+
             // Use the prefix directly from the token if available
             if (prevToken && prevToken.structurePrefix) {
                 // If the token already has a prefix, use it directly

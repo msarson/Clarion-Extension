@@ -8,7 +8,7 @@ import { Location, Position, Range, DocumentSymbol } from 'vscode-languageserver
 import { TextDocument } from 'vscode-languageserver-textdocument';
 import { Token, TokenType } from '../ClarionTokenizer';
 import { TokenHelper } from './TokenHelper';
-import { ClarionDocumentSymbolProvider } from '../providers/ClarionDocumentSymbolProvider';
+import { ClarionDocumentSymbolProvider, symbolLabel } from '../providers/ClarionDocumentSymbolProvider';
 import LoggerManager from '../logger';
 import { findLabelQualifiedMember } from './LabelQualifiedMember';
 
@@ -178,8 +178,7 @@ export class SymbolDefinitionResolver {
         for (const symbol of symbols) {
             // Check if this symbol is at the given line
             if (symbol.range.start.line === line) {
-                const symbolVarName = (symbol as any)._clarionVarName || symbol.name.match(/^([^\s]+)/)?.[1] || symbol.name;
-                if (symbolVarName.toUpperCase() === varName.toUpperCase()) {
+                if (symbolLabel(symbol)?.toUpperCase() === varName.toUpperCase()) {
                     return symbol;
                 }
             }
