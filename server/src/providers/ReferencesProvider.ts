@@ -1657,13 +1657,14 @@ export class ReferencesProvider {
         const graph = FileRelationshipGraph.getInstance();
         this.trace({
             frg_built: String(graph.isBuilt),
-            frg_program_of_doc: graph.isBuilt ? path.basename(graph.getProgramFile(docFsPath) ?? '') : '',
+            frg_program_of_doc: graph.isBuilt ? path.basename(graph.getModuleProgram(docFsPath) ?? '') : '',
             frg_member_edges_of_doc: graph.isBuilt ? graph.getMemberFiles(docFsPath).length : -1,
         });
         if (graph.isBuilt) {
             // (1) MEMBER siblings: files sharing the same PROGRAM('main') parent.
             // Include the PROGRAM file itself — its global CODE can hold callers.
-            const programFile = graph.getProgramFile(docFsPath);
+            // #893: a module headed by an INCLUDEd shim reaches its PROGRAM through the shim.
+            const programFile = graph.getModuleProgram(docFsPath);
             if (programFile) {
                 files.add('file:///' + programFile);
                 for (const memberFsPath of graph.getMemberFiles(programFile)) {
@@ -1708,6 +1709,11 @@ export class ReferencesProvider {
                 for (const e of byBasename) {
                     files.add('file:///' + e.fromFile);
                     files.add('file:///' + e.toFile); // the winning copy — its global CODE can hold callers
+                    // #893: an edge from a MEMBER shim; the modules are the files that INCLUDE it
+                    // (one hop, as getMemberFiles).
+                    for (const includer of graph.getIncludingFiles(e.fromFile)) {
+                        files.add('file:///' + includer);
+                    }
                 }
                 logger.info(`[FRG] getLocalClassSearchFiles: widened to ${files.size} file(s) via basename-matched MEMBER edges`);
                 this.trace({ files_source: 'frg-family-basename' });
@@ -3606,7 +3612,7 @@ export class ReferencesProvider {
             } else {
                 if (isMember && !isProcDecl && graph.isBuilt) {
                     const declaringPath = decodeURIComponent(symbolInfo.location.uri.replace(/^file:\/\/\//i, '')).replace(/\//g, '\\');
-                    const programFile = graph.getProgramFile(declaringPath);
+                    const programFile = graph.getModuleProgram(declaringPath); // #893: also through an INCLUDEd shim
                     if (programFile) {
                         const siblingMemberUris = graph.getMemberFiles(programFile)
                             .map(memberFile => fsPathToUri(memberFile.replace(/\//g, '\\')));
@@ -3881,7 +3887,12 @@ export class ReferencesProvider {
     private isMemberFile(uri: string): boolean {
         try {
             const tokens = this.getTokensForUri(uri);
-            return tokens.some(t => t.type === TokenType.ClarionDocument && t.value.toUpperCase() === 'MEMBER');
+            if (tokens.some(t => t.type === TokenType.ClarionDocument && t.value.toUpperCase() === 'MEMBER')) return true;
+            // #893: a module headed by an INCLUDEd shim (`INCLUDE('member.clw')`) has no MEMBER
+            // token of its own; the graph records the MEMBER edge on the shim.
+            const graph = FileRelationshipGraph.getInstance();
+            return graph.isBuilt &&
+                graph.getModuleProgram(decodeURIComponent(uri.replace(/^file:\/\/\//i, '')).replace(/\//g, '\\')) !== undefined;
         } catch {
             return false;
         }
