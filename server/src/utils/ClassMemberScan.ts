@@ -95,7 +95,7 @@ export interface MemberEnumItem {
 
 /**
  * The attributes of a member or prototype declaration: the parts after its type, split at the
- * commas outside parentheses, trimmed, as written. The first part, skipped, is the type with
+ * commas outside parentheses, trimmed, as written but with string contents blanked. The first part, skipped, is the type with
  * its parameter list (and the label, when the declaration has one), so a member or parameter
  * named Private is no attribute. String contents are blanked and the comment dropped first, so
  * neither `NAME('x|private')` nor `! PRIVATE` names one, and a `!` inside a string starts no
