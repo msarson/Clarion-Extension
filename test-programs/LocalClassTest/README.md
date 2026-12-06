@@ -1,0 +1,28 @@
+# LocalClassTest — which procedure owns a locally declared class's methods
+
+Issue #909. The project contents index lists a class declared in a procedure's data section under that procedure, so it has to know which procedure a `Class.Method` body belongs to. The Language Reference's *CLASS (object declaration)* page says the methods of such a class (Local Derived Methods) "must be defined within the same source module as the procedure within which the CLASS is declared and must immediately follow the procedure". This project asks the compiler what it actually accepts.
+
+`run.js` builds one small program per case with MSBuild and the Clarion targets, one at a time, and prints what built against what it expects (exit 0 when every case matches):
+
+```
+node test-programs/LocalClassTest/run.js --clarion=<Clarion install root>
+```
+
+Sixteen builds, well under a minute. Run on Clarion 10 (10.0.12567) only.
+
+## What the compiler says
+
+- **The help's form builds**, and a local class does not have to be derived.
+- **A method placed after another procedure still belongs to the procedure that declares its class.** It builds there and sees that procedure's local variables; the other procedure's locals are `Unknown identifier`. The same holds after a module-level class's method. So the compiler is looser than "must immediately follow", and a method is not owned by whatever procedure happens to be above it.
+- **Two procedures may each declare a class of the same name** when each one's methods come before the next declaration. Declaring the second before the first's methods are defined gives `Label duplicated, second used` and then `Ambiguous label` on the methods.
+- **`Run PROCEDURE(Loc SELF)`**, the form with a bare label and the class as a first parameter named SELF, is accepted for a local class (also after another procedure) and for a module-level one.
+- **A class may be declared in a local method's data section**, and its own methods see the outer procedure's locals.
+
+Together: a method body belongs to the nearest procedure above it, in the same file, whose data section declares a class of that name. That is the rule `scanSourceForImplementations` (`server/src/utils/ProjectContentsIndex.ts`) follows. It does not track a class declared in a method's data section.
+
+## Traps
+
+- One build at a time, and one directory per case: parallel builds collide in the linker, and a reused project returns stale object files.
+- Sources must be CRLF; with LF the compiler reads the whole file as one line.
+- Run it with Node directly or from PowerShell, not through Git Bash, which rewrites `/t:build`.
+- A control case that must fail is included: without it a harness that never fails would prove nothing.

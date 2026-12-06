@@ -609,7 +609,10 @@ export function scanSourceForProcedures(
                     lineContent: t
                 };
                 results.push(found);
-                // #909 — its data section starts here; a method's own is not tracked.
+                // #909 — its data section starts here. Limit: a method's own data section is
+                // not tracked. The compiler does accept a class declared there
+                // (test-programs/LocalClassTest, classInMethodData), so such a class reads as
+                // not local to any procedure.
                 if (options.implementationsOnly) dataOwner = found.kind === 'procedure' ? found : null;
                 continue;
             }
