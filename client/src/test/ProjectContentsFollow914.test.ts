@@ -1,0 +1,294 @@
+import * as assert from 'assert';
+import * as fs from 'fs';
+import * as path from 'path';
+import { ProjectContentsResult } from '../../../common/projectContents';
+import { EditorFollower, FollowHost, ProjectContentsSource, ProjectContentsTree, ViewNode } from '../views/ProjectContentsTree';
+
+/**
+ * #914 - the Procedures and Classes view follows the active editor: the row for the procedure,
+ * method or module-level class the cursor is in. Tested as plain data, with no server or editor.
+ */
+const ALPHA = 'C:\\Work\\Alpha\\Alpha.cwproj';
+const BETA = 'C:\\Work\\Beta\\Beta.cwproj';
+const SRC = 'C:\\Work\\Src\\';
+
+const entry = (name: string, file: string, line: number) => ({ name, filePath: SRC + file, line });
+const ready = (over: Partial<ProjectContentsResult>): ProjectContentsResult =>
+    ({ status: 'ready', procedures: [], classes: [], ...over });
+
+/** orders.clw: two procedures, the first with a class of its own; invoice.inc/.clw: a module-level class. */
+const ALPHA_ROWS = ready({
+    procedures: [
+        {
+            ...entry('BrowseOrders', 'orders.clw', 40),
+            classes: [{ ...entry('ThisWindow', 'orders.clw', 45), methods: [entry('Init', 'orders.clw', 120), entry('Kill', 'orders.clw', 160)] }]
+        },
+        entry('UpdateOrder', 'orders.clw', 300)
+    ],
+    classes: [{ ...entry('InvoiceWriter', 'invoice.inc', 7), methods: [entry('Close', 'invoice.clw', 60), entry('Open', 'invoice.clw', 22)] }]
+});
+const BETA_ROWS = ready({ procedures: [entry('Main', 'beta.clw', 10), entry('Shared', 'shared.clw', 5)] });
+
+class StubSource implements ProjectContentsSource {
+    public asked: string[] = [];
+    public answers = new Map<string, ProjectContentsResult>([[ALPHA, ALPHA_ROWS], [BETA, BETA_ROWS]]);
+    public files = new Map<string, string[]>([
+        [ALPHA, ['orders.clw', 'invoice.clw', 'shared.clw']],
+        [BETA, ['beta.clw', 'shared.clw']]
+    ]);
+    projects() { return [{ name: 'Beta', projectPath: BETA }, { name: 'Alpha', projectPath: ALPHA }]; }
+    async fetch(projectPath: string): Promise<ProjectContentsResult> {
+        this.asked.push(projectPath);
+        return this.answers.get(projectPath)!;
+    }
+    ownersOf(filePath: string): string[] {
+        const name = filePath.replace(/^.*[\\/]/, '').toLowerCase();
+        return [...this.files].filter(([, list]) => list.includes(name)).map(([project]) => project);
+    }
+}
+
+/** "Alpha > Procedures > BrowseOrders": the row and everything above it. */
+const trail = (tree: ProjectContentsTree, node: ViewNode | undefined): string => {
+    const labels: string[] = [];
+    for (let at = node; at; at = tree.parentOf(at)) labels.unshift(at.label);
+    return labels.join(' > ');
+};
+
+suite('Procedures and Classes view follows the editor (#914)', () => {
+    let source: StubSource;
+    let tree: ProjectContentsTree;
+    const open = async (name: string) => tree.children(tree.roots().find(n => n.label === name)!);
+    const at = async (file: string, line: number) => trail(tree, await tree.locate(SRC + file, line));
+
+    setup(() => {
+        source = new StubSource();
+        tree = new ProjectContentsTree(source);
+        tree.roots();
+    });
+
+    suite('in a project already expanded', () => {
+        setup(async () => { await open('Alpha'); source.asked = []; });
+
+        test('the cursor on a procedure line finds that procedure', async () => {
+            assert.strictEqual(await at('orders.clw', 40), 'Alpha > Procedures > BrowseOrders');
+        });
+
+        test('the cursor inside a procedure finds the nearest one above', async () => {
+            assert.strictEqual(await at('orders.clw', 299), 'Alpha > Procedures > BrowseOrders > ThisWindow > Kill');
+            assert.strictEqual(await at('orders.clw', 300), 'Alpha > Procedures > UpdateOrder');
+            assert.strictEqual(await at('orders.clw', 9999), 'Alpha > Procedures > UpdateOrder');
+        });
+
+        test("a class declared in a procedure does not claim the procedure's own code", async () => {
+            // Line 45 is the CLASS line; the procedure's code runs on below it to the first method body.
+            assert.strictEqual(await at('orders.clw', 45), 'Alpha > Procedures > BrowseOrders');
+            assert.strictEqual(await at('orders.clw', 119), 'Alpha > Procedures > BrowseOrders');
+        });
+
+        test('the cursor inside a method body finds the method, under its class', async () => {
+            assert.strictEqual(await at('orders.clw', 130), 'Alpha > Procedures > BrowseOrders > ThisWindow > Init');
+            assert.strictEqual(await at('invoice.clw', 30), 'Alpha > Classes > InvoiceWriter > Open');
+            assert.strictEqual(await at('invoice.clw', 60), 'Alpha > Classes > InvoiceWriter > Close');
+        });
+
+        test('the cursor in a module-level class declaration finds the class', async () => {
+            assert.strictEqual(await at('invoice.inc', 12), 'Alpha > Classes > InvoiceWriter');
+        });
+
+        test('above the first entry of a file there is nothing to find', async () => {
+            assert.strictEqual(await tree.locate(SRC + 'orders.clw', 39), undefined);
+            assert.strictEqual(await tree.locate(SRC + 'invoice.inc', 6), undefined);
+        });
+
+        test('the file is matched whatever its case and slashes', async () => {
+            assert.strictEqual(trail(tree, await tree.locate('c:/work/src/ORDERS.CLW', 40)), 'Alpha > Procedures > BrowseOrders');
+        });
+
+        test('nothing is asked of the server for a file an expanded project lists', async () => {
+            await at('orders.clw', 130);
+            assert.deepStrictEqual(source.asked, []);
+        });
+
+        test('a file both projects compile is found in the one already expanded', async () => {
+            await open('Beta');
+            source.asked = [];
+            assert.strictEqual(await at('shared.clw', 8), 'Beta > Shared');
+            assert.deepStrictEqual(source.asked, []);
+        });
+    });
+
+    suite('in a project not yet expanded', () => {
+        test('the project that lists the file is fetched, and only that one', async () => {
+            assert.strictEqual(await at('beta.clw', 15), 'Beta > Main');
+            assert.deepStrictEqual(source.asked, [BETA]);
+        });
+
+        test('the fetched rows are the ones the view is then given: nothing is asked twice', async () => {
+            const found = await tree.locate(SRC + 'beta.clw', 15);
+            const rows = await open('Beta');
+            assert.ok(rows.includes(found!), 'the located row is one of the project rows');
+            assert.deepStrictEqual(source.asked, [BETA]);
+        });
+
+        test('a file no project lists asks nothing and finds nothing', async () => {
+            assert.strictEqual(await tree.locate(SRC + 'elsewhere.clw', 3), undefined);
+            assert.deepStrictEqual(source.asked, []);
+        });
+
+        test('of several projects that list the file, the first by name is fetched', async () => {
+            await at('shared.clw', 8);
+            assert.deepStrictEqual(source.asked, [ALPHA]);
+        });
+
+        test('a project still indexing finds nothing, and is not kept as answered', async () => {
+            source.answers.set(BETA, { status: 'indexing', procedures: [], classes: [] });
+            assert.strictEqual(await tree.locate(SRC + 'beta.clw', 15), undefined);
+            source.answers.set(BETA, BETA_ROWS);
+            assert.strictEqual(await at('beta.clw', 15), 'Beta > Main');
+        });
+
+        test('a source with no file lists finds nothing outside the expanded projects', async () => {
+            (source as { ownersOf?: unknown }).ownersOf = undefined;
+            assert.strictEqual(await tree.locate(SRC + 'beta.clw', 15), undefined);
+            assert.deepStrictEqual(source.asked, []);
+        });
+    });
+
+    test('a change notice forgets the old rows: the row found afterwards is a new one', async () => {
+        await open('Alpha');
+        const before = await tree.locate(SRC + 'orders.clw', 40);
+        tree.projectChanged(ALPHA);
+        const after = await tree.locate(SRC + 'orders.clw', 40);
+        assert.strictEqual(trail(tree, after), 'Alpha > Procedures > BrowseOrders');
+        assert.notStrictEqual(after, before);
+    });
+
+    suite('the follower', () => {
+        let host: FollowHost & { shown: string[]; isVisible: boolean; isEnabled: boolean; selection?: ViewNode; failReveal?: boolean };
+        let timers: (() => void)[];
+        let follower: EditorFollower;
+        const settle = async () => {
+            while (timers.length) timers.shift()!();
+            for (let i = 0; i < 10; i++) await Promise.resolve();
+        };
+
+        setup(async () => {
+            await open('Alpha');
+            source.asked = [];
+            timers = [];
+            host = {
+                shown: [], isVisible: true, isEnabled: true,
+                visible() { return this.isVisible; },
+                enabled() { return this.isEnabled; },
+                selected() { return this.selection; },
+                async reveal(node: ViewNode) {
+                    if (this.failReveal) throw new Error('row gone');
+                    this.shown.push(trail(tree, node));
+                    this.selection = node;
+                }
+            };
+            follower = new EditorFollower(tree, host, 250,
+                run => { timers.push(run); return run; },
+                handle => { timers = timers.filter(t => t !== handle); });
+        });
+
+        test('a cursor move reveals the row it is in, after the delay and not before', async () => {
+            follower.moved(SRC + 'orders.clw', 130);
+            for (let i = 0; i < 10; i++) await Promise.resolve();
+            assert.deepStrictEqual(host.shown, []);
+            await settle();
+            assert.deepStrictEqual(host.shown, ['Alpha > Procedures > BrowseOrders > ThisWindow > Init']);
+        });
+
+        test('moves in quick succession reveal only the last', async () => {
+            follower.moved(SRC + 'orders.clw', 40);
+            follower.moved(SRC + 'orders.clw', 130);
+            follower.moved(SRC + 'orders.clw', 300);
+            await settle();
+            assert.deepStrictEqual(host.shown, ['Alpha > Procedures > UpdateOrder']);
+        });
+
+        test('a hidden view asks the server nothing and reveals nothing', async () => {
+            host.isVisible = false;
+            follower.moved(SRC + 'beta.clw', 15);
+            await settle();
+            assert.deepStrictEqual(host.shown, []);
+            assert.deepStrictEqual(source.asked, []);
+        });
+
+        test('with the setting off nothing is asked or revealed', async () => {
+            host.isEnabled = false;
+            follower.moved(SRC + 'beta.clw', 15);
+            await settle();
+            assert.deepStrictEqual(host.shown, []);
+            assert.deepStrictEqual(source.asked, []);
+        });
+
+        test('a move within the row already selected reveals nothing again', async () => {
+            follower.moved(SRC + 'orders.clw', 130);
+            await settle();
+            follower.moved(SRC + 'orders.clw', 140);
+            await settle();
+            assert.strictEqual(host.shown.length, 1);
+        });
+
+        test('a click on a row that opens the same place as another keeps the clicked row', async () => {
+            // Beta's Shared and a row of Alpha could open one line; the clicked one must stay.
+            await open('Beta');
+            const clicked = (await tree.locate(SRC + 'shared.clw', 5))!;
+            host.selection = { ...clicked, label: 'the clicked twin' };
+            follower.moved(SRC + 'shared.clw', 5);
+            await settle();
+            assert.deepStrictEqual(host.shown, []);
+        });
+
+        test('no editor, or one with no file, changes nothing', async () => {
+            follower.moved(SRC + 'orders.clw', 40);
+            follower.moved(undefined, 0);
+            await settle();
+            assert.deepStrictEqual(host.shown, []);
+        });
+
+        test('a row that is gone by the time it is revealed is not an error', async () => {
+            host.failReveal = true;
+            follower.moved(SRC + 'orders.clw', 40);
+            await settle();
+            assert.deepStrictEqual(host.shown, []);
+        });
+
+        test('nothing is revealed after it is disposed', async () => {
+            follower.moved(SRC + 'orders.clw', 40);
+            follower.dispose();
+            await settle();
+            assert.deepStrictEqual(host.shown, []);
+        });
+    });
+
+    suite('wiring', () => {
+        const root = (() => {
+            let dir = __dirname;
+            while (dir !== path.dirname(dir)) {
+                if (fs.existsSync(path.join(dir, 'package.json')) && fs.existsSync(path.join(dir, 'client'))) return dir;
+                dir = path.dirname(dir);
+            }
+            throw new Error('project root not found');
+        })();
+        const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
+        const manager = fs.readFileSync(path.join(root, 'client', 'src', 'views', 'ViewManager.ts'), 'utf8');
+
+        test('the setting is contributed, on by default', () => {
+            const groups: { properties: Record<string, { type: string; default: unknown }> }[] = [].concat(pkg.contributes.configuration);
+            const setting = groups.map(g => g.properties['clarion.projectContents.followEditor']).find(Boolean);
+            assert.ok(setting, 'clarion.projectContents.followEditor is contributed');
+            assert.strictEqual(setting!.type, 'boolean');
+            assert.strictEqual(setting!.default, true);
+        });
+
+        test('the view follows tab changes, cursor moves and its own becoming visible', () => {
+            assert.ok(/onDidChangeActiveTextEditor\(/.test(manager), 'tab changes');
+            assert.ok(/onDidChangeTextEditorSelection\(/.test(manager), 'cursor moves');
+            assert.ok(/onDidChangeVisibility\(/.test(manager), 'the view becoming visible');
+            assert.ok(/new EditorFollower\(/.test(manager), 'through the follower');
+        });
+    });
+});

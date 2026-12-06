@@ -22,6 +22,8 @@ export interface ProjectRef {
 export interface ProjectContentsSource {
     projects(): ProjectRef[];
     fetch(projectPath: string): Promise<ProjectContentsResult>;
+    /** The project files whose source lists hold this file (#914); a source without lists has none. */
+    ownersOf?(filePath: string): string[];
 }
 
 export interface ViewNode {
@@ -209,6 +211,9 @@ export class ProjectContentsTree {
         return rows;
     }
 
+    async locate(_filePath: string, _line: number): Promise<ViewNode | undefined> { return undefined; }
+    parentOf(_node: ViewNode): ViewNode | undefined { return undefined; }
+
     /**
      * `clarion/projectContentsChanged`: forget that project's rows and return its node, which is
      * the only one to repaint. A project nobody expanded has nothing to redo.
@@ -256,4 +261,20 @@ export class ProjectContentsTree {
         this.states = new Map();
         return true;
     }
+}
+
+/** What following the editor needs from the view (#914). */
+export interface FollowHost {
+    visible(): boolean;
+    enabled(): boolean;
+    selected(): ViewNode | undefined;
+    reveal(node: ViewNode): PromiseLike<unknown>;
+}
+
+export class EditorFollower {
+    constructor(_tree: ProjectContentsTree, _host: FollowHost, _delayMs = 250,
+        _setTimer: (run: () => void, ms: number) => unknown = setTimeout,
+        _clearTimer: (handle: unknown) => void = h => clearTimeout(h as ReturnType<typeof setTimeout>)) {}
+    moved(_filePath: string | undefined, _line: number): void {}
+    dispose(): void {}
 }
