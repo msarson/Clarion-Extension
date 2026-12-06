@@ -41,8 +41,11 @@ class StubSource implements ProjectContentsSource {
         this.asked.push(projectPath);
         return this.answers.get(projectPath)!;
     }
-    ownersOf(filePath: string): string[] {
+    /** The files whose projects were asked for, by name. */
+    public ownerAsks: string[] = [];
+    async ownersOf(filePath: string): Promise<string[] | undefined> {
         const name = filePath.replace(/^.*[\\/]/, '').toLowerCase();
+        this.ownerAsks.push(name);
         return [...this.files].filter(([, list]) => list.includes(name)).map(([project]) => project);
     }
 }
@@ -151,6 +154,114 @@ suite('Procedures and Classes view follows the editor (#914)', () => {
             (source as { ownersOf?: unknown }).ownersOf = undefined;
             assert.strictEqual(await tree.locate(SRC + 'beta.clw', 15), undefined);
             assert.deepStrictEqual(source.asked, []);
+        });
+    });
+
+    // The source's answer costs a request to the server, and a cursor resting where no expanded
+    // project has a row asks on every move.
+    suite('the projects that hold a file', () => {
+        const indexing: ProjectContentsResult = { status: 'indexing', procedures: [], classes: [] };
+
+        test('are asked for once per file: the answer is remembered', async () => {
+            source.answers.set(BETA, indexing); // no rows are kept, so each lookup needs the owners again
+            await tree.locate(SRC + 'beta.clw', 15);
+            await tree.locate('c:/work/src/BETA.CLW', 20);
+            assert.deepStrictEqual(source.ownerAsks, ['beta.clw']);
+            assert.deepStrictEqual(source.asked, [BETA, BETA], 'the remembered owner is still fetched');
+        });
+
+        test('a file no project holds is remembered as such', async () => {
+            await tree.locate(SRC + 'elsewhere.clw', 3);
+            await tree.locate(SRC + 'elsewhere.clw', 9);
+            assert.deepStrictEqual(source.ownerAsks, ['elsewhere.clw']);
+            await tree.locate(SRC + 'another.clw', 9);
+            assert.deepStrictEqual(source.ownerAsks, ['elsewhere.clw', 'another.clw']);
+        });
+
+        test('nothing is asked for a file an expanded project has a row in', async () => {
+            await open('Alpha');
+            await at('orders.clw', 130);
+            assert.deepStrictEqual(source.ownerAsks, []);
+        });
+
+        test('a change notice for any project forgets the answers, an unexpanded project included', async () => {
+            await tree.locate(SRC + 'elsewhere.clw', 3);
+            tree.projectChanged(BETA);
+            source.files.get(BETA)!.push('elsewhere.clw');
+            source.answers.set(BETA, ready({ procedures: [entry('Added', 'elsewhere.clw', 1)] }));
+            assert.strictEqual(await at('elsewhere.clw', 3), 'Beta > Added');
+            assert.deepStrictEqual(source.ownerAsks, ['elsewhere.clw', 'elsewhere.clw']);
+        });
+
+        test('a solution with other projects forgets the answers', async () => {
+            await tree.locate(SRC + 'elsewhere.clw', 3);
+            source.projects = () => [{ name: 'Beta', projectPath: BETA }];
+            assert.strictEqual(tree.solutionChanged(), true);
+            tree.roots();
+            await tree.locate(SRC + 'elsewhere.clw', 3);
+            assert.deepStrictEqual(source.ownerAsks, ['elsewhere.clw', 'elsewhere.clw']);
+        });
+
+        test('the Solution View repainting with the same projects keeps the answers', async () => {
+            await tree.locate(SRC + 'elsewhere.clw', 3);
+            assert.strictEqual(tree.solutionChanged(), false);
+            tree.roots();
+            await tree.locate(SRC + 'elsewhere.clw', 3);
+            assert.deepStrictEqual(source.ownerAsks, ['elsewhere.clw']);
+        });
+
+        test('a source that cannot say yet is asked again: not known is not remembered as none', async () => {
+            const ownersOf = source.ownersOf.bind(source);
+            source.ownersOf = async () => undefined;
+            assert.strictEqual(await tree.locate(SRC + 'beta.clw', 15), undefined);
+            assert.deepStrictEqual(source.asked, []);
+            source.ownersOf = ownersOf;
+            assert.strictEqual(await at('beta.clw', 15), 'Beta > Main');
+        });
+
+        test('a failed ask finds nothing, is not an error, and is asked again', async () => {
+            const ownersOf = source.ownersOf.bind(source);
+            source.ownersOf = async () => { throw new Error('server stopped'); };
+            assert.strictEqual(await tree.locate(SRC + 'beta.clw', 15), undefined);
+            source.ownersOf = ownersOf;
+            assert.strictEqual(await at('beta.clw', 15), 'Beta > Main');
+        });
+
+        test('a solution that changes while the owners are asked for finds nothing and fetches nothing', async () => {
+            const ownersOf = source.ownersOf.bind(source);
+            source.ownersOf = async filePath => {
+                source.projects = () => [{ name: 'Beta', projectPath: BETA }];
+                tree.solutionChanged();
+                tree.roots(); // the view has listed the new solution, which has a project of the same path
+                return ownersOf(filePath);
+            };
+            assert.strictEqual(await tree.locate(SRC + 'beta.clw', 15), undefined);
+            assert.deepStrictEqual(source.asked, []);
+            source.ownersOf = ownersOf;
+            assert.strictEqual(await at('beta.clw', 15), 'Beta > Main', 'and the old answer was not remembered');
+            assert.deepStrictEqual(source.ownerAsks, ['beta.clw', 'beta.clw']);
+        });
+
+        test('an answer that a change notice overtook is used once and not remembered', async () => {
+            const ownersOf = source.ownersOf.bind(source);
+            source.ownersOf = async filePath => {
+                const answer = await ownersOf(filePath);
+                tree.projectChanged(ALPHA);
+                return answer;
+            };
+            await tree.locate(SRC + 'elsewhere.clw', 3);
+            await tree.locate(SRC + 'elsewhere.clw', 3);
+            assert.deepStrictEqual(source.ownerAsks, ['elsewhere.clw', 'elsewhere.clw']);
+        });
+
+        test('a project expanded while the owners are asked for is searched, not fetched again', async () => {
+            const ownersOf = source.ownersOf.bind(source);
+            source.ownersOf = async filePath => {
+                await open('Beta');
+                return ownersOf(filePath);
+            };
+            assert.strictEqual(await at('beta.clw', 15), 'Beta > Main');
+            assert.deepStrictEqual(source.asked, [BETA]);
         });
     });
 
@@ -346,6 +457,13 @@ suite('Procedures and Classes view follows the editor (#914)', () => {
             assert.ok(setting, 'clarion.projectContents.followEditor is contributed');
             assert.strictEqual(setting!.type, 'boolean');
             assert.strictEqual(setting!.default, true);
+        });
+
+        // The client holds no source lists: SolutionCache's projects come without their files.
+        test('the live source asks the server which projects hold a file, and reads no source list of its own', () => {
+            const provider = fs.readFileSync(path.join(root, 'client', 'src', 'views', 'ProjectContentsViewProvider.ts'), 'utf8');
+            assert.ok(/sendRequest<[^>]+>\(PROJECT_CONTENTS_OWNERS_REQUEST/.test(provider), 'the request is sent');
+            assert.ok(!/sourceFiles/.test(provider), 'no project source list is read on the client');
         });
 
         test('the view follows tab changes, cursor moves and its own becoming visible', () => {
