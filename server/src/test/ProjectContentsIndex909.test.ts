@@ -3,7 +3,8 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import { scanSourceForProcedures } from '../utils/StructureDeclarationIndexer';
-import { ProjectContentsIndex, scanSourceForImplementations } from '../utils/ProjectContentsIndex';
+import { PROJECT_CONTENTS_CACHE_FAMILY, ProjectContentsIndex, scanSourceForImplementations } from '../utils/ProjectContentsIndex';
+import { invalidateCachesOnEncodingChange } from '../utils/SourceText';
 import { SolutionManager } from '../solution/solutionManager';
 import { ClarionProjectServer } from '../solution/clarionProjectServer';
 import { ClarionSourcerFileServer } from '../solution/clarionSourceFileServer';
@@ -240,6 +241,16 @@ suite('ProjectContentsIndex (#909)', () => {
             index.getContentsForFiles('P', [fileA, fileB]),
         ]);
         assert.strictEqual(one, two);
+    });
+
+    test('its cache is cleared with the other source-derived caches when the source encoding changes', () => {
+        // The names it holds were decoded from source text, and a modified time cannot tell
+        // that the encoding changed.
+        const family = path.join(root, `clarion-extension-${PROJECT_CONTENTS_CACHE_FAMILY}`);
+        fs.mkdirSync(family);
+        invalidateCachesOnEncodingChange(root, 'windows1252');
+        assert.strictEqual(invalidateCachesOnEncodingChange(root, 'windows1251'), true);
+        assert.ok(!fs.existsSync(family));
     });
 
     suite('by project', () => {

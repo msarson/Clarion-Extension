@@ -75,7 +75,7 @@ if (!fs.existsSync(TARGET)) { console.error(`Target file missing: ${TARGET}`); p
 // --cold: the server persists mtime-validated caches under %TEMP%; wiping them
 // forces a true cold start (they rebuild automatically — safe to delete).
 if (COLD) {
-  const families = ['sdi', 'frg', 'chainindex', 'siblingindex', 'refindex', 'reachableset', 'iv'];
+  const families = ['sdi', 'frg', 'chainindex', 'siblingindex', 'refindex', 'reachableset', 'iv', 'projectcontents'];
   for (const f of families) {
     fs.rmSync(path.join(os.tmpdir(), `clarion-extension-${f}`), { recursive: true, force: true });
   }

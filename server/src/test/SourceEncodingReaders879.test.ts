@@ -24,6 +24,7 @@ const ALLOWED: Record<string, string[]> = {
     'solution/solutionManager.ts': ['solutionFilePath', 'projectFilePath'], // .sln, .cwproj
     'utils/IncludeVerifier.ts': ['diskListsPath'],                  // JSON cache
     'utils/ProjectConstantsChecker.ts': ['projectFilePath'],        // .cwproj
+    'utils/ProjectContentsIndex.ts': ['diskCachePath'],             // JSON cache
     'utils/StructureDeclarationIndexer.ts': ['diskCachePath'],      // JSON cache
 };
 

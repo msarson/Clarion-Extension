@@ -1,24 +1,336 @@
-/** #909 — stub: the API the red tests are written against. */
-export interface ProjectContentsEntry { name: string; filePath: string; line: number }
-export interface ProjectContentsClass { name: string; methods: ProjectContentsEntry[] }
-export interface ProjectContents { procedures: ProjectContentsEntry[]; classes: ProjectContentsClass[] }
-export interface ImplementationEntry { name: string; line: number; className?: string }
+import * as fs from 'fs';
+import * as os from 'os';
+import * as crypto from 'crypto';
+import * as path from 'path';
+import { SolutionManager } from '../solution/solutionManager';
+import LoggerManager from '../logger';
+import { readSourceTextAsync } from './SourceText';
+import { scanSourceForProcedures } from './StructureDeclarationIndexer';
 
-export function scanSourceForImplementations(_source: string): ImplementationEntry[] {
-    return [];
+const logger = LoggerManager.getLogger('ProjectContentsIndex');
+logger.setLevel('error');
+const perfLogger = LoggerManager.getLogger('ProjectContentsIndex.Perf', 'perf');
+
+/**
+ * #909 — what each project implements: the procedures and `Class.Method` bodies in the
+ * project's own source files. The data behind the Procedures and Classes view (#858).
+ *
+ * A separate index from the declaration index (StructureDeclarationIndexer), which reads
+ * include files and each PROGRAM's MAP and deliberately not the member modules where the
+ * bodies are: its consumers treat what it holds as includable, and thousands of modules
+ * would bloat what hover, F12 and diagnostics read. This one reads exactly those modules,
+ * and nothing else reads it.
+ *
+ * - A regex line scan (scanSourceForProcedures in its implementations-only mode), never
+ *   the tokenizer.
+ * - Lazy: a project is scanned when it is first asked for.
+ * - Persisted per project in the OS temp dir, one entry per file keyed by modified time.
+ *   The first ask in a session stats every file of the project and reads only those that
+ *   changed; later asks are served from memory until a file is invalidated.
+ *
+ * Bump CACHE_VERSION whenever ImplementationEntry or the scan's semantics change: the
+ * modified time says the file did not change, not that the scanner did not.
+ */
+const CACHE_VERSION = 1;
+/** The cache family: `%TEMP%\clarion-extension-projectcontents` (SourceText lists it as source-derived). */
+export const PROJECT_CONTENTS_CACHE_FAMILY = 'projectcontents';
+const BATCH_SIZE = 64;
+
+/** One implemented procedure or method: where its `PROCEDURE` line is. */
+export interface ProjectContentsEntry {
+    name: string;
+    filePath: string;
+    /** 0-based line number */
+    line: number;
+}
+
+/** A class and the methods the project implements for it (not its declaration, which #910 adds). */
+export interface ProjectContentsClass {
+    name: string;
+    methods: ProjectContentsEntry[];
+}
+
+/** Sorted by name without regard to case; a class's methods likewise. */
+export interface ProjectContents {
+    procedures: ProjectContentsEntry[];
+    classes: ProjectContentsClass[];
+}
+
+/** One implementation found in a file, as cached: the file's path is the cache key. */
+export interface ImplementationEntry {
+    /** The procedure's name, or the method's name without its class. */
+    name: string;
+    /** 0-based line number */
+    line: number;
+    /** Set for a method: the class it implements. */
+    className?: string;
+}
+
+interface CachedFile {
+    mtimeMs: number;
+    entries: ImplementationEntry[];
+}
+
+interface CacheFile {
+    version: number;
+    project: string;
+    files: Record<string, CachedFile>;
+}
+
+interface ProjectState {
+    /** The key as the caller gave it. */
+    key: string;
+    /** The project's files, absolute, in project order. */
+    files: string[];
+    fileSet: Set<string>;
+    /** Lower-cased path → its scan. */
+    byFile: Map<string, CachedFile>;
+    /** Files to check again on the next ask (lower-cased). */
+    dirty: Set<string>;
+    /** False until the first build has loaded the disk cache and checked every file. */
+    loaded: boolean;
+    contents: ProjectContents | null;
+}
+
+// `Name PROCEDURE(Class SELF, ...)`: a method implemented without the class in its label.
+const SELF_PARAMETER = /^\(\s*([A-Za-z_][\w:]*)\s+SELF\s*[,)]/i;
+
+/**
+ * The procedure and method bodies of one source text. A dotted label is a method of the
+ * class before its first dot (`Class.Interface.Method` keeps `Interface.Method` as the
+ * method); so is a procedure whose first parameter is named SELF.
+ */
+export function scanSourceForImplementations(source: string): ImplementationEntry[] {
+    return scanSourceForProcedures(source, '', { implementationsOnly: true }).map(p => {
+        const dot = p.name.indexOf('.');
+        if (dot > 0) return { name: p.name.substring(dot + 1), line: p.line, className: p.name.substring(0, dot) };
+        const self = SELF_PARAMETER.exec(p.signature);
+        return self ? { name: p.name, line: p.line, className: self[1] } : { name: p.name, line: p.line };
+    });
+}
+
+function byName<T extends { name: string }>(items: T[]): T[] {
+    return items
+        .map(item => ({ item, key: item.name.toLowerCase() }))
+        .sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0))
+        .map(k => k.item);
 }
 
 export class ProjectContentsIndex {
+    private static instance: ProjectContentsIndex;
+    private projects: Map<string, ProjectState> = new Map();
+    private pending: Map<string, Promise<ProjectContents>> = new Map();
+
+    /** Stats of the most recent build (for the perf line, the measurements and the tests). */
     public lastBuildStats: { files: number; scanned: number; reusedFromDisk: number; ms: number } | null = null;
-    constructor(_cacheDir?: string) {}
-    static getInstance(): ProjectContentsIndex { return new ProjectContentsIndex(); }
-    async getContentsForFiles(_projectKey: string, _files: string[]): Promise<ProjectContents> {
-        return { procedures: [], classes: [] };
+
+    constructor(private readonly cacheDir: string = path.join(os.tmpdir(), `clarion-extension-${PROJECT_CONTENTS_CACHE_FAMILY}`)) {}
+
+    public static getInstance(): ProjectContentsIndex {
+        if (!ProjectContentsIndex.instance) {
+            ProjectContentsIndex.instance = new ProjectContentsIndex();
+        }
+        return ProjectContentsIndex.instance;
     }
-    async getProjectContents(_projectPath: string): Promise<ProjectContents | null> {
-        return { procedures: [], classes: [] };
+
+    /** The key a project is held under: its project file's path. */
+    private static projectFileOf(project: { path: string; filename: string }): string {
+        return path.join(project.path, project.filename);
     }
-    invalidateFile(_filePath: string): string[] { return []; }
-    invalidateProject(_projectPath: string): void {}
-    clear(): void {}
+
+    private static normalize(projectPath: string): string {
+        let p = projectPath;
+        try { p = decodeURIComponent(p); } catch { /* leave as-is if malformed */ }
+        return path.normalize(p.replace(/^file:\/\/\/?/i, ''));
+    }
+
+    /**
+     * What a project implements. `projectPath` is its project file (the `.cwproj`), since
+     * several projects can share one folder. Null when no solution is loaded or the solution
+     * has no such project. The project's source list is read on the first ask and again
+     * after invalidateProject.
+     */
+    async getProjectContents(projectPath: string): Promise<ProjectContents | null> {
+        const wanted = ProjectContentsIndex.normalize(projectPath).toLowerCase();
+        const project = SolutionManager.getInstance()?.solution?.projects
+            ?.find(p => ProjectContentsIndex.projectFileOf(p).toLowerCase() === wanted);
+        if (!project) return null;
+        const key = ProjectContentsIndex.projectFileOf(project);
+        if (this.projects.has(key.toLowerCase())) return this.getContentsForFiles(key, []);
+
+        const files: string[] = [];
+        const seen = new Set<string>();
+        for (const sourceFile of project.sourceFiles ?? []) {
+            const absolute = sourceFile.getAbsolutePath();
+            if (!absolute || seen.has(absolute.toLowerCase())) continue;
+            seen.add(absolute.toLowerCase());
+            files.push(absolute);
+        }
+        return this.getContentsForFiles(key, files);
+    }
+
+    /**
+     * What the given files implement, held under `projectKey`. The file list is taken on the
+     * first ask for a key and kept until invalidateProject; a later ask with nothing
+     * invalidated is answered from memory, and concurrent asks share one build.
+     */
+    async getContentsForFiles(projectKey: string, files: string[]): Promise<ProjectContents> {
+        const k = projectKey.toLowerCase();
+        const inFlight = this.pending.get(k);
+        if (inFlight) return inFlight;
+
+        let state = this.projects.get(k);
+        if (state?.loaded && state.dirty.size === 0 && state.contents) return state.contents;
+        if (!state) {
+            state = {
+                key: projectKey,
+                files: [...files],
+                fileSet: new Set(files.map(f => f.toLowerCase())),
+                byFile: new Map(),
+                dirty: new Set(),
+                loaded: false,
+                contents: null
+            };
+            this.projects.set(k, state);
+        }
+
+        const building = state;
+        const build: Promise<ProjectContents> = this.build(building).finally(() => {
+            if (this.pending.get(k) === build) this.pending.delete(k);
+        });
+        this.pending.set(k, build);
+        return build;
+    }
+
+    /**
+     * A file changed: every loaded project that holds it checks it again on its next ask.
+     * Returns the keys of those projects (their project files), so the caller can tell
+     * which lists may have moved.
+     */
+    invalidateFile(filePath: string): string[] {
+        const file = ProjectContentsIndex.normalize(filePath).toLowerCase();
+        const affected: string[] = [];
+        for (const state of this.projects.values()) {
+            if (!state.fileSet.has(file)) continue;
+            state.dirty.add(file);
+            affected.push(state.key);
+        }
+        return affected;
+    }
+
+    /** A project's source list changed: forget it, so the next ask reads the list again. */
+    invalidateProject(projectPath: string): void {
+        const k = ProjectContentsIndex.normalize(projectPath).toLowerCase();
+        this.projects.delete(k);
+        this.pending.delete(k);
+    }
+
+    /** Forget every project (a new solution). The disk cache stays. */
+    clear(): void {
+        this.projects.clear();
+        this.pending.clear();
+    }
+
+    private async build(state: ProjectState): Promise<ProjectContents> {
+        const start = Date.now();
+        const first = !state.loaded;
+        const disk = first ? await this.loadDiskCache(state.key) : null;
+        // Taken before the first await below: a file invalidated while this pass runs stays
+        // dirty for the next one.
+        const toCheck = first ? state.files : state.files.filter(f => state.dirty.has(f.toLowerCase()));
+        state.dirty.clear();
+
+        let scanned = 0;
+        let reusedFromDisk = 0;
+        let changed = false;
+        for (let i = 0; i < toCheck.length; i += BATCH_SIZE) {
+            await Promise.all(toCheck.slice(i, i + BATCH_SIZE).map(async file => {
+                const fileKey = file.toLowerCase();
+                const stat = await fs.promises.stat(file).catch(() => null);
+                if (!stat) {
+                    if (state.byFile.delete(fileKey)) changed = true;
+                    return;
+                }
+                const known = state.byFile.get(fileKey) ?? disk?.files[fileKey];
+                if (known && known.mtimeMs === stat.mtimeMs) {
+                    if (!state.byFile.has(fileKey)) { state.byFile.set(fileKey, known); reusedFromDisk++; }
+                    return;
+                }
+                let entries: ImplementationEntry[] = [];
+                try {
+                    entries = scanSourceForImplementations(await readSourceTextAsync(file));
+                } catch { /* unreadable: listed as implementing nothing */ }
+                scanned++;
+                changed = true;
+                state.byFile.set(fileKey, { mtimeMs: stat.mtimeMs, entries });
+            }));
+            // Yield between batches to keep the event loop responsive.
+            await new Promise<void>(resolve => setImmediate(resolve));
+        }
+
+        const stale = first && (!disk || Object.keys(disk.files).length !== state.byFile.size);
+        if (changed || stale) await this.saveDiskCache(state);
+
+        state.contents = this.compose(state);
+        state.loaded = true;
+        const ms = Date.now() - start;
+        this.lastBuildStats = { files: toCheck.length, scanned, reusedFromDisk, ms };
+        perfLogger.perf('ProjectContents build complete', {
+            ms,
+            files: toCheck.length,
+            scanned,
+            reused_from_disk: reusedFromDisk,
+            first: String(first),
+            procedures: state.contents.procedures.length,
+            classes: state.contents.classes.length,
+            project: path.basename(state.key)
+        });
+        return state.contents;
+    }
+
+    private compose(state: ProjectState): ProjectContents {
+        const procedures: ProjectContentsEntry[] = [];
+        const classes = new Map<string, ProjectContentsClass>();
+        for (const filePath of state.files) {
+            for (const entry of state.byFile.get(filePath.toLowerCase())?.entries ?? []) {
+                const item: ProjectContentsEntry = { name: entry.name, filePath, line: entry.line };
+                if (entry.className === undefined) { procedures.push(item); continue; }
+                // Clarion labels are case-insensitive: one class, in its first spelling.
+                const classKey = entry.className.toLowerCase();
+                let cls = classes.get(classKey);
+                if (!cls) { cls = { name: entry.className, methods: [] }; classes.set(classKey, cls); }
+                cls.methods.push(item);
+            }
+        }
+        const sortedClasses = byName([...classes.values()]);
+        for (const cls of sortedClasses) cls.methods = byName(cls.methods);
+        return { procedures: byName(procedures), classes: sortedClasses };
+    }
+
+    private diskCachePath(projectKey: string): string {
+        const hash = crypto.createHash('md5').update(projectKey.toLowerCase()).digest('hex').slice(0, 16);
+        return path.join(this.cacheDir, `pc-${hash}.json`);
+    }
+
+    private async loadDiskCache(projectKey: string): Promise<CacheFile | null> {
+        try {
+            const parsed = JSON.parse(await fs.promises.readFile(this.diskCachePath(projectKey), 'utf8')) as CacheFile;
+            if (parsed?.version !== CACHE_VERSION || typeof parsed.files !== 'object' || parsed.files === null) return null;
+            return parsed;
+        } catch {
+            return null; // missing or corrupt: a full scan
+        }
+    }
+
+    private async saveDiskCache(state: ProjectState): Promise<void> {
+        try {
+            const file = this.diskCachePath(state.key);
+            await fs.promises.mkdir(path.dirname(file), { recursive: true });
+            const payload: CacheFile = { version: CACHE_VERSION, project: state.key, files: Object.fromEntries(state.byFile) };
+            await fs.promises.writeFile(file, JSON.stringify(payload));
+        } catch (err) {
+            // A failed save only means the next session scans cold.
+            logger.debug(`disk cache save failed: ${err instanceof Error ? err.message : String(err)}`);
+        }
+    }
 }

@@ -29,7 +29,7 @@ node scripts/perf/lsp-driver.js --restored-tab  # assert an unopened restored ta
 ```
 
 - **Cold runs:** the server persists mtime-validated caches under
-  `%TEMP%\clarion-extension-{sdi,frg,chainindex,siblingindex,refindex,reachableset,iv}`.
+  `%TEMP%\clarion-extension-{sdi,frg,chainindex,siblingindex,refindex,reachableset,iv,projectcontents}`.
   `--cold` deletes them (safe — they rebuild). Always report cold and warm
   separately; never let borrowed cache warmth pass as a cold result.
 - Perf channels are enabled by the driver via

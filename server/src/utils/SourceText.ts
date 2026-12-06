@@ -50,7 +50,7 @@ export function readSourceText(filePath: string): string {
  * with one encoding are wrong under another, and their mtime checks cannot tell (the files did not
  * change). The same families `lsp-driver.js --cold` clears; they rebuild by themselves.
  */
-const SOURCE_DERIVED_CACHES = ['sdi', 'frg', 'chainindex', 'siblingindex', 'refindex', 'reachableset', 'iv'];
+const SOURCE_DERIVED_CACHES = ['sdi', 'frg', 'chainindex', 'siblingindex', 'refindex', 'reachableset', 'iv', 'projectcontents'];
 const ENCODING_MARKER = 'clarion-extension-source-encoding.txt';
 
 /**

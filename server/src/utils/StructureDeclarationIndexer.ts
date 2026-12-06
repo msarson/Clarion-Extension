@@ -472,6 +472,11 @@ export function scanSourceForDeclarations(
  * implementations). A column-0 label followed by PROCEDURE/FUNCTION is a
  * declaration in Clarion — the same cheap regex line-scan the SDI uses, no
  * tokenizer. Comments are stripped first (matching scanSourceForDeclarations).
+ *
+ * #909 — `implementationsOnly` keeps the procedure and `Class.Method` bodies and
+ * drops every prototype (MAP, MODULE and, as always, CLASS members): what a file
+ * implements rather than what it declares. The default is what the declaration
+ * index caches, so it must not change without a DISK_CACHE_VERSION bump.
  */
 export function scanSourceForProcedures(
     source: string,
@@ -574,7 +579,9 @@ export function scanSourceForProcedures(
         // Global implementations and `Class.Method` bodies live at column 0 — but
         // so do class/interface MEMBER prototypes in many real codebases
         // (unindented style), which must NOT be indexed as bare global names.
-        if (atColumnZero && !inClassOrInterface) {
+        // #909 — inside a MAP/MODULE the same form is a prototype, which an
+        // implementations-only scan leaves out.
+        if (atColumnZero && !inClassOrInterface && !(options.implementationsOnly && mapDepth > 0)) {
             const m = PROCEDURE_PATTERN.exec(t);
             if (m) {
                 const name = m[1];
@@ -594,7 +601,7 @@ export function scanSourceForProcedures(
         // Inside a prototype context, `Name(...)` (keyword-less) or an indented
         // `Name PROCEDURE/FUNCTION` is a declaration. Exclude directives/structure
         // keywords that also take a `(` (INCLUDE, MODULE, GROUP, …).
-        if (mapDepth > 0) {
+        if (mapDepth > 0 && !options.implementationsOnly) {
             const sh = SHORTHAND_PROTO_PATTERN.exec(t);
             if (sh && !PROC_CONTEXT_EXCLUDE.has(sh[1].toUpperCase())) {
                 results.push({
