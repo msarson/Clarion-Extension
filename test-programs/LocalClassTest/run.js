@@ -85,6 +85,7 @@ const CASES = [
     ['interfaceMethodOfModuleClassUsesLocal', '... does not see the procedure\'s local', false, [...headPlus([], [...iface, ...moduleLoc(',IMPLEMENTS(IWork)')]), ...some(), ...locRun, ...other, ...workUsesLocal, ...locGo, ...baseRun]],
     ['interfaceMethodBoth', 'both implement IWork: the local class is refused', false, [...headPlus([], [...iface, ...moduleLoc(',IMPLEMENTS(IWork)')]), ...some(implementing), ...locRun, ...workUsesLocal, ...other, ...workPlain, ...locGo, ...baseRun]],
     ['interfaceMethodOfParent', 'the parent implements IWork, the local class does not say so: a body for the local class', false, [...head.slice(0, 5), ...iface, 'Base     CLASS,TYPE,IMPLEMENTS(IWork)', ...head.slice(6), ...some(), ...locRun, ...workPlain, ...other, ...baseRun, 'Base.IWork.Work PROCEDURE()', '  CODE', '']],
+    ['interfaceMethodNoKeyword', 'an interface method body written without the PROCEDURE keyword (the help\'s IMPLEMENTS example)', false, [...headPlus([], iface), ...some(implementing), ...locRun, 'Loc.IWork.Work', '  CODE', '  LocalVar = 10', '', ...other, ...baseRun]],
     ['colonInProcedureLabel', 'Fn:Co PROCEDURE: a colon in a procedure\'s label', true, colonLabel],
 ];
 

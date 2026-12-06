@@ -160,8 +160,8 @@ export function scanSourceForImplementations(source: string): ImplementationEntr
             const method = entry.name.toLowerCase();
             const owed = owner.owed.get(method) ?? 0;
             const interfaceEnd = method.indexOf('.');
-            if (interfaceEnd > 0) { if (owner.interfaces.has(method.substring(0, interfaceEnd))) entry.localTo = owner.line; }
-            else if (owed > 0) { entry.localTo = owner.line; owner.owed.set(method, owed - 1); }
+            if (interfaceEnd > 0 && owner.interfaces.has(method.substring(0, interfaceEnd))) entry.localTo = owner.line;
+            else if (interfaceEnd <= 0 && owed > 0) { entry.localTo = owner.line; owner.owed.set(method, owed - 1); }
         }
         entries.push(entry);
     }

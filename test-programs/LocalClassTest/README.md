@@ -8,7 +8,7 @@ Issue #909. The project contents index lists a class declared in a procedure's d
 node test-programs/LocalClassTest/run.js --clarion=<Clarion install root>
 ```
 
-Thirty-two builds, about a minute and a half. Run on Clarion 10 (10.0.12567) only.
+Thirty-three builds, about a minute and a half. Run on Clarion 10 (10.0.12567) only.
 
 ## What the compiler says
 
@@ -20,6 +20,7 @@ Thirty-two builds, about a minute and a half. Run on Clarion 10 (10.0.12567) onl
 - **A module-level class and a local class may share a name** (warning `Label duplicated, second used`). A body below the procedure goes to the local class only for a method that class declares, and only the first such body: a method the local class does not declare, and a second body of one it does, are the module-level class's and do not see the procedure's locals. A module-level body placed above the procedure builds when the local class does not declare that method, and is `Ambiguous label` when it does.
 - **A body for a parent's method that the local class does not declare again is refused** (`No matching prototype available`).
 - **An interface method body (`Loc.IWork.Work`) goes to the class whose declaration says `IMPLEMENTS(IWork)`.** For a local class that implements it, the body sees the procedure's locals, with or without a module-level class of the same name. When only the module-level namesake implements it, the body below the procedure is that class's and does not see the locals. When both implement it the local class is refused (`Indistinguishable new prototype`), and so is a body for a local class whose parent alone implements it.
+- **An interface method body needs the PROCEDURE keyword.** The help's *IMPLEMENTS* page writes its example bodies as `MyClass.MyInterface.MyProc1` followed by `CODE`; that form is refused (`Expected: PROCEDURE`).
 - **A procedure's label may hold a colon** (`Fn:Co PROCEDURE`), as the help's *Declaration and Statement Labels* page says of labels in general.
 
 Together: a method body belongs to the nearest procedure above it, in the same file, whose data section declares a class of that name with that method (one body per prototype) or, for an interface method, implementing that interface. That is the rule `scanSourceForImplementations` (`server/src/utils/ProjectContentsIndex.ts`) follows. It does not track a class declared in a method's data section, and it does not see method prototypes that a local class takes from an INCLUDE inside its body (their bodies read as not local).
