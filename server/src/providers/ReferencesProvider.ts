@@ -3948,6 +3948,25 @@ export class ReferencesProvider {
                 return allFiles;
             }
 
+            // #926: a procedure of a PROGRAM no project owns, asked from one of its modules. As
+            // in widenToProgramCallers the program's own files are searched, on reach alone;
+            // every project held the same-named procedures of other programs, unfiltered.
+            if (symbolInfo.type === 'PROCEDURE' && graph.isBuilt && graph.getIncludingFiles(declPath).length === 0) {
+                const ownFiles = this.unownedProgramFiles(symbolInfo.location.uri);
+                if (ownFiles) {
+                    const have = new Set(allFiles.map(ReferencesProvider.searchSetKey));
+                    for (const uri of ownFiles) {
+                        const key = ReferencesProvider.searchSetKey(uri);
+                        if (have.has(key)) continue;
+                        have.add(key);
+                        allFiles.push(uri);
+                        gained?.add(key);
+                    }
+                    logger.test(`[FAR] Scope="${scopeType}" → a PROGRAM no project owns, ${allFiles.length} file(s) of its own (#926)`);
+                    return allFiles;
+                }
+            }
+
             // Fallback: declaration not in any known project source list (e.g. INCLUDE-only symbol).
             // Search all project files so cross-project INCLUDE references are found.
             for (const project of solutionManager.solution.projects) {
