@@ -253,6 +253,17 @@ suite('A procedure whose name holds a colon, through the five navigation feature
         }
     });
 
+    test('from the prototype line: Go to Implementation and hover answer as for the plain name', async () => {
+        // The first `Name PROCEDURE()` line of prog.clw is the MAP prototype; indexOf finds it.
+        const plain = await ask('prog.clw', 'OwnP PROCEDURE()', 'OwnP');
+        const colon = await ask('prog.clw', 'Own:C PROCEDURE()', 'Own:C');
+        assert.deepStrictEqual(plain.impl, expected('OwnP').impl, 'the plain name it must match');
+        assert.deepStrictEqual(colon.impl, expected('Own:C').impl);
+        assert.deepStrictEqual(colon.hover?.length, plain.hover?.length, `hover: plain ${JSON.stringify(plain.hover)}, colon ${JSON.stringify(colon.hover)}`);
+        const inModule = await ask('prog.clw', 'Mod:C PROCEDURE()', 'Mod:C');
+        assert.deepStrictEqual(inModule.impl, expected('Mod:C').impl, 'in a MODULE block');
+    });
+
     test('guard: the word after the colon of a string slice is still its own word', async () => {
         const a = await ask('caller.clw', SHAPES[2], 'OwnP');
         assert.deepStrictEqual(a.impl, expected('OwnP').impl);
