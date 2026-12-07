@@ -22,78 +22,84 @@ const LINES = [
     '  PROGRAM',                                        // 0
     '  MAP',                                            // 1
     'DoThing   PROCEDURE(LONG pValue)',                 // 2
-    '  END',                                            // 3
-    'MaxItems  EQUATE(10)',                             // 4
-    'GlobCount LONG',                                   // 5
-    'Grp       GROUP,PRE(GRP)',                         // 6
-    'Name        STRING(20)',                           // 7
-    '          END',                                    // 8
-    'Base      CLASS,TYPE',                             // 9
-    'Size        LONG',                                 // 10
-    'Work        PROCEDURE(LONG n)',                    // 11
-    '          END',                                    // 12
-    'Thing     CLASS(Base),TYPE',                       // 13
-    'Label       STRING(10)',                           // 14
-    'Work        PROCEDURE(LONG n),DERIVED',            // 15
-    'Show        PROCEDURE',                            // 16
-    '          END',                                    // 17
-    'Obj       Thing',                                  // 18
-    'Ref       &Thing',                                 // 19
-    '  CODE',                                           // 20
-    '  GlobCount = MaxItems',                           // 21
-    '  Grp.Name = \'x\'',                               // 22
-    '  GRP:Name = \'y\'',                               // 23
-    '  DoThing(GlobCount)',                             // 24
-    '  Obj.Show()',                                     // 25
-    '  Obj.Label = \'z\'',                              // 26
-    '  Ref &= Obj',                                     // 27
-    '',                                                 // 28
-    'DoThing   PROCEDURE(LONG pValue)',                 // 29
-    'Local       LONG',                                 // 30
-    '  CODE',                                           // 31
-    '  Local = pValue',                                 // 32
-    '  DO Tidy',                                        // 33
-    'Tidy      ROUTINE',                                // 34
-    '  Local = 0',                                      // 35
-    '',                                                 // 36
-    'Thing.Show PROCEDURE',                             // 37
-    '  CODE',                                           // 38
-    '  SELF.Label = \'a\'',                             // 39
-    '  SELF.Work(1)',                                   // 40
-    '  SELF.Size = 2',                                  // 41
-    '  PARENT.Work(3)',                                 // 42
-    '  x# = SELF',                                      // 43
-    '',                                                 // 44
-    'Thing.Work PROCEDURE(LONG n)',                     // 45
-    '  CODE',                                           // 46
-    '  PARENT.Work(n)',                                 // 47
-    '',                                                 // 48
-    'Base.Work  PROCEDURE(LONG n)',                     // 49
-    '  CODE',                                           // 50
+    'Fn:Colon  PROCEDURE(LONG pValue)',                 // 3
+    '  END',                                            // 4
+    'MaxItems  EQUATE(10)',                             // 5
+    'GlobCount LONG',                                   // 6
+    'Grp       GROUP,PRE(GRP)',                         // 7
+    'Name        STRING(20)',                           // 8
+    '          END',                                    // 9
+    'Base      CLASS,TYPE',                             // 10
+    'Size        LONG',                                 // 11
+    'Work        PROCEDURE(LONG n)',                    // 12
+    '          END',                                    // 13
+    'Thing     CLASS(Base),TYPE',                       // 14
+    'Label       STRING(10)',                           // 15
+    'Work        PROCEDURE(LONG n),DERIVED',            // 16
+    'Show        PROCEDURE',                            // 17
+    '          END',                                    // 18
+    'Obj       Thing',                                  // 19
+    'Ref       &Thing',                                 // 20
+    '  CODE',                                           // 21
+    '  GlobCount = MaxItems',                           // 22
+    '  Grp.Name = \'x\'',                               // 23
+    '  GRP:Name = \'y\'',                               // 24
+    '  DoThing(GlobCount)',                             // 25
+    '  Obj.Show()',                                     // 26
+    '  Obj.Label = \'z\'',                              // 27
+    '  Ref &= Obj',                                     // 28
+    '',                                                 // 29
+    'DoThing   PROCEDURE(LONG pValue)',                 // 30
+    'Local       LONG',                                 // 31
+    '  CODE',                                           // 32
+    '  Local = pValue',                                 // 33
+    '  DO Tidy',                                        // 34
+    'Tidy      ROUTINE',                                // 35
+    '  Local = 0',                                      // 36
+    '',                                                 // 37
+    'Thing.Show PROCEDURE',                             // 38
+    '  CODE',                                           // 39
+    '  SELF.Label = \'a\'',                             // 40
+    '  SELF.Work(1)',                                   // 41
+    '  SELF.Size = 2',                                  // 42
+    '  PARENT.Work(3)',                                 // 43
+    '  x# = SELF',                                      // 44
+    '',                                                 // 45
+    'Thing.Work PROCEDURE(LONG n)',                     // 46
+    '  CODE',                                           // 47
+    '  PARENT.Work(n)',                                 // 48
+    '',                                                 // 49
+    'Base.Work  PROCEDURE(LONG n)',                     // 50
+    '  CODE',                                           // 51
+    '  Fn:Colon(n)',                                    // 52
+    '',                                                 // 53
+    'Fn:Colon  PROCEDURE(LONG pValue)',                 // 54
+    '  CODE',                                           // 55
 ];
 const SOURCE = LINES.join('\r\n');
 
 /** [description, line, word, occurrence on the line (0 = first)] */
 const CASES: Array<[string, number, string, number?]> = [
-    ['global variable',                     21, 'GlobCount'],
-    ['equate',                              21, 'MaxItems'],
-    ['GROUP field via dot',                 22, 'Name'],
-    ['GROUP field via prefix',              23, 'GRP:Name'],
-    ['MAP procedure call',                  24, 'DoThing'],
-    ['typed variable',                      25, 'Obj'],
-    ['typed variable method',               25, 'Show'],
-    ['typed variable property',             26, 'Label'],
-    ['reference variable',                  27, 'Ref'],
-    ['procedure local',                     32, 'Local'],
-    ['procedure parameter',                 32, 'pValue'],
-    ['routine',                             33, 'Tidy'],
-    ['local from inside a routine',         35, 'Local'],
-    ['SELF property',                       39, 'Label'],
-    ['SELF method',                         40, 'Work'],
-    ['SELF inherited property',             41, 'Size'],
-    ['PARENT method',                       42, 'Work'],
-    ['bare SELF',                           43, 'SELF'],
-    ['class type name',                     18, 'Thing'],
+    ['global variable',                     22, 'GlobCount'],
+    ['equate',                              22, 'MaxItems'],
+    ['GROUP field via dot',                 23, 'Name'],
+    ['GROUP field via prefix',              24, 'GRP:Name'],
+    ['MAP procedure call',                  25, 'DoThing'],
+    ['typed variable',                      26, 'Obj'],
+    ['typed variable method',               26, 'Show'],
+    ['typed variable property',             27, 'Label'],
+    ['reference variable',                  28, 'Ref'],
+    ['procedure local',                     33, 'Local'],
+    ['procedure parameter',                 33, 'pValue'],
+    ['routine',                             34, 'Tidy'],
+    ['local from inside a routine',         36, 'Local'],
+    ['SELF property',                       40, 'Label'],
+    ['SELF method',                         41, 'Work'],
+    ['SELF inherited property',             42, 'Size'],
+    ['PARENT method',                       43, 'Work'],
+    ['bare SELF',                           44, 'SELF'],
+    ['class type name',                     19, 'Thing'],
+    ['MAP procedure call, colon in the name (#922)', 52, 'Fn:Colon'],
 ];
 
 /**

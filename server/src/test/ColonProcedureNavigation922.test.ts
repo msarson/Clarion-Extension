@@ -1,0 +1,273 @@
+/**
+ * #922 - navigation reaches a procedure whose name holds a colon.
+ *
+ * One program and one MEMBER module call a plain procedure and a colon-named one side by side,
+ * in each arrangement a prototype and a body can take: prototyped in the program's own MAP, in
+ * a MODULE block of that MAP, in a file the MAP INCLUDEs, in a library include nobody includes
+ * (a MODULE block, reached through the procedure index), and a body nothing prototypes in an
+ * include on the search path. Go to Definition, hover, Go to Implementation, Find All
+ * References and Rename are asked at each call. The colon name must answer what the plain name
+ * beside it answers, and the five must name the same declaration.
+ *
+ * A colon is legal in any label (help: Declaration and Statement Labels); #912 built the
+ * prototype and body forms used here on Clarion 10.
+ *
+ * The fixture's project owns every file in its folder, so the reference search reaches each
+ * caller. A declaring include that no project owns is a different search set, for a plain name
+ * as much as a colon one, and is not what these tests are about.
+ */
+import * as assert from 'assert';
+import * as path from 'path';
+import { TextDocument } from 'vscode-languageserver-textdocument';
+import { HoverProvider } from '../providers/HoverProvider';
+import { DefinitionProvider } from '../providers/DefinitionProvider';
+import { ImplementationProvider } from '../providers/ImplementationProvider';
+import { ReferencesProvider } from '../providers/ReferencesProvider';
+import { RenameProvider } from '../providers/RenameProvider';
+import { setServerInitialized } from '../serverState';
+import { StructureDeclarationIndexer } from '../utils/StructureDeclarationIndexer';
+import { definitionLocations, hoverLocations } from './support/hoverDefinitionAgreement';
+import { createDiskSolution, DiskSolution } from './support/diskSolutionFixture';
+
+/** [arrangement, plain name, colon name]. */
+const PAIRS: Array<[string, string, string]> = [
+    ['prototype in the program\'s own MAP', 'OwnP', 'Own:C'],
+    ['prototype in a MODULE block of the MAP', 'ModP', 'Mod:C'],
+    ['prototype in a file the MAP INCLUDEs', 'IncP', 'Inc:C'],
+    ['MODULE prototype in a library include nobody includes', 'LibP', 'Lib:C'],
+    ['body nothing prototypes, in an include on the search path', 'BodyP', 'Body:C'],
+];
+const CALLS = PAIRS.flatMap(([, plain, colon]) => [plain, colon]);
+
+/** Data that shares its exact name with a procedure body in guards.inc, and a word nothing declares. */
+const DATA_USES = ['Glo:Var = 1', "Cus:Name = 'x'", 'Que:Fld = 1'];
+
+const FILES: Record<string, string[]> = {
+    'prog.clw': [
+        '  PROGRAM',
+        '  MAP',
+        'OwnP PROCEDURE()',
+        'Own:C PROCEDURE()',
+        "    MODULE('mod.clw')",
+        'ModP PROCEDURE()',
+        'Mod:C PROCEDURE()',
+        '    END',
+        "    MODULE('caller.clw')",
+        'Caller PROCEDURE()',
+        '    END',
+        "    INCLUDE('mapinc.inc'),ONCE",
+        '  END',
+        'Glo:Var   LONG',
+        'CusRec    GROUP,PRE(Cus)',
+        'Name        STRING(20)',
+        '          END',
+        '  CODE',
+        ...CALLS.map(c => `  ${c}()`),
+        '',
+        'OwnP PROCEDURE()',
+        '  CODE',
+        'Own:C PROCEDURE()',
+        '  CODE',
+    ],
+    'mapinc.inc': ["    MODULE('incmod.clw')", 'IncP PROCEDURE()', 'Inc:C PROCEDURE()', '    END'],
+    'incmod.clw': ["  MEMBER('prog.clw')", '  MAP', '  END', 'IncP PROCEDURE()', '  CODE', 'Inc:C PROCEDURE()', '  CODE'],
+    'mod.clw': ["  MEMBER('prog.clw')", '  MAP', '  END', 'ModP PROCEDURE()', '  CODE', 'Mod:C PROCEDURE()', '  CODE'],
+    'lib.inc': ["  MODULE('libmod.clw')", 'LibP PROCEDURE()', 'Lib:C PROCEDURE()', '  END'],
+    'libmod.clw': ['  MEMBER()', '  MAP', '  END', 'LibP PROCEDURE()', '  CODE', 'Lib:C PROCEDURE()', '  CODE'],
+    'bodies.inc': ['BodyP PROCEDURE()', '  CODE', 'Body:C PROCEDURE()', '  CODE'],
+    // Procedures spelled exactly like the data the callers use. Nothing includes this file, so
+    // only the procedure index knows them, and nothing proves a caller cannot reach it.
+    'guards.inc': ['Glo:Var PROCEDURE()', '  CODE', 'Cus:Name PROCEDURE()', '  CODE', 'Que:Fld PROCEDURE()', '  CODE'],
+    'caller.clw': [
+        "  MEMBER('prog.clw')",
+        '  MAP',
+        '  END',
+        'ModQ      QUEUE,PRE(Que)',
+        'Fld         LONG',
+        '          END',
+        'Caller PROCEDURE()',
+        '  CODE',
+        ...CALLS.map(c => `  ${c}()`),
+        ...DATA_USES.map(u => `  ${u}`),
+        '  No:Such()',
+    ],
+};
+
+/** `file:line` of the nth line (0-based) of a file that reads exactly `text`. */
+function at(file: string, text: string, nth = 0): string {
+    let seen = 0;
+    for (let i = 0; i < FILES[file].length; i++) {
+        if (FILES[file][i] === text && seen++ === nth) return `${file}:${i}`;
+    }
+    throw new Error(`no line "${text}" (#${nth}) in ${file}`);
+}
+
+interface Answers { f12: string[]; hover: string[] | null; impl: string[]; refs: string[]; rename: string[] | 'refused' }
+
+suite('A procedure whose name holds a colon, through the five navigation features (#922)', () => {
+    let fx: DiskSolution;
+    const docs = new Map<string, TextDocument>();
+    const memo = new Map<string, Promise<Answers>>();
+
+    suiteSetup(async () => {
+        setServerInitialized(true);
+        fx = createDiskSolution(FILES);
+        await StructureDeclarationIndexer.getInstance().buildIndex(fx.root);
+        for (const file of ['prog.clw', 'caller.clw']) docs.set(file, fx.open(file));
+    });
+    suiteTeardown(async () => {
+        await (StructureDeclarationIndexer.getInstance() as unknown as { runDeferredValidations(): Promise<void> }).runDeferredValidations();
+        fx.dispose();
+        setServerInitialized(false);
+    });
+
+    const show = (uri: string, line: number) => `${path.basename(decodeURIComponent(uri)).toLowerCase()}:${line}`;
+    const shown = (locations: Array<{ file: string; line: number }>) => locations.map(l => `${path.basename(l.file)}:${l.line}`);
+
+    /** The five answers for the word starting at `column` of a line, the cursor `offset` characters in. */
+    function ask(file: string, lineText: string, word: string, offset = 1): Promise<Answers> {
+        const key = `${file}|${lineText}|${word}|${offset}`;
+        let pending = memo.get(key);
+        if (!pending) {
+            pending = (async () => {
+                const doc = docs.get(file)!;
+                const line = FILES[file].indexOf(lineText);
+                assert.ok(line >= 0, `no line "${lineText}" in ${file}`);
+                const position = { line, character: lineText.indexOf(word) + offset };
+                const def = await new DefinitionProvider().provideDefinition(doc, position);
+                const hover = await new HoverProvider().provideHover(doc, position);
+                const impl = await new ImplementationProvider().provideImplementation(doc, position);
+                const refs = await new ReferencesProvider().provideReferences(doc, position, { includeDeclaration: true });
+                let rename: Answers['rename'];
+                try {
+                    const renamer = new RenameProvider();
+                    await renamer.prepareRename(doc, position);
+                    const edit = await renamer.provideRename(doc, position, 'Renamed');
+                    const edits: string[] = [];
+                    for (const [uri, list] of Object.entries(edit?.changes ?? {})) for (const e of list) edits.push(show(uri, e.range.start.line));
+                    for (const change of (edit?.documentChanges ?? []) as any[]) {
+                        for (const e of change.edits ?? []) edits.push(show(change.textDocument.uri, e.range.start.line));
+                    }
+                    rename = edits.sort();
+                } catch {
+                    rename = 'refused';
+                }
+                return {
+                    f12: shown(definitionLocations(def)),
+                    hover: hover ? shown(hoverLocations(hover)) : null,
+                    impl: shown(definitionLocations(impl)),
+                    refs: (refs ?? []).map(l => show(l.uri, l.range.start.line)).sort(),
+                    rename,
+                };
+            })();
+            memo.set(key, pending);
+        }
+        return pending;
+    }
+    const call = (file: string, name: string, offset = 1) => ask(file, `  ${name}()`, name, offset);
+
+    /** What every feature must answer for a procedure, by arrangement. */
+    function expected(name: string): Answers {
+        const proto = `${name} PROCEDURE()`;
+        const calls = [at('caller.clw', `  ${name}()`), at('prog.clw', `  ${name}()`)];
+        const whole = (prototype: string, body: string): Answers => ({
+            f12: [prototype], hover: [prototype, body], impl: [body],
+            refs: [...calls, prototype, body].sort(), rename: [...calls, prototype, body].sort(),
+        });
+        switch (name.slice(0, 3)) {
+            case 'Own': return whole(at('prog.clw', proto, 0), at('prog.clw', proto, 1));
+            case 'Mod': return whole(at('prog.clw', proto), at('mod.clw', proto));
+            case 'Inc': return whole(at('mapinc.inc', proto), at('incmod.clw', proto));
+            case 'Lib': return whole(at('lib.inc', proto), at('libmod.clw', proto));
+            default: {
+                // A body nothing prototypes: Go to Definition opens it, there is no card and no
+                // separate implementation to go to.
+                const body = at('bodies.inc', proto);
+                return { f12: [body], hover: null, impl: [], refs: [...calls, body].sort(), rename: [...calls, body].sort() };
+            }
+        }
+    }
+
+    const FEATURES: Array<[keyof Answers, string]> = [
+        ['f12', 'Go to Definition'], ['hover', 'hover'], ['impl', 'Go to Implementation'],
+        ['refs', 'Find All References'], ['rename', 'Rename'],
+    ];
+
+    for (const [arrangement, plain, colon] of PAIRS) {
+        for (const file of ['prog.clw', 'caller.clw']) {
+            const from = file === 'prog.clw' ? 'the program' : 'a MEMBER module';
+            for (const [feature, label] of FEATURES) {
+                test(`guard: ${label}, ${arrangement}, plain name called from ${from}`, async () => {
+                    assert.deepStrictEqual((await call(file, plain))[feature], expected(plain)[feature]);
+                });
+                test(`${label}, ${arrangement}, colon name called from ${from}`, async () => {
+                    assert.deepStrictEqual((await call(file, colon))[feature], expected(colon)[feature]);
+                });
+            }
+            test(`${arrangement}, colon name called from ${from}: the five name one declaration`, async () => {
+                const a = await call(file, colon);
+                const detail = JSON.stringify(a);
+                assert.strictEqual(a.f12.length, 1, `Go to Definition names one declaration: ${detail}`);
+                const declaration = a.f12[0];
+                if (a.hover) assert.ok(a.hover.includes(declaration), `the card links it: ${detail}`);
+                assert.ok(a.refs.includes(declaration), `references list it: ${detail}`);
+                assert.ok(a.refs.includes(at(file, `  ${colon}()`)), `references list the call under the cursor: ${detail}`);
+                assert.notStrictEqual(a.rename, 'refused', detail);
+                assert.deepStrictEqual(a.rename, a.refs, `rename edits what references list, all of it: ${detail}`);
+                if (a.hover && a.hover.length > 1) {
+                    assert.deepStrictEqual(a.impl, [a.hover[1]], `Go to Implementation opens the body the card links: ${detail}`);
+                }
+            });
+        }
+    }
+
+    test('Go to Implementation with the cursor after the colon', async () => {
+        for (const [, , colon] of PAIRS) {
+            const a = await call('caller.clw', colon, colon.length - 1);
+            assert.deepStrictEqual(a.impl, expected(colon).impl, colon);
+        }
+    });
+
+    // Guards: data that shares its exact name with an indexed procedure keeps today's answer
+    // in every feature, and a colon word nothing declares stays empty.
+
+    const use = (text: string) => ask('caller.clw', `  ${text}`, text.split(' ')[0]);
+
+    test('guard: a global variable spelled like an indexed procedure', async () => {
+        const decl = at('prog.clw', 'Glo:Var   LONG');
+        const uses = [decl, at('caller.clw', '  Glo:Var = 1')].sort();
+        const a = await use(DATA_USES[0]);
+        assert.deepStrictEqual(a.f12, [decl]);
+        assert.deepStrictEqual(a.hover, [decl]);
+        assert.deepStrictEqual(a.impl, []);
+        assert.deepStrictEqual(a.refs, uses);
+        assert.deepStrictEqual(a.rename, uses);
+    });
+
+    test('guard: a prefixed field spelled like an indexed procedure', async () => {
+        const decl = at('prog.clw', 'Name        STRING(20)');
+        const uses = [decl, at('caller.clw', "  Cus:Name = 'x'")].sort();
+        const a = await use(DATA_USES[1]);
+        assert.deepStrictEqual(a.f12, [decl]);
+        assert.deepStrictEqual(a.hover, [decl]);
+        assert.deepStrictEqual(a.impl, []);
+        assert.deepStrictEqual(a.refs, uses);
+        assert.deepStrictEqual(a.rename, uses);
+    });
+
+    test('guard: a module queue field spelled like an indexed procedure', async () => {
+        const decl = at('caller.clw', 'Fld         LONG');
+        const uses = [decl, at('caller.clw', '  Que:Fld = 1')].sort();
+        const a = await use(DATA_USES[2]);
+        assert.deepStrictEqual(a.f12, [decl]);
+        assert.deepStrictEqual(a.hover, [decl]);
+        assert.deepStrictEqual(a.impl, []);
+        assert.deepStrictEqual(a.refs, uses);
+        assert.deepStrictEqual(a.rename, uses);
+    });
+
+    test('guard: a colon word nothing declares stays empty, and rename is refused', async () => {
+        const a = await ask('caller.clw', '  No:Such()', 'No:Such');
+        assert.deepStrictEqual(a, { f12: [], hover: null, impl: [], refs: [], rename: 'refused' });
+    });
+});
