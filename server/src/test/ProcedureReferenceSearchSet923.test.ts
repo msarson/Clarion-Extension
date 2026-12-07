@@ -615,6 +615,47 @@ suite('A project that declares a procedure of that name for itself (#923)', () =
         });
     }
 
+    test('guard: a module listed by two projects that both declare the name is not listed (#928)', async () => {
+        const sources: Sources = {
+            ...GHOST_LIB, ...ownerC('PROCEDURE'),
+            'D/d.clw': ['  PROGRAM', '  MAP', 'GhostP PROCEDURE()', '  END', '  CODE', '  GhostP()', '', 'GhostP PROCEDURE()', '  CODE'],
+            'S/common.clw': ['  MEMBER()', '  MAP', '  END', 'Common PROCEDURE()', '  CODE', '  GhostP()'],
+        };
+        fx = await createFixture(sources, {
+            A: ['A/a.clw'],
+            C: ['C/c.clw', 'C/c_gmod.clw', 'C/c_bare.clw', 'S/common.clw'],
+            D: ['D/d.clw', 'S/common.clw'],
+        });
+        const got = await fromCall(fx, sources, 'A/a.clw', 'GhostP');
+        assert.deepStrictEqual(got.refs, GHOST_OF_A, 'Find All References');
+        assert.deepStrictEqual(got.rename, GHOST_OF_A, 'Rename');
+    });
+
+    // #928 - the file that shows a project declares the name is itself listed by two
+    // projects: a module of program P1, whose MAP declares a GhostP, that P2's project lists
+    // too. That is evidence for P1, which alone lists p1.clw, and none for P2: P2's own
+    // program calls the library procedure.
+    for (const order of [['P1', 'P2'], ['P2', 'P1']]) {
+        test(`a module of a program that declares the name, listed by a second project too, does not make the second one declare it, projects in the order ${order.join(', ')} (#928)`, async () => {
+            const sources: Sources = {
+                ...GHOST_LIB,
+                'P1/p1.clw': [
+                    '  PROGRAM', '  MAP', 'GhostP PROCEDURE()', "    MODULE('s.clw')", 'SProc PROCEDURE()', '    END', '  END',
+                    '  CODE', '  GhostP()', '', 'GhostP PROCEDURE()', '  CODE',
+                ],
+                'S/s.clw': ["  MEMBER('p1.clw')", '  MAP', '  END', 'SProc PROCEDURE()', '  CODE', '  GhostP()'],
+                'P2/p2.clw': ['  PROGRAM', '  MAP', '  END', '  CODE', '  GhostP()'],
+            };
+            const lists: Record<string, string[]> = { P1: ['P1/p1.clw', 'S/s.clw'], P2: ['P2/p2.clw', 'S/s.clw'] };
+            fx = await createFixture(sources, { A: ['A/a.clw'], ...Object.fromEntries(order.map(name => [name, lists[name]])) });
+            // P1's calls, in p1.clw and in the shared module, are P1's own GhostP.
+            const want = [...GHOST_OF_A, 'p2.clw:4'].sort();
+            const got = await fromCall(fx, sources, 'A/a.clw', 'GhostP');
+            assert.deepStrictEqual(got.refs, want, 'Find All References');
+            assert.deepStrictEqual(got.rename, want, 'Rename');
+        });
+    }
+
     // #928 - programs A and E both include the header, so E's calls are real uses. A module
     // of E that sees the program's MAP cannot declare the same name and signature again (the
     // compiler refuses it: "Indistinguishable new prototype"), so that shape is not tested.
