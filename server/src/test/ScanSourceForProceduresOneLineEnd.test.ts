@@ -1263,9 +1263,9 @@ suite('scanSourceForProcedures: a prototype line that also closes its MAP or MOD
     readsMap("guard: OMIT('***') in a string or a comment opens nothing",
         ['  MAP', "Helper              PROCEDURE(LONG pValue),NAME(';OMIT(''***'')') ! ;OMIT('***')", ' ! Prose.', OTHER, LOCAL, END], ['Helper', 'Other', 'Local']);
 
-    test('guard: an OMIT block outside a MAP is read as code, as it always was', () => {
-        // Skipping is for an open MAP or MODULE only. Elsewhere the scan reads omitted lines
-        // as it did: Old is listed, which is a separate question.
+    test('an OMIT block outside a MAP is left out too (#921)', () => {
+        // Until #921 skipping was for an open MAP or MODULE only, and this test pinned Old as
+        // listed at line 5 by both scans.
         const src = [
             '  PROGRAM',
             '  MAP',
@@ -1280,8 +1280,8 @@ suite('scanSourceForProcedures: a prototype line that also closes its MAP or MOD
             'Local               PROCEDURE()',
             '  CODE',
         ];
-        assert.deepStrictEqual(scan(src).map(p => `${p.name}@${p.line}`), ['Local@2', 'Old@5', 'Local@10']);
-        assert.deepStrictEqual(scan(src, true).map(p => `${p.name}@${p.line}`), ['Old@5', 'Local@10']);
+        assert.deepStrictEqual(scan(src).map(p => `${p.name}@${p.line}`), ['Local@2', 'Local@10']);
+        assert.deepStrictEqual(scan(src, true).map(p => `${p.name}@${p.line}`), ['Local@10']);
     });
 
     test('an OMIT block in a MAP with no terminator runs to the end of the file', () => {
@@ -1550,4 +1550,188 @@ suite('scanSourceForDeclarations: a prototype line that also closes its MAP or M
             assert.deepStrictEqual(found, ['Holder CLASS', 'Rec GROUP']);
         });
     }
+});
+
+/**
+ * #921. The compiler never reads an unconditional OMIT('terminator') block, wherever it is
+ * (test-programs/OneLineEndTest, the omit cases, compiled on Clarion 10 and 12): in a data
+ * section it declares nothing and opens nothing, inside a structure it takes its own lines
+ * out of the body, in a code section it is not compiled, and a column-0 `Name PROCEDURE` in
+ * it starts no procedure. Since #919 scanSourceForProcedures left such a block out while a
+ * MAP or MODULE was open, and read it as code everywhere else: an omitted procedure was
+ * indexed, an omitted structure header went on the structure stack, and an omitted END or
+ * a line of prose ending in a period took a real structure off it.
+ */
+suite('scanSourceForProcedures: an unconditional OMIT block outside a MAP (#921)', () => {
+
+    const scan = (src: string[], implementationsOnly = false) =>
+        scanSourceForProcedures(src.join('\n'), 'C:\\x\\main.clw', { implementationsOnly });
+    const found = (src: string[], implementationsOnly = false) => scan(src, implementationsOnly).map(p => `${p.name}@${p.line}`);
+    const localClasses = (src: string[]) =>
+        scan(src, true).flatMap(p => (p.localClasses ?? []).map(c => `${p.name}: ${c.name}(${c.methods.join(',')})`));
+
+    const OMIT = "  OMIT('***')";
+    const STARS = '  ***';
+    const MEMBER = "  MEMBER('main.clw')";
+    const HEAD = ['  PROGRAM', '  MAP', 'Local               PROCEDURE()', '  END'];
+    const LOCAL_BODY = ['Local               PROCEDURE()', '  CODE', '  RETURN'];
+
+    test('a column-0 procedure in an OMIT block in the data section is not indexed', () => {
+        const src = [...HEAD, OMIT, 'Old                 PROCEDURE()', '  CODE', 'Old.Run             PROCEDURE()', STARS, '  CODE', '', ...LOCAL_BODY];
+        assert.deepStrictEqual(found(src), ['Local@2', 'Local@11']);
+        assert.deepStrictEqual(found(src, true), ['Local@11']);
+    });
+
+    test('a column-0 procedure in an OMIT block in a code section is not indexed, and the one after the block is', () => {
+        // test-programs/OneLineEndTest, omitAcrossProcedures.
+        const src = [
+            ...HEAD, '  CODE', '',
+            'Local               PROCEDURE()', 'Mine                  LONG', '  CODE', OMIT,
+            'Helper              PROCEDURE()', 'Theirs                LONG', '  CODE', STARS, '  Mine = 2', '',
+            'Helper              PROCEDURE()', '  CODE',
+        ];
+        assert.deepStrictEqual(found(src), ['Local@2', 'Local@6', 'Helper@16']);
+        assert.deepStrictEqual(found(src, true), ['Local@6', 'Helper@16']);
+    });
+
+    for (const keyword of ['CLASS', 'CLASS,TYPE', 'INTERFACE']) {
+        test(`an omitted ${keyword} header with no END hides no procedure after it`, () => {
+            const src = [
+                MEMBER, OMIT, `Ghost               ${keyword}`, STARS, '',
+                'First               PROCEDURE()', '  CODE', '  RETURN', '',
+                'Second              PROCEDURE()', '  CODE', '  IF Count', '  END', '',
+                'Third               PROCEDURE()', '  CODE',
+            ];
+            assert.deepStrictEqual(found(src), ['First@5', 'Second@9', 'Third@14']);
+            assert.deepStrictEqual(found(src, true), ['First@5', 'Second@9', 'Third@14']);
+        });
+    }
+
+    for (const keyword of ['GROUP', 'QUEUE', 'FILE', 'VIEW(Orders)']) {
+        test(`an omitted ${keyword} header in a procedure's data section does not hide its local class`, () => {
+            const src = [
+                MEMBER,
+                'First               PROCEDURE()', OMIT, `Ghost                 ${keyword}`, STARS,
+                'Worker                CLASS', 'Run                     PROCEDURE()', '                      END',
+                '  CODE', '  RETURN', '',
+                'Worker.Run          PROCEDURE()', '  CODE',
+            ];
+            assert.deepStrictEqual(localClasses(src), ['First: Worker(Run)']);
+            assert.deepStrictEqual(found(src, true), ['First@1', 'Worker.Run@11']);
+        });
+    }
+
+    for (const omitted of ['                    END', 'This member was removed.', 'Old                   LONG.', 'Old                   LONG END', '  ..']) {
+        test(`inside a class body, omitted text closes nothing: ${omitted.trim()}`, () => {
+            // The members after the block are members still: Run is no procedure.
+            const src = [
+                MEMBER,
+                'Holder              CLASS,TYPE', 'Z                     LONG', OMIT, omitted, STARS,
+                'Run                   PROCEDURE()', 'Stop                  PROCEDURE()', '                    END', '',
+                'Helper              PROCEDURE()', '  CODE',
+            ];
+            assert.deepStrictEqual(found(src), ['Helper@10']);
+            assert.deepStrictEqual(found(src, true), ['Helper@10']);
+        });
+    }
+
+    test('an omitted structure header inside a class body leaves the class END to the class', () => {
+        // test-programs/OneLineEndTest, omitInClassHeader.
+        const src = [
+            MEMBER,
+            'Holder              CLASS,TYPE', 'Z                     LONG', OMIT, 'Inner                 GROUP', STARS,
+            'Run                   PROCEDURE()', '                    END', '',
+            'Helper              PROCEDURE()', '  CODE', '  RETURN', '',
+            'Holder.Run          PROCEDURE()', '  CODE',
+        ];
+        assert.deepStrictEqual(found(src), ['Helper@9', 'Holder.Run@13']);
+        assert.deepStrictEqual(found(src, true), ['Helper@9', 'Holder.Run@13']);
+    });
+
+    test('a prototype omitted from a local class is not one of its methods', () => {
+        const src = [
+            MEMBER,
+            'First               PROCEDURE()',
+            'Worker                CLASS', 'Run                     PROCEDURE()', OMIT, 'Gone                    PROCEDURE()', STARS, '                      END',
+            '  CODE',
+        ];
+        assert.deepStrictEqual(localClasses(src), ['First: Worker(Run)']);
+    });
+
+    test('a class omitted from a data section is not a local class', () => {
+        const src = [
+            MEMBER,
+            'First               PROCEDURE()', OMIT,
+            'Old                   CLASS', 'Run                     PROCEDURE()', '                      END', STARS,
+            'Worker                CLASS', 'Run                     PROCEDURE()', '                      END',
+            '  CODE',
+        ];
+        assert.deepStrictEqual(localClasses(src), ['First: Worker(Run)']);
+    });
+
+    test('the block ends at its terminator anywhere on a line, in its own case, and that whole line is omitted', () => {
+        const src = [
+            MEMBER, "  OMIT('EndOmit')", 'Prose with ENDOMIT and endomit.',
+            'Old                 PROCEDURE()', 'Bogus               PROCEDURE() ! xxEndOmityy',
+            'Real                PROCEDURE()', '  CODE',
+        ];
+        assert.deepStrictEqual(found(src), ['Real@5']);
+        assert.deepStrictEqual(found(src, true), ['Real@5']);
+    });
+
+    test("the rest of the directive's own line is omitted, and what precedes the directive is read", () => {
+        // test-programs/OneLineEndTest, omitCodeRestOfLine and omitCodeBeforeDirective.
+        const src = [
+            MEMBER,
+            'First               PROCEDURE()', '  CODE', "  Count = 5;OMIT('***');Count = 6", 'Old                 PROCEDURE()', STARS, '',
+            'Real                PROCEDURE()', '  CODE',
+        ];
+        assert.deepStrictEqual(found(src), ['First@1', 'Real@7']);
+        assert.deepStrictEqual(found(src, true), ['First@1', 'Real@7']);
+    });
+
+    test('a block that is never ended runs to the end of the file', () => {
+        // Not source that builds (OMIT not terminated): nothing after the directive is read.
+        const src = [MEMBER, 'First               PROCEDURE()', '  CODE', OMIT, 'Old                 PROCEDURE()', '  CODE'];
+        assert.deepStrictEqual(found(src), ['First@1']);
+        assert.deepStrictEqual(found(src, true), ['First@1']);
+    });
+
+    // --- Guards: what is read as it always was. ---------------------------------------------
+    for (const directive of ["  OMIT('***',_Flag_)", "  COMPILE('***',_Flag_)", "  COMPILE('***',_Flag_ = 1)", "  COMPILE('***')"]) {
+        test(`guard: ${directive.trim()} is read as code`, () => {
+            // The scan cannot evaluate a condition, and COMPILE with none is always compiled.
+            const src = [
+                MEMBER, directive, 'Either              PROCEDURE()', '  CODE', STARS,
+                'Holder              CLASS,TYPE', directive, 'Run                   PROCEDURE()', STARS, '                    END',
+                'Real                PROCEDURE()', '  CODE',
+            ];
+            assert.deepStrictEqual(found(src), ['Either@2', 'Real@10']);
+            assert.deepStrictEqual(found(src, true), ['Either@2', 'Real@10']);
+        });
+    }
+
+    test('guard: Omit as a label, in a string and in a comment opens no block', () => {
+        const src = [
+            MEMBER,
+            'Omit                PROCEDURE()', "Text                  STRING(';OMIT(''***'')')", "Omitted               LONG ! ;OMIT('***')",
+            '  CODE', "  Text = 'x;OMIT(' ! OMIT('***')", "  ! OMIT('***')", '  Omitted = 1', '',
+            'Real                PROCEDURE()', '  CODE',
+        ];
+        assert.deepStrictEqual(found(src), ['Omit@1', 'Real@9']);
+        assert.deepStrictEqual(found(src, true), ['Omit@1', 'Real@9']);
+    });
+
+    test("guard: OMIT('***') ! *** is a block of that line alone", () => {
+        // test-programs/OneLineEndTest, omitCodeSameLineTerminator.
+        const src = [MEMBER, OMIT + ' ! ***', 'Real                PROCEDURE()', '  CODE'];
+        assert.deepStrictEqual(found(src), ['Real@2']);
+        assert.deepStrictEqual(found(src, true), ['Real@2']);
+    });
+
+    test('guard: a MAP after an OMIT block is read as a MAP', () => {
+        const src = ['  PROGRAM', OMIT, 'Prose.', STARS, '  MAP', '      Kept(LONG)', 'Local               PROCEDURE()', '  END', '  CODE', '', ...LOCAL_BODY];
+        assert.deepStrictEqual(found(src), ['Kept@5', 'Local@6', 'Local@10']);
+        assert.deepStrictEqual(found(src, true), ['Local@10']);
+    });
 });
