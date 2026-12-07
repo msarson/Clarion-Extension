@@ -336,6 +336,74 @@ suite('A call of a procedure beside data of the same name, in every statement fo
     });
 });
 
+// ── Data alone on a line is still data: a continued line, a split assignment ────────────────
+
+const SPLIT: Sources = {
+    'prog.clw': [
+        '  PROGRAM', '  MAP', "    MODULE('split.clw')", 'Split PROCEDURE()', 'QUse PROCEDURE()', '    END',
+        'Tally PROCEDURE()', '  END', '  CODE', '  Tally()', '', 'Tally PROCEDURE()', '  CODE',
+    ],
+    'split.clw': [
+        "  MEMBER('prog.clw')",
+        'Split PROCEDURE()',
+        'Tally LONG',
+        '  CODE',
+        '  Tally |',            // 4: an assignment split over two lines
+        '    = 5',
+        '  Tally()',            // 6: the procedure
+        'QUse PROCEDURE()',
+        'Tally QUEUE',          // 8
+        'F LONG',
+        '  END',
+        'Other GROUP',
+        'F LONG',
+        '  END',
+        'C LONG',
+        '  CODE',
+        '  FREE(Tally)',        // 16
+        '  ADD( |',
+        '    Tally |',          // 18: alone on a continued line
+        '    )',
+        '  IF C THEN Other = |',
+        '    Tally.',           // 21: alone, before the terminating period
+        '  Tally.F = 1',        // 22
+        '  Tally = Other',      // 23
+    ],
+};
+
+suite('Data alone on a line beside a procedure of the same name (#925)', () => {
+    let fx: Fixture;
+    suiteSetup(async () => {
+        setServerInitialized(true);
+        fx = await createFixture(SPLIT, { P: Object.keys(SPLIT) });
+    });
+    suiteTeardown(async () => {
+        await fx.dispose();
+        setServerInitialized(false);
+    });
+
+    test('the procedure: its prototype, body and calls; not the split assignment or the queue on a continued line', async () => {
+        const want = ['prog.clw:11', 'prog.clw:6', 'prog.clw:9', 'split.clw:6'];
+        const got = await askAt(fx, SPLIT, 'prog.clw', '  Tally()');
+        assert.deepStrictEqual(got.refs, want, 'Find All References');
+        assert.deepStrictEqual(got.rename, want, 'Rename');
+    });
+
+    test('a local QUEUE keeps every use: alone on a continued line, before a terminating period, as a receiver', async () => {
+        const want = ['split.clw:16', 'split.clw:18', 'split.clw:21', 'split.clw:22', 'split.clw:23', 'split.clw:8'];
+        const got = await askAt(fx, SPLIT, 'split.clw', '  Tally = Other');
+        assert.deepStrictEqual(got.refs, want, 'Find All References');
+        assert.deepStrictEqual(got.rename, want, 'Rename');
+    });
+
+    test('a local keeps the assignment split over two lines, and not the call beside it', async () => {
+        const want = ['split.clw:2', 'split.clw:4'];
+        const got = await askAt(fx, SPLIT, 'split.clw', '  Tally |');
+        assert.deepStrictEqual(got.refs, want, 'Find All References');
+        assert.deepStrictEqual(got.rename, want, 'Rename');
+    });
+});
+
 // Without a solution the modules are searched on reach alone (#923), where a hit is listed
 // only when it resolves to the declaration: a call beside data of that name is not listed
 // there (both.clw is left out), which loses a use and never lists the data.
