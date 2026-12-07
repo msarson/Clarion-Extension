@@ -106,6 +106,36 @@ suite('scanSourceForProcedures: bodies with a colon in the label (#912)', () => 
         assert.strictEqual(found[0].signature, '(LONG id),LONG');
     });
 
+    test('the default scan finds a body whose label holds two colons together', () => {
+        // `Rpt::Proc PROCEDURE()` builds on Clarion 10, as a prototype and as a body.
+        const source = ['Rpt::Proc PROCEDURE()', '  CODE'].join('\n');
+        const found = at(source, 0);
+        assert.strictEqual(found.length, 1, 'one entry for the body line');
+        assert.strictEqual(found[0].name, 'Rpt::Proc');
+        assert.strictEqual(found[0].kind, 'procedure');
+    });
+
+    test('the default scan finds a method body with the colon after the dot only', () => {
+        const source = ['  MEMBER()', 'Holder.Pre:Run PROCEDURE()', '  CODE'].join('\n');
+        const found = at(source, 1);
+        assert.strictEqual(found.length, 1, 'one entry for the body line');
+        assert.strictEqual(found[0].name, 'Holder.Pre:Run');
+        assert.strictEqual(found[0].kind, 'method');
+    });
+
+    test('a column-0 colon prototype inside a MAP is one entry, with the signature a plain name has', () => {
+        // Before #912 the line was read by the MAP shorthand branch, whose signature is the
+        // text after the name (`PROCEDURE(LONG id),LONG`). It is now read as a column-0
+        // `Name PROCEDURE` line, as a plain name always was: the text after the keyword.
+        const source = ['  MAP', 'Fn:Co PROCEDURE(LONG id),LONG', 'Plain PROCEDURE(LONG id),LONG', '  END'].join('\n');
+        const colon = at(source, 1);
+        assert.strictEqual(colon.length, 1, 'one entry, not one from each branch');
+        assert.strictEqual(colon[0].name, 'Fn:Co');
+        assert.strictEqual(colon[0].kind, 'procedure');
+        assert.strictEqual(colon[0].signature, '(LONG id),LONG');
+        assert.strictEqual(at(source, 2)[0].signature, '(LONG id),LONG', 'the plain name it must match');
+    });
+
     test('a colon MAP prototype keeps its entry and its body is a second one, each once', () => {
         const entries = scanSourceForProcedures(SOURCE, 'C:\\x\\prog.clw').filter(p => p.name === 'Fn:Co');
         assert.deepStrictEqual(entries.map(p => p.line), [2, 19], 'the prototype first, then the body, as for a plain name');
