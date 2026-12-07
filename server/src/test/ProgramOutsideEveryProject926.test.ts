@@ -42,6 +42,7 @@ const SOURCES: Sources = {
         '  MAP',
         'LoneP PROCEDURE()',
         'Lone:C PROCEDURE()',
+        'DllP PROCEDURE()',
         "    MODULE('x_mod.clw')",
         'ModX PROCEDURE()',
         '    END',
@@ -52,13 +53,18 @@ const SOURCES: Sources = {
         '  Lone:C()',
         '  ModX()',
         '  LoneG = 1',
+        '  DllP()',
         '',
         'LoneP PROCEDURE()',
         '  CODE',
         'Lone:C PROCEDURE()',
         '  CODE',
+        'DllP PROCEDURE()',
+        '  CODE',
     ],
-    'X/x_mod.clw': ["  MEMBER('x.clw')", '  MAP', '  END', 'ModX PROCEDURE()', '  CODE', '  LoneP()', '  Lone:C()', '  LoneG = 1'],
+    'X/x_mod.clw': ["  MEMBER('x.clw')", '  MAP', '  END', 'ModX PROCEDURE()', '  CODE', '  LoneP()', '  Lone:C()', '  LoneG = 1', '  DllP()'],
+    // A module of that program its MAP does not name: nothing leads to it.
+    'X/x_loose.clw': ["  MEMBER('x.clw')", '  MAP', '  END', 'LooseX PROCEDURE()', '  CODE', '  LoneP()'],
 
     // Headers no project owns: one both loaded programs include, one nothing includes.
     'lib/shared.inc': ["  MODULE('sharedmod.clw')", 'SharedP PROCEDURE()', '  END'],
@@ -96,19 +102,24 @@ const SOURCES: Sources = {
     'A/a_m.clw': ["  MEMBER('a.clw')", '  MAP', '  END', 'AM PROCEDURE()', '  CODE', '  LoneP()', '  Lone:C()', '  SharedP()', '  OrphanP()', '  BodyP()', '  LoneG = 1'],
 
     // Program B, owned by project B: declares neither name, and a module that uses them anyway.
+    // It reaches DllP through its own prototype in MODULE('x.dll'): a declaration of its own.
     'B/b.clw': [
         '  PROGRAM',
         '  MAP',
         "    MODULE('b_m.clw')",
         'BM PROCEDURE()',
         '    END',
+        "    MODULE('x.dll')",
+        'DllP PROCEDURE()',
+        '    END',
         "    INCLUDE('shared.inc'),ONCE",
         '  END',
         '  CODE',
         '  SharedP()',
         '  OrphanP()',
+        '  DllP()',
     ],
-    'B/b_m.clw': ["  MEMBER('b.clw')", '  MAP', '  END', 'BM PROCEDURE()', '  CODE', '  LoneP()', '  Lone:C()', '  SharedP()', '  OrphanP()', '  BodyP()', '  LoneG = 1'],
+    'B/b_m.clw': ["  MEMBER('b.clw')", '  MAP', '  END', 'BM PROCEDURE()', '  CODE', '  LoneP()', '  Lone:C()', '  SharedP()', '  OrphanP()', '  BodyP()', '  LoneG = 1', '  DllP()'],
 };
 const PROJECTS: Record<string, string[]> = { A: ['A/a.clw', 'A/a_m.clw'], B: ['B/b.clw', 'B/b_m.clw'] };
 
@@ -124,7 +135,8 @@ function whole(name: string, only: (file: string) => boolean): string[] {
     return found.sort();
 }
 const show = (uri: string, line: number) => `${path.basename(decodeURIComponent(uri)).toLowerCase()}:${line}`;
-const inX = (file: string) => file.startsWith('X/');
+/** The program no project owns and the module its MAP names. */
+const inX = (file: string) => file === 'X/x.clw' || file === 'X/x_mod.clw';
 const inA = (file: string) => file.startsWith('A/');
 
 suite('A procedure of a program no project owns is searched for in that program (#926)', () => {
@@ -197,18 +209,13 @@ suite('A procedure of a program no project owns is searched for in that program 
             }
             servers.push(server);
         }
-        const ownerOf = (filePath: string) => {
-            const wanted = path.normalize(filePath).toLowerCase();
-            return servers.find(p => p.sourceFiles.some(sf => path.join(p.path, sf.relativePath).toLowerCase() === wanted));
-        };
-        holder.instance = {
+        // The lookup under test is the real one: only what would leave the fixture is stubbed.
+        holder.instance = Object.assign(Object.create(SolutionManager.prototype), {
             solution: { projects: servers },
-            findProjectForFile: ownerOf,
-            getProjectPathForFile: (filePath: string) => ownerOf(filePath)?.path ?? path.dirname(filePath),
             getEquatesTokens: () => [],
             getEquatesPath: () => undefined,
             findFileWithExtension: () => null,
-        } as unknown as SolutionManager;
+        }) as SolutionManager;
         // As in a loaded solution: the file graph and the reference index know the projects' files.
         await FileRelationshipGraph.getInstance().buildInBackground(owned);
         await ReferenceCountIndex.getInstance().buildInBackground(owned);
@@ -274,6 +281,68 @@ suite('A procedure of a program no project owns is searched for in that program 
         });
     }
 
+    test('a loaded program that reaches the procedure through its own MODULE(\'x.dll\') prototype is not listed', async () => {
+        // A different declaration; the DLL-family expansion applies to a program a loaded project owns.
+        const want = whole('DllP', inX);
+        for (const file of ['X/x.clw', 'X/x_mod.clw']) {
+            const got = await fromCall(file, 'DllP');
+            assert.deepStrictEqual(got.refs, want, `${file}: Find All References`);
+            assert.deepStrictEqual(got.rename, want, `${file}: Rename`);
+            assert.deepStrictEqual(got.folders, ['x'], `${file}: searched ${got.files.join(', ')}`);
+        }
+    });
+
+    test('a module the program\'s MAP names in a MODULE block is searched from the program file', async () => {
+        const got = await fromCall('X/x.clw', 'LoneP');
+        assert.ok(got.files.includes('x/x_mod.clw'), `searched: ${got.files.join(', ')}`);
+        const call = `x_mod.clw:${SOURCES['X/x_mod.clw'].indexOf('  LoneP()')}`;
+        assert.ok(got.refs.includes(call), 'Find All References holds the module\'s call');
+        assert.ok((got.rename as string[]).includes(call), 'Rename edits the module\'s call');
+    });
+
+    test('known limit: a module the MAP does not name is not searched from the program file, and is from itself', async () => {
+        const named = whole('LoneP', inX);
+        const all = whole('LoneP', file => file.startsWith('X/'));
+        assert.strictEqual(all.length, named.length + 1, 'the loose module holds one call');
+        const fromProgram = await fromCall('X/x.clw', 'LoneP');
+        assert.deepStrictEqual(fromProgram.refs, named, 'from the program: Find All References');
+        assert.deepStrictEqual(fromProgram.rename, named, 'from the program: Rename');
+        const fromLoose = await fromCall('X/x_loose.clw', 'LoneP');
+        assert.deepStrictEqual(fromLoose.refs, all, 'from the loose module: Find All References');
+        assert.deepStrictEqual(fromLoose.rename, all, 'from the loose module: Rename');
+        assert.deepStrictEqual(fromLoose.folders, ['x'], `searched: ${fromLoose.files.join(', ')}`);
+    });
+
+    test('guard: the lookup names the project of a file it lists, whatever the form of the path', () => {
+        const sm = SolutionManager.getInstance()!;
+        const plain = path.join(root, 'A', 'a.clw');
+        const forms = [
+            plain,
+            plain.toUpperCase(),
+            plain.toLowerCase(),
+            plain.replace(/\\/g, '/'),
+            path.join(root, 'A', '.', 'a.clw'),
+            `${root}\\B\\..\\A\\a.clw`,
+            `${root}\\A\\\\a.clw`,
+        ];
+        for (const form of forms) assert.strictEqual(sm.findProjectForFile(form)?.name, 'A', form.slice(root.length));
+        assert.strictEqual(sm.findProjectForFile(path.join(root, 'A', 'a_m.clw').toUpperCase())?.name, 'A');
+        assert.strictEqual(sm.findProjectForFile(path.join(root, 'B', 'b_m.clw'))?.name, 'B');
+        assert.strictEqual(sm.findProjectForFile(path.join(root, 'X', 'x.clw')), undefined, 'a file no project lists');
+        assert.strictEqual(sm.findProjectForFile(path.join(root, 'lib', 'shared.inc')), undefined, 'a header no project lists');
+    });
+
+    test('guard: a program a project owns, opened under a path in another case, is searched for in its project', async () => {
+        const line = SOURCES['A/a.clw'].indexOf('  LoneP()');
+        const uri = `file:///${path.join(root, 'A', 'a.clw').replace(/\\/g, '/').toUpperCase()}`;
+        const doc = TextDocument.create(uri, 'clarion', 1, SOURCES['A/a.clw'].join('\r\n'));
+        TokenCache.getInstance().getTokens(doc);
+        searched = [];
+        const refs = await new ReferencesProvider().provideReferences(doc, { line, character: 3 }, { includeDeclaration: true });
+        assert.deepStrictEqual([...new Set(searched)], ['a/a.clw', 'a/a_m.clw'], 'searched');
+        assert.deepStrictEqual([...new Set((refs ?? []).map(l => show(l.uri, l.range.start.line)))].sort(), whole('LoneP', inA), 'Find All References');
+    });
+
     test('guard: a procedure of a header two programs include is searched for in both projects', async () => {
         const want = whole('SharedP', () => true);
         for (const file of ['A/a.clw', 'B/b_m.clw']) {
@@ -298,7 +367,12 @@ suite('A procedure of a program no project owns is searched for in that program 
         const got = await fromCall('X/x_mod.clw', 'LoneG', '  LoneG = 1');
         // Pinned as it is, not as it should be: data is outside this change, and the list still
         // holds the data of that name in the loaded programs (lines of a.clw, a_m.clw, b_m.clw).
-        const today = ['a.clw:16', 'a.clw:9', 'a_m.clw:10', 'b_m.clw:10', 'x.clw:13', 'x.clw:8', 'x_mod.clw:7'];
+        const today: string[] = [];
+        for (const [file, lines] of Object.entries(SOURCES)) {
+            lines.forEach((text, i) => { if (text === 'LoneG   LONG' || text === '  LoneG = 1') today.push(`${path.basename(file)}:${i}`); });
+        }
+        today.sort();
+        assert.ok(today.some(x => x.startsWith('a.clw:')) && today.some(x => x.startsWith('b_m.clw:')), 'the pinned list holds other programs\' lines');
         assert.deepStrictEqual(got.refs, today, 'Find All References');
         assert.deepStrictEqual(got.rename, today, 'Rename');
         assert.deepStrictEqual(got.files, ['a/a.clw', 'a/a_m.clw', 'b/b.clw', 'b/b_m.clw', 'lib/sharedmod.clw', 'x/x.clw', 'x/x_mod.clw'], 'searched');
