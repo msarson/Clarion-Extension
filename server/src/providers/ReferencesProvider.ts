@@ -675,16 +675,39 @@ export class ReferencesProvider {
         const refIdxPlain = ReferenceCountIndex.getInstance();
         await refIdxPlain.verifyFilesFresh(filesToSearch);
         let ycPlain = 0;
+        const reachFiles: { key: string; kept: Location[]; ownsProcedure: boolean }[] = [];
         for (const fileUri of filesToSearch) {
             if (await this.yieldIfNeeded(ycPlain++, token)) return null;
             if (!refIdxPlain.mayContain(fileUri, searchWord)) continue;
-            let fileLocations: Location[] | null = this.findReferencesInFile(fileUri, searchWord, symbolInfo, context.includeDeclaration, fieldPrefixes, isClassLabelDecl, overloadFilter, document);
-            if (gainedFiles.has(ReferencesProvider.searchSetKey(fileUri))) {
-                fileLocations = await this.keepHitsOfDeclaration(fileLocations, fileUri, searchWord,
+            let fileLocations = this.findReferencesInFile(fileUri, searchWord, symbolInfo, context.includeDeclaration, fieldPrefixes, isClassLabelDecl, overloadFilter, document);
+            const fileKey = ReferencesProvider.searchSetKey(fileUri);
+            if (gainedFiles.has(fileKey)) {
+                const checked = await this.keepHitsOfDeclaration(fileLocations, fileUri, searchWord,
                     { uri: symbolInfo.location.uri, line: symbolInfo.location.line }, document, token);
-                if (fileLocations === null) return null;
+                if (checked === null) return null;
+                fileLocations = checked.kept;
+                // The request's own file is not recorded: the occurrence under the cursor is a use.
+                if (fileKey !== ReferencesProvider.searchSetKey(document.uri) && (checked.ownsProcedure || checked.kept.length > 0)) {
+                    reachFiles.push({ key: fileKey, kept: checked.kept, ownsProcedure: checked.ownsProcedure });
+                }
             }
             locations.push(...fileLocations);
+        }
+        // A project that declares a procedure of that name for itself: a call in one of its
+        // modules that sees neither prototype is taken as its own (#364), not as a use of this.
+        // The owning project is read off the project file lists, and only when one is found.
+        if (reachFiles.some(f => f.ownsProcedure)) {
+            const projectOf = new Map<string, object>();
+            for (const project of SolutionManager.getInstance()?.solution?.projects ?? []) {
+                for (const uri of ReferencesProvider.projectSourceUris(project)) projectOf.set(ReferencesProvider.searchSetKey(uri), project);
+            }
+            const owners = new Set(reachFiles.filter(f => f.ownsProcedure).map(f => projectOf.get(f.key)).filter(p => p !== undefined));
+            const notThis = new Set<Location>();
+            for (const f of reachFiles) {
+                const project = projectOf.get(f.key);
+                if (project && owners.has(project)) f.kept.forEach(loc => notThis.add(loc));
+            }
+            if (notThis.size > 0) locations.splice(0, locations.length, ...locations.filter(loc => !notThis.has(loc)));
         }
 
         // A structure field: `.Field` was matched by name, whatever the receiver; drop the
@@ -3601,10 +3624,13 @@ export class ReferencesProvider {
     }
 
     /**
-     * #923 — the hits of one file that widenToProgramCallers added on reach alone: keep a hit
-     * that resolves to the declaration searched for, or to nothing (rename must not miss a
-     * use); drop one that resolves elsewhere (a local or a field of that name, another
-     * project's procedure of that name: #483, #364). Null when the search is cancelled.
+     * #923 — the hits of one file that widenToProgramCallers added on reach alone. A hit is
+     * kept only on a positive match: it resolves to the declaration searched for. One that
+     * resolves elsewhere (a local, a label or a field of that name, another project's
+     * procedure of that name: #483, #364), to nothing, or whose lookup fails is dropped:
+     * rename edits what is listed, and these files were never searched before, so nothing
+     * listed until now can be lost. `ownsProcedure`: a hit resolved to another procedure of
+     * that name, declared at module or program level. Null when the search is cancelled.
      */
     private async keepHitsOfDeclaration(
         locations: Location[],
@@ -3613,54 +3639,72 @@ export class ReferencesProvider {
         target: { uri: string; line: number },
         cursorDocument: TextDocument,
         token?: CancellationToken
-    ): Promise<Location[] | null> {
-        if (locations.length === 0) return locations;
+    ): Promise<{ kept: Location[]; ownsProcedure: boolean } | null> {
+        if (locations.length === 0) return { kept: locations, ownsProcedure: false };
         const targetKey = ReferencesProvider.searchSetKey(target.uri);
         const isCursorFile = ReferencesProvider.searchSetKey(fileUri) === ReferencesProvider.searchSetKey(cursorDocument.uri);
         const text = isCursorFile ? cursorDocument.getText() : this.tokenCache.getDocumentText(fileUri) ?? this.readFileTextForUri(fileUri);
-        if (text === null) return locations;
+        if (text === null) return { kept: [], ownsProcedure: false };
         const doc = isCursorFile ? cursorDocument : TextDocument.create(fileUri, 'clarion', 1, text);
         const tokens = this.tokenCache.getTokensByUri(doc.uri) ?? this.tokenCache.getTokens(doc);
-        const isTarget = (resolved: SymbolInfo | null) => !resolved ||
-            (ReferencesProvider.searchSetKey(resolved.location.uri) === targetKey && resolved.location.line === target.line);
+        const wordLower = word.toLowerCase();
+        let ownsProcedure = false;
+        const judge = (resolved: SymbolInfo | null): boolean => {
+            if (!resolved) return false;
+            if (ReferencesProvider.searchSetKey(resolved.location.uri) === targetKey && resolved.location.line === target.line) return true;
+            if (resolved.type === 'PROCEDURE' && resolved.scope.type !== 'local') ownsProcedure = true;
+            return false;
+        };
         const resolveAt = async (position: { line: number; character: number }): Promise<boolean> => {
             try {
                 const found = await this.symbolFinder.findSymbol(word, doc, position);
-                return isTarget(found ? await this.mapDeclarationOfImplementation(found, doc, tokens) : null);
+                return judge(found ? await this.mapDeclarationOfImplementation(found, doc, tokens) : null);
             } catch {
-                return true;
+                return false;
             }
         };
+        const isProcedureBody = (t: Token) => TokenHelper.isProcedureOrFunction(t) &&
+            (t.subType === TokenType.GlobalProcedure || t.subType === TokenType.MethodImplementation);
+        // Prototypes of that name in a MAP inside a procedure: the name is that procedure's
+        // own within it, whatever the lookup below answers for the file.
+        const localMapOwners = tokens.filter(t => TokenHelper.isProcedureOrFunction(t) &&
+            t.subType === TokenType.MapProcedure && t.label?.toLowerCase() === wordLower)
+            .map(proto => tokens.filter(t => isProcedureBody(t) && t.line < proto.line &&
+                (t.finishesAt === undefined || t.finishesAt >= proto.line)).sort((a, b) => b.line - a.line)[0])
+            .filter((owner): owner is Token => owner !== undefined);
         // A plain name resolves the same way throughout a file once the enclosing routine and
-        // procedure hold no parameter or local of that name: those are looked up per hit, in
-        // the document, and the file's own answer once (twice: code inside a procedure and code
-        // outside any are different lookups). A name with a colon can also be shadowed late, by
-        // the word after its colon, so it is resolved once per enclosing scope instead.
+        // procedure hold no parameter, local or MAP prototype of that name: those are settled
+        // per hit, in the document, and the file's own answer is looked up once (twice: code
+        // inside a procedure and code outside any are different lookups; a lookup per
+        // procedure tripled the time of a cold search). A name with a colon can also be
+        // shadowed late, by the word after its colon, so it is looked up once per scope.
         const colon = word.includes(':');
         const verdicts = new Map<Token | string, boolean>();
         const kept: Location[] = [];
         let steps = 0;
         for (const loc of locations) {
-            const scope = TokenHelper.getInnermostScopeAtLine(tokens, loc.range.start.line);
+            if (await this.yieldIfNeeded(steps++, token)) return null;
+            const line = loc.range.start.line;
+            if (localMapOwners.some(owner => owner.line < line && (owner.finishesAt === undefined || owner.finishesAt >= line))) continue;
+            const scope = TokenHelper.getInnermostScopeAtLine(tokens, line);
             if (!colon && scope) {
                 const shadow = (scope.subType === TokenType.Routine ? this.symbolFinder.findRoutineLocalVariable(word, tokens, scope, doc) : null)
                     ?? this.symbolFinder.findParameter(word, doc, scope)
-                    ?? this.symbolFinder.findLocalVariable(word, tokens, scope, doc, undefined, loc.range.start.line);
+                    ?? this.symbolFinder.findLocalVariable(word, tokens, scope, doc, undefined, line);
                 if (shadow) {
-                    if (isTarget(shadow)) kept.push(loc);
+                    if (judge(shadow)) kept.push(loc);
                     continue;
                 }
             }
-            const memoKey = colon && scope ? scope : scope ? 'scoped' : 'unscoped';
+            const memoKey = !scope ? 'unscoped' : colon ? scope : 'scoped';
             let verdict = verdicts.get(memoKey);
             if (verdict === undefined) {
-                if (await this.yieldIfNeeded(steps++, token)) return null;
                 verdict = await resolveAt(loc.range.start);
                 verdicts.set(memoKey, verdict);
             }
             if (verdict) kept.push(loc);
         }
-        return kept;
+        return { kept, ownsProcedure };
     }
 
     private getFilesToSearch(symbolInfo: SymbolInfo, currentDocument: TextDocument, crossProjectDll: boolean = true, gained?: Set<string>): string[] {
