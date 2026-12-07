@@ -102,9 +102,9 @@ Before #919 the counter went down only on a line that starts with END or is a si
 - **The whole terminator line is omitted**, whatever else it holds.
 - **The rest of the directive's own line is omitted**: after `OMIT('***');Helper(LONG)` Helper is not declared. With the terminator on that line (`OMIT('***') ! ***`) the block is that line alone.
 - **A prototype before the directive on its line is declared**, and the block is omitted: `Helper(LONG);OMIT('***')`.
-- **The conditional forms depend on a value the scanner does not have.** `OMIT('***',_NoSuchSwitch_)` omits nothing, and `COMPILE('***',_NoSuchSwitch_)` leaves its block out. The scanner reads both as lines of the MAP, as it always did: a block of prototypes is indexed whichever way its condition goes.
+- **The conditional forms depend on a value the scanner does not have.** `OMIT('***',_NoSuchSwitch_)` omits nothing, and `COMPILE('***',_NoSuchSwitch_)` leaves its block out. The scanner reads both as lines of the MAP, as it always did: a block of prototypes is indexed whichever way its condition goes. What it counts on those lines is below (#920).
 
-**Known limit: text left out by a conditional block.** Prose ending in a period (or in END) inside a `COMPILE('***',_Flag_)` or `OMIT('***',_Flag_)` block in a MAP is read as a line of the MAP and, since #919, closes it early: a prototype with no PROCEDURE keyword after the block is not indexed, and the implementations-only scan lists the column-0 prototypes after it as bodies. Before #919 such a line closed nothing unless it started with END. A test pins what the scanner does today. Outside a MAP the scanner reads an OMIT block as code, as it always did.
+Outside a MAP the scanner reads an OMIT block as code, as it always did.
 
 A MAP that opens and closes on one line was never read as a MAP (the scanner wants MAP alone on its line), so its depth is right either way; the prototype in `MAP;Local();END` is not indexed, nor the one in `MODULE('x');Helper(LONG);END`. `scanSourceForDeclarations` does not track MAP or MODULE: a MAP cannot be inside a structure it keeps on its stack, so that stack is empty there and a prototype line takes nothing off it.
 
@@ -127,6 +127,36 @@ Asked before changing what the scanner counts on text a conditional block may le
 - **What follows the name or the list must be a type or an attribute.** `Bare Thing` and `Helper(LONG) Thing` are refused (`Illegal return type or attribute`).
 
 So a line of prose has the shape of a prototype more often than it looks: `Moved.` is shaped like `Bare.`, and `Notes (old) moved.` like `Helper(LONG) LONG.`. Only the words tell them apart, and a return type can be a type the program declares.
+
+**What the scanner does.** Prose can only be where the compiler does not read, and inside a MAP that is an OMIT or COMPILE block. The unconditional `OMIT('***')` block is left out (#919). For a conditional one, `OMIT('***',_Flag_)` or `COMPILE('***',_Flag_)`, the scanner does not have the value, so its lines may be prototypes or may be prose. From #919 until #920 prose there that ended in a period or in END closed the MAP early: a prototype with no PROCEDURE keyword after the block was not indexed, and the implementations-only scan listed the column-0 prototypes after it as bodies. `scanSourceForProcedures` now follows such a block while a MAP or MODULE is open, and inside it counts the terminators that end a line only when the line is written as a prototype is:
+
+- `Name(...)` with its parentheses balanced, or `Label PROCEDURE` / `Label FUNCTION` with or without a list;
+- then nothing, attributes after commas (`,LONG,PROC`, `,NAME('x')`, `,*STRING`, `,?`), a semicolon, or the terminators;
+- or the line goes on from such a line that ended in `|`.
+
+A MODULE header, an INCLUDE and a directive are written the same way, and a line that starts with END or is only periods closes as it always did. Outside a conditional block nothing changes: every line of a MAP counts, `Bare.` and `Helper(LONG) LONG END` included, because there the compiler reads each line.
+
+The block is followed from its directive to the first line that holds its terminator, anywhere on that line and in the same case; that line is still a line of the block. A block inside it is not followed separately: if the outer one is left out the compiler does not read the inner directive, and if it is compiled the inner lines are lines of the outer block too. A directive that names the terminator of the block it is in ends that block, as it does for the compiler when the block is left out, and opens its own. A conditional block opened before the MAP is not followed, and neither is `COMPILE('***')` with no condition, which is always compiled.
+
+| a line inside a conditional block in a MAP | compiler, when the block is compiled | scanner, #919 | scanner, since #920 |
+|---|---|---|---|
+| `Helper PROCEDURE(LONG pValue) END`, `Helper(LONG),LONG.` | 1 | 1 | 1 |
+| `Helper PROCEDURE(LONG pValue),LONG,PROC END END` | 2 | 2 | 2 |
+| the last line of a prototype continued with `\|`, ending in `END` | 1 | 1 | 1 |
+| `Bare PROCEDURE END` | 1 | 1 | 1 |
+| `END`, `END END`, `..` on a line of their own | 1, 2, 2 | 1, 2, 2 | 1, 2, 2 |
+| `Prose that ends in a period.`, `These were moved END` | refused | 1 | 0 |
+| `Moved.`, `Notes (old) moved.`, `Removed, see the notes.` | refused | 1 | 0 |
+| `Bare.`, `Bare END`, `Bare,LONG END`, `Bare LONG.` | 1 | 1 | 0 (limit) |
+| `Helper(LONG) LONG END`, `Helper PROCEDURE(LONG pValue) LONG.` | 1 | 1 | 0 (limit) |
+| `Notes (old), moved.`, `Old procedure, removed.`, `Gone(see the notes).` | refused | 1 | 1 (limit) |
+| `END of the old notes` | refused | 1 | 1 (limit) |
+
+**Limits, inside a conditional block only**, each pinned by a test:
+
+- A prototype with no parameter list and no PROCEDURE keyword (`Bare.`, `Bare,LONG END`), or with no comma before its return type (`Helper(LONG) LONG END`), is read as prose: its terminator closes nothing, and the MAP stays open in the scanner.
+- Prose written as a prototype is (`Notes (old), moved.`), or starting with the word END, still closes the MAP early. A line starting with END closed a level before #919 too.
+- Prose shaped like a prototype is indexed as one by the default scan (`Notes (old) moved.` gives a procedure `Notes`), as it always was.
 
 ## What the scanners count on a header line
 

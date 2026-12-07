@@ -290,13 +290,55 @@ const MAP_OPEN_PATTERN = /^(?:[A-Za-z_][\w:]*\s+)?MAP\s*$/i;
 // #919 — an unconditional `OMIT('terminator')` that starts a line or follows a semicolon.
 // The form with a condition, `OMIT('***',_Flag_)`, does not match.
 const UNCONDITIONAL_OMIT_PATTERN = /(?:^|;)\s*OMIT\s*\(\s*'((?:[^']|'')*)'\s*\)/gi;
-/** The first unconditional OMIT directive on a comment-stripped line, outside any string. */
-function unconditionalOmit(line: string): { start: number; end: number; terminator: string } | null {
-    for (const m of line.matchAll(UNCONDITIONAL_OMIT_PATTERN)) {
+// #920 — a conditional `OMIT('terminator',expression)` or `COMPILE('terminator',expression)`,
+// placed the same way. `COMPILE('***')` with no condition is always compiled, and does not match.
+const CONDITIONAL_BLOCK_PATTERN = /(?:^|;)\s*(?:OMIT|COMPILE)\s*\(\s*'((?:[^']|'')*)'\s*,[^)]*\)/gi;
+/** The first match of a directive pattern on a comment-stripped line, outside any string. */
+function directiveOnLine(line: string, pattern: RegExp): { start: number; end: number; terminator: string } | null {
+    for (const m of line.matchAll(pattern)) {
         const inString = (line.slice(0, m.index).split("'").length - 1) % 2 === 1;
         if (!inString) return { start: m.index as number, end: (m.index as number) + m[0].length, terminator: m[1].replace(/''/g, "'") };
     }
     return null;
+}
+/** The first unconditional OMIT directive on a comment-stripped line, outside any string. */
+const unconditionalOmit = (line: string) => directiveOnLine(line, UNCONDITIONAL_OMIT_PATTERN);
+/** The first conditional OMIT or COMPILE directive on a comment-stripped line, outside any string. */
+const conditionalBlock = (line: string) => directiveOnLine(line, CONDITIONAL_BLOCK_PATTERN);
+
+// #920 — a line written as a prototype is, for the lines of a conditional block in a MAP,
+// which may be prototypes or may be prose the compiler never reads. `Name(` or
+// `Label PROCEDURE|FUNCTION`, a balanced parameter list when there is one, and then nothing,
+// attributes after commas (`,LONG,PROC`, `,NAME('x')`, `,*STRING`, `,?`), a semicolon, a `|`
+// or the terminators. A directive, an INCLUDE and a MODULE header are written the same way.
+const PROTOTYPE_KEYWORD_PATTERN = /^[A-Za-z_][\w:.]*\s+(?:PROCEDURE|FUNCTION)\b\s*/i;
+const PROTOTYPE_NAME_PATTERN = /^[A-Za-z_][\w:.]*\s*(?=\()/;
+const PROTOTYPE_ATTRIBUTE = String.raw`\*?(?:\?|[A-Za-z_][\w:.]*(?:\s*\((?:[^()]|\([^()]*\))*\))?)`;
+const PROTOTYPE_TAIL_PATTERN = new RegExp(String.raw`^(?:\s*,\s*${PROTOTYPE_ATTRIBUTE})*\s*(?:,\s*)?(?:$|;|\||\.|END\b)`, 'i');
+/**
+ * Whether a comment-stripped, trimmed line is written as a prototype is. The compiler takes
+ * more (test-programs/OneLineEndTest): a prototype needs no parameter list (`Bare.`,
+ * `Bare,LONG END`) and no comma before its return type (`Helper(LONG) LONG END`). Those are
+ * left out on purpose: `Moved.` and `Notes (old) moved.` have the same shape, and only the
+ * types of the program tell them apart. Prose that does pass: `Notes (old), moved.`.
+ */
+function writtenAsPrototype(line: string): boolean {
+    const code = line.replace(/'[^']*'/g, "''");
+    const head = PROTOTYPE_KEYWORD_PATTERN.exec(code) ?? PROTOTYPE_NAME_PATTERN.exec(code);
+    if (!head) return false;
+    let rest = code.slice(head[0].length);
+    if (rest.startsWith('(')) {
+        let depth = 0;
+        let close = 0;
+        for (; close < rest.length; close++) {
+            if (rest[close] === '(') depth++;
+            else if (rest[close] === ')' && --depth === 0) break;
+        }
+        // A parameter list that goes on to the next line.
+        if (close === rest.length) return code.endsWith('|');
+        rest = rest.slice(close + 1);
+    }
+    return PROTOTYPE_TAIL_PATTERN.test(rest);
 }
 const SHORTHAND_PROTO_PATTERN =
     /^([A-Za-z_][\w.:]*)\s*(?:\(|PROCEDURE\b|FUNCTION\b)/i;
@@ -574,9 +616,23 @@ export function scanSourceForProcedures(
     // #919 — the terminator of the unconditional OMIT block the scan is in, when that block
     // was opened inside a MAP or MODULE.
     let omitTerminator: string | null = null;
+    // #920 — the terminator of the conditional OMIT or COMPILE block the scan is in, when that
+    // block was opened inside a MAP or MODULE, and whether the line before, in that block,
+    // was one that counts and goes on with `|`.
+    let conditionalTerminator: string | null = null;
+    let conditionalLineContinues = false;
 
     for (let i = 0; i < lines.length; i++) {
         const rawLine = lines[i];
+        // #920 — a conditional block ends at the first line that holds its terminator,
+        // anywhere on it: that is where the compiler ends a block it leaves out, a nested
+        // directive naming the same terminator included (test-programs/OneLineEndTest,
+        // mapCompileSkippedEndsAtDirective). The line itself is still a line of the block: a
+        // compiled block includes it (mapCompileTrueTerminatorLineEnd). A block inside this
+        // one is not followed: left out, this one does not read it, and compiled, the lines
+        // of the inner one are in this one too.
+        const inConditionalBlock = conditionalTerminator !== null;
+        if (conditionalTerminator !== null && terminatorOnLine(rawLine, conditionalTerminator, true)) conditionalTerminator = null;
         // #919 — the lines of that block are not read: the compiler does not read them either.
         // The block ends with the line that holds the terminator, which is omitted whole.
         if (omitTerminator !== null) {
@@ -607,6 +663,22 @@ export function scanSourceForProcedures(
                 if (!t) continue;
             }
         }
+        // #920 — a conditional OMIT('terminator',expression) or COMPILE('terminator',expression)
+        // inside a MAP or MODULE. The scan cannot evaluate the condition, so the lines of the
+        // block may be prototypes, or prose the compiler never reads: `These were moved.`
+        // would close the MAP. Inside the block the terminators that end a line count only
+        // when the line is written as a prototype is, or goes on from one that is. Outside a
+        // block every line of a MAP counts, as it has since #919: there the compiler reads
+        // each line, and a prototype can be as little as `Bare.`.
+        if (mapDepth > 0 && conditionalTerminator === null) {
+            const block = conditionalBlock(t);
+            if (block) {
+                const rest = rawLine.slice(rawLine.indexOf(t) + block.end);
+                if (!terminatorOnLine(rest, block.terminator, true)) conditionalTerminator = block.terminator;
+            }
+        }
+        const closesCount: boolean = !inConditionalBlock || conditionalLineContinues || writtenAsPrototype(t);
+        conditionalLineContinues = inConditionalBlock && closesCount && t.endsWith('|');
 
         // #909 — CODE ends the data section. At column 0 `Code` is a label, not the statement.
         if (dataOwner && !atColumnZero && /^CODE\b/i.test(t)) dataOwner = null;
@@ -702,9 +774,10 @@ export function scanSourceForProcedures(
         // MAP stayed open until the next line of code starting with END: procedure bodies
         // were dropped as prototypes, calls were read as prototypes, and a class after the
         // MAP lost its END to the counter. `inMapOrModule` is the snapshot that classifies
-        // THIS line.
+        // THIS line. #920 — not for a line of a conditional block that is not written as a
+        // prototype is (`closesCount`).
         const inMapOrModule = mapDepth > 0;
-        if (inMapOrModule) mapDepth = Math.max(0, mapDepth - sameLineCloses(t));
+        if (inMapOrModule && closesCount) mapDepth = Math.max(0, mapDepth - sameLineCloses(t));
 
         // --- Column-0 explicit form: `Name PROCEDURE/FUNCTION ...` --------------
         // Global implementations and `Class.Method` bodies live at column 0 — but
