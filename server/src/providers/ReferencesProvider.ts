@@ -3306,7 +3306,8 @@ export class ReferencesProvider {
      * Definition finds it at a call: in the document's own MAPs with the files they INCLUDE
      * (MapProcedureResolver.findMapDeclaration), then in the MAP of the MEMBER parent
      * (CrossFileResolver.findMapDeclarationInMemberFile), then in the files either MAP
-     * INCLUDEs (findDeclarationInMapIncludes, not for a built-in). The symbol lookup reads a prototype
+     * INCLUDEs (findDeclarationInMapIncludes; also for a name a built-in has, which a
+     * library may prototype as its own). The symbol lookup reads a prototype
      * of another file from the procedure index, which holds .inc and .equ files only, and a
      * prototype of the document from a label at column 0: a library map file is a .clw whose
      * prototypes are written `Name(params)`, indented, so it had neither. Last, the document
@@ -3331,7 +3332,7 @@ export class ReferencesProvider {
                     : null;
                 if (inParent) declaration = { uri: inParent.location.uri, line: inParent.line, character: inParent.location.range.start.character };
             }
-            if (!declaration && !BuiltinFunctionService.getInstance().isBuiltin(word)) {
+            if (!declaration) {
                 const included = await this.mapResolver.findDeclarationInMapIncludes(word, document, tokens, true);
                 if (included) {
                     declaration = { uri: included.doc.uri, line: included.declLine, character: nameColumn(tokensOnLine(included.tokens, included.declLine), 0) };
