@@ -95,11 +95,14 @@ export class ClarionPatterns {
      * `MAP` and `MODULE('f.clw')` from being read as procedure names now that a
      * bare word matches.
      *
+     * The name may hold a colon, as any label may (`Fn:Co PROCEDURE()`, #922); the
+     * keyword guard ends where the name would, so `End:Task` is a name and `END` is not.
+     *
      * Capture groups:
      * [1] = Procedure name
      */
     public static readonly MAP_PROCEDURE_DECLARATION =
-        /^\s*(?!(?:END|MAP|MODULE|PROCEDURE|FUNCTION)\b)(\w+)(?:\s*\(|\s*,|\s+(?:PROCEDURE|FUNCTION)\b|\s*(?:!.*)?$)/i;
+        /^\s*(?!(?:END|MAP|MODULE|PROCEDURE|FUNCTION)(?![\w:]))(\w[\w:]*)(?:\s*\(|\s*,|\s+(?:PROCEDURE|FUNCTION)\b|\s*(?:!.*)?$)/i;
     
     /**
      * Matches a standalone procedure implementation
