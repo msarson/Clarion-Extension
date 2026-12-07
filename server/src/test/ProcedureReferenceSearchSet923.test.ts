@@ -28,6 +28,7 @@ import { serverSettings } from '../serverSettings';
 import { setServerInitialized } from '../serverState';
 import { FileRelationshipGraph } from '../FileRelationshipGraph';
 import { ReferenceCountIndex } from '../services/ReferenceCountIndex';
+import { ExpExportIndex } from '../services/ExpExportIndex';
 import { evictIncludeChainIndexes } from '../services/SymbolFinderService';
 import { ReferencesProvider } from '../providers/ReferencesProvider';
 import { RenameProvider } from '../providers/RenameProvider';
@@ -355,16 +356,250 @@ suite('The reference search set of a procedure, with a solution loaded (#923)', 
     });
 
     test('a local variable spelled like the procedure is not listed with it', async () => {
-        const shadow = SOLUTION['A/a_other.clw'];
+        // `whole` holds the calls and the declarations; the local's declaration and its
+        // assignment in a_other.clw are neither.
         for (const name of ['OrphanP', 'BodyP']) {
-            const locals = [shadow.findIndex(l => l.startsWith(`${name} `) && l.endsWith('LONG')), shadow.indexOf(`  ${name} = 1`)]
-                .map(i => `a_other.clw:${i}`);
-            const got = await ask('A/a_caller.clw', name);
-            assert.ok(got.refs.length > 1, `${name}: the search reaches the callers: ${JSON.stringify(got.refs)}`);
-            for (const local of locals) {
-                assert.ok(!got.refs.includes(local), `${name}: ${local} is the local, not the procedure: ${JSON.stringify(got.refs)}`);
-            }
+            const want = whole(SOLUTION, name);
+            assert.ok(want.includes('a_other.clw:11') || want.includes('a_other.clw:13'), 'the module with the local also calls the procedure');
+            const got = await ask('A/a_other.clw', name);
+            assert.deepStrictEqual(got.refs, want, `${name}: Find All References`);
+            assert.deepStrictEqual(got.rename, want, `${name}: Rename`);
         }
+    });
+});
+
+// ── Files searched on reach alone: a hit is listed only when it resolves to the declaration ──
+
+const REACH: Sources = {
+    // Prototypes in a header nothing includes: every project is searched for their callers.
+    'lib/ghost.inc': ["  MODULE('ghostmod.clw')", 'GhostP PROCEDURE()', 'Gh:C PROCEDURE()', '  END'],
+    'lib/ghostmod.clw': ['  MEMBER()', '  MAP', '  END', 'GhostP PROCEDURE()', '  CODE', 'Gh:C PROCEDURE()', '  CODE'],
+
+    // Program A: real callers, and a procedure whose own MAP declares another GhostP.
+    'A/a.clw': [
+        '  PROGRAM', '  MAP',
+        "    MODULE('a_m.clw')", 'AM PROCEDURE()', '    END',
+        "    MODULE('a_lm.clw')", 'LM PROCEDURE()', 'AfterLM PROCEDURE()', '    END',
+        '  END', '  CODE', '  GhostP()', '  Gh:C()',
+    ],
+    'A/a_m.clw': ["  MEMBER('a.clw')", '  MAP', '  END', 'AM PROCEDURE()', '  CODE', '  GhostP()', '  Gh:C()'],
+    'A/a_lm.clw': [
+        "  MEMBER('a.clw')", '  MAP', '  END',
+        'LM PROCEDURE()',
+        '  MAP',
+        'GhostP PROCEDURE()',
+        '  END',
+        '  CODE',
+        '  GhostP()',
+        '',
+        'AfterLM PROCEDURE()',
+        '  CODE',
+        '  GhostP()',
+    ],
+
+    // Program C declares its own GhostP, in an include only C includes.
+    'C/c.clw': [
+        '  PROGRAM', '  MAP',
+        "    INCLUDE('c_map.inc'),ONCE",
+        "    MODULE('c_m.clw')", 'CM PROCEDURE()', '    END',
+        '  END', '  CODE', '  GhostP()',
+    ],
+    'C/c_map.inc': ["    MODULE('c_gmod.clw')", 'GhostP PROCEDURE()', '    END'],
+    'C/c_gmod.clw': ["  MEMBER('c.clw')", '  MAP', '  END', 'GhostP PROCEDURE()', '  CODE'],
+    'C/c_m.clw': ["  MEMBER('c.clw')", '  MAP', '  END', 'CM PROCEDURE()', '  CODE', '  GhostP()'],
+
+    // Program D: an EQUATE of that name, a module label of that name, a prefixed field Gh:C.
+    'D/d.clw': [
+        '  PROGRAM', '  MAP',
+        "    MODULE('d_m.clw')", 'DM PROCEDURE()', '    END',
+        '  END',
+        'GhostP  EQUATE(1)',
+        'X       LONG',
+        'GhQ     QUEUE,PRE(Gh)',
+        'C         LONG',
+        '        END',
+        '  CODE',
+        '  X = GhostP',
+        '  Gh:C = 1',
+    ],
+    'D/d_m.clw': [
+        "  MEMBER('d.clw')", '  MAP', '  END',
+        'GhostP  LONG',
+        'DM PROCEDURE()',
+        '  CODE',
+        '  GhostP = 2',
+    ],
+    // A routine of that name, and a procedure with a local of that name used three times.
+    'D/d_r.clw': ["  MEMBER('d.clw')", '  MAP', '  END', 'DR PROCEDURE()', '  CODE', '  DO GhostP', 'GhostP ROUTINE', '  EXIT'],
+    'D/d_l.clw': ["  MEMBER('d.clw')", '  MAP', '  END', 'DL PROCEDURE()', 'GhostP  LONG', '  CODE', '  GhostP = 1', '  GhostP = 2', '  GhostP = 3'],
+    // A module of project C that sees no prototype at all: its call is C's, the project
+    // that declares a GhostP of its own.
+    'C/c_bare.clw': ['  MEMBER()', '  MAP', '  END', 'Bare PROCEDURE()', '  CODE', '  GhostP()'],
+};
+const REACH_PROJECTS = {
+    A: ['A/a.clw', 'A/a_m.clw', 'A/a_lm.clw'],
+    C: ['C/c.clw', 'C/c_gmod.clw', 'C/c_m.clw', 'C/c_bare.clw'],
+    D: ['D/d.clw', 'D/d_m.clw', 'D/d_r.clw', 'D/d_l.clw'],
+};
+
+suite('A file searched on reach alone lists only what resolves to the declaration (#923)', () => {
+    let fx: Fixture;
+    suiteSetup(async () => {
+        setServerInitialized(true);
+        fx = await createFixture(REACH, REACH_PROJECTS);
+    });
+    suiteTeardown(async () => {
+        await fx.dispose();
+        setServerInitialized(false);
+    });
+
+    // The declaration, the body and A's calls; in a_lm.clw only the call after the procedure
+    // with its own MAP (line 12), not that MAP's prototype (5) or the call under it (8).
+    const GHOST = ['a.clw:11', 'a_lm.clw:12', 'a_m.clw:5', 'ghost.inc:1', 'ghostmod.clw:3'];
+    const GHC = ['a.clw:12', 'a_m.clw:6', 'ghost.inc:2', 'ghostmod.clw:5'];
+
+    for (const file of ['A/a.clw', 'A/a_m.clw']) {
+        test(`GhostP from ${file}: A's callers; not program C's own GhostP, the EQUATE, the module label or a local MAP's GhostP`, async () => {
+            const got = await fromCall(fx, REACH, file, 'GhostP');
+            assert.deepStrictEqual(got.refs, GHOST, 'Find All References');
+            assert.deepStrictEqual(got.rename, GHOST, 'Rename');
+        });
+        test(`Gh:C from ${file}: A's callers; not the prefixed field Gh:C of program D`, async () => {
+            const got = await fromCall(fx, REACH, file, 'Gh:C');
+            assert.deepStrictEqual(got.refs, GHC, 'Find All References');
+            assert.deepStrictEqual(got.rename, GHC, 'Rename');
+        });
+    }
+
+    test('guard: program C\'s own GhostP keeps the uses in C\'s project alone', async () => {
+        const want = ['c.clw:8', 'c_bare.clw:5', 'c_gmod.clw:3', 'c_m.clw:5', 'c_map.inc:1'];
+        for (const file of ['C/c.clw', 'C/c_m.clw']) {
+            const got = await fromCall(fx, REACH, file, 'GhostP');
+            assert.deepStrictEqual(got.refs, want, file);
+            assert.deepStrictEqual(got.rename, want, file);
+        }
+    });
+
+    /** References from A's call to GhostP, with the lookup at every other file replaced. */
+    async function withLookupElsewhere(replacement: () => Promise<null>): Promise<string[]> {
+        const doc = fx.open('A/a.clw');
+        const provider = new ReferencesProvider();
+        const finder = (provider as any).symbolFinder;
+        const real = finder.findSymbol.bind(finder);
+        finder.findSymbol = (word: string, d: TextDocument, ...rest: unknown[]) => d.uri === doc.uri ? real(word, d, ...rest) : replacement();
+        const refs = await provider.provideReferences(doc, { line: REACH['A/a.clw'].indexOf('  GhostP()'), character: 3 }, { includeDeclaration: true });
+        return (refs ?? []).map(l => show(l.uri, l.range.start.line)).sort();
+    }
+    // The request's file, the declaration and the body: no other file's hit is proved.
+    const PROVED = ['a.clw:11', 'ghost.inc:1', 'ghostmod.clw:3'];
+
+    test('a hit that resolves to nothing in a file searched on reach alone is not listed', async () => {
+        assert.deepStrictEqual(await withLookupElsewhere(async () => null), PROVED);
+    });
+
+    test('a hit whose lookup fails in a file searched on reach alone is not listed', async () => {
+        assert.deepStrictEqual(await withLookupElsewhere(async () => { throw new Error('lookup failed'); }), PROVED);
+    });
+
+    test('a cancelled request stops between the hits of one file', async () => {
+        const doc = fx.open('A/a.clw');
+        const provider = new ReferencesProvider();
+        const finder = (provider as any).symbolFinder;
+        const real = finder.findLocalVariable.bind(finder);
+        let cancelled = false;
+        let lookupsAfterCancel = 0;
+        finder.findLocalVariable = (word: string, tokens: unknown, scope: unknown, d: TextDocument, ...rest: unknown[]) => {
+            if (/d_l\.clw$/i.test(decodeURIComponent(d.uri))) {
+                if (cancelled) lookupsAfterCancel++;
+                cancelled = true;
+            }
+            return real(word, tokens, scope, d, ...rest);
+        };
+        const token = { get isCancellationRequested() { return cancelled; }, onCancellationRequested: () => ({ dispose() { /* none */ } }) };
+        const refs = await provider.provideReferences(doc, { line: REACH['A/a.clw'].indexOf('  GhostP()'), character: 3 },
+            { includeDeclaration: true }, token as any);
+        assert.strictEqual(refs, null, 'a cancelled search answers nothing');
+        assert.strictEqual(lookupsAfterCancel, 0, 'no further hit of the file is looked up once the request is cancelled');
+    });
+});
+
+// ── A module-callout include (#322), asked from a module no project owns ────────────────────
+
+const CALLOUT_NAMES = ['ApIt', 'Ap:It'];
+const calloutMember = (proc: string) => ["  MEMBER('prog.clw')", '  MAP', "    INCLUDE('callout.inc'),ONCE", '  END', `${proc} PROCEDURE()`, '  CODE', ...CALLOUT_NAMES.map(n => `  ${n}()`)];
+const CALLOUT: Sources = {
+    'prog.clw': ['  PROGRAM', '  MAP', '  END', '  CODE', '  RETURN'],
+    'callout.inc': ["  MODULE('implmod.clw')", ...CALLOUT_NAMES.map(n => `${n} PROCEDURE()`), '  END'],
+    'implmod.clw': ["  MEMBER('prog.clw')", '  MAP', "    INCLUDE('callout.inc'),ONCE", '  END', ...CALLOUT_NAMES.flatMap(n => [`${n} PROCEDURE()`, '  CODE'])],
+    'consumer.clw': calloutMember('Caller'),
+    'loose.clw': calloutMember('Loose'),
+};
+
+suite('A procedure of a module-callout include, asked from a module no project owns (#923)', () => {
+    let fx: Fixture;
+    suiteSetup(async () => {
+        setServerInitialized(true);
+        fx = await createFixture(CALLOUT, { P: ['prog.clw', 'implmod.clw', 'consumer.clw'] });
+    });
+    suiteTeardown(async () => {
+        await fx.dispose();
+        setServerInitialized(false);
+    });
+
+    for (const name of CALLOUT_NAMES) {
+        test(`${name} from the unowned module: its own call, the including module's call, the prototype and the body`, async () => {
+            const want = whole(CALLOUT, name);
+            const got = await fromCall(fx, CALLOUT, 'loose.clw', name);
+            assert.deepStrictEqual(got.refs, want, 'Find All References');
+            assert.deepStrictEqual(got.rename, want, 'Rename');
+        });
+        test(`${name} from a module of the project: the modules the project and the graph know`, async () => {
+            const want = whole(CALLOUT, name, f => f !== 'loose.clw');
+            const got = await fromCall(fx, CALLOUT, 'consumer.clw', name);
+            assert.deepStrictEqual(got.refs, want, 'Find All References');
+            assert.deepStrictEqual(got.rename, want, 'Rename');
+        });
+    }
+});
+
+// ── A DLL-exported procedure (#330), asked from a module outside the export family ──────────
+
+const RED = ['[Common]', '*.clw = .', '*.inc = .', '*.exp = .'];
+const EXPORTED: Sources = {
+    'Dll/Clarion110.red': RED,
+    'Dll/dll.clw': ['  PROGRAM', '  MAP', "    MODULE('dll_fetch.clw')", 'Fetch PROCEDURE(LONG pMode)', '    END', '  END', '  CODE', '  RETURN'],
+    'Dll/dll_fetch.clw': ["  MEMBER('dll.clw')", '  MAP', '  END', 'Fetch PROCEDURE(LONG pMode)', '  CODE', '  RETURN'],
+    'Dll/Dll.exp': ["  LIBRARY 'DLL' GUI", '', '  EXPORTS', '    FETCH@FRl'],
+    'AP/Clarion110.red': RED,
+    'AP/ap.clw': ['  PROGRAM', '  MAP', "    MODULE('DLL.DLL')", 'Fetch PROCEDURE(LONG pMode),DLL', '    END', '  END', '  CODE', '  Fetch(1)'],
+    // A module of AP's program that AP's project does not list.
+    'AP/stray.clw': ["  MEMBER('ap.clw')", '  MAP', '  END', 'Stray PROCEDURE()', '  CODE', '  Fetch(2)'],
+};
+
+suite('A DLL-exported procedure asked from a module outside the export family (#923)', () => {
+    let fx: Fixture;
+    let savedRed: string;
+    suiteSetup(async () => {
+        setServerInitialized(true);
+        savedRed = serverSettings.redirectionFile;
+        serverSettings.redirectionFile = 'Clarion110.red';
+        ExpExportIndex.getInstance().reset();
+        fx = await createFixture(EXPORTED, { Dll: ['Dll/dll.clw', 'Dll/dll_fetch.clw'], AP: ['AP/ap.clw'] });
+        const ap = holder.instance!.solution!.projects.find(p => p.name === 'AP')!;
+        ap.projectReferences.push({ name: 'Dll', project: 'Dll.cwproj' } as any);
+    });
+    suiteTeardown(async () => {
+        await fx.dispose();
+        serverSettings.redirectionFile = savedRed;
+        ExpExportIndex.getInstance().reset();
+        setServerInitialized(false);
+    });
+
+    test('the family and the call the request came from', async () => {
+        const doc = fx.open('AP/stray.clw');
+        const refs = await new ReferencesProvider().provideReferences(doc, { line: 5, character: 3 }, { includeDeclaration: true });
+        assert.deepStrictEqual((refs ?? []).map(l => show(l.uri, l.range.start.line)).sort(),
+            ['ap.clw:3', 'ap.clw:7', 'dll.clw:3', 'dll_fetch.clw:3', 'stray.clw:5']);
     });
 });
 
@@ -474,10 +709,11 @@ suite('The reference search set of a procedure, with no solution loaded (#923)',
     });
 
     test('a local variable spelled like the procedure is not listed with it', async () => {
-        const shadow = LOOSE['other.clw'];
-        const locals = [shadow.indexOf('BodyP    LONG'), shadow.indexOf('  BodyP = 1')].map(i => `other.clw:${i}`);
-        const got = await ask('caller.clw', 'BodyP');
-        assert.ok(got.refs.length > 1, `the search reaches the callers: ${JSON.stringify(got.refs)}`);
-        for (const local of locals) assert.ok(!got.refs.includes(local), `${local} is the local: ${JSON.stringify(got.refs)}`);
+        // Asked from the module that holds the local: its call is listed, the local's
+        // declaration and assignment are not.
+        const want = whole(LOOSE, 'BodyP');
+        const got = await ask('other.clw', 'BodyP');
+        assert.deepStrictEqual(got.refs, want, 'Find All References');
+        assert.deepStrictEqual(got.rename, want, 'Rename');
     });
 });
