@@ -37,7 +37,8 @@ const perfLogger = LoggerManager.getLogger('ProjectContentsIndex.Perf', 'perf');
 // v6: a one-line `Inner GROUP(T) END` no longer stays on the scan's stack. Until the next END
 // or period line it hid the bodies after its class, and a local class declared in that
 // stretch was listed as module-level.
-const CACHE_VERSION = 6;
+// v7 (#917): the scan counts every terminator that ends a one-line structure (`END.`, `END END`, `. END`).
+const CACHE_VERSION = 7;
 /** The cache family: `%TEMP%\clarion-extension-projectcontents` (SourceText lists it as source-derived). */
 export const PROJECT_CONTENTS_CACHE_FAMILY = 'projectcontents';
 const BATCH_SIZE = 64;

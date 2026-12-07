@@ -58,7 +58,8 @@ const perfLogger = LoggerManager.getLogger('StructureDeclarationIndexer.Perf', '
 // v12: scanSourceForProcedures closes a one-line structure ended by END (`Inner GROUP(T) END`,
 // `Holder CLASS,TYPE END`). Left open, it kept its class open until the next END or period
 // line, and the procedures before that line were missing from the cached `procs`.
-const DISK_CACHE_VERSION = 12;
+// v13 (#917): both scans count every terminator that ends a one-line structure (`END.`, `END END`, `. END`).
+const DISK_CACHE_VERSION = 13;
 
 interface SdiDiskCacheEntry {
     mtimeMs: number;
@@ -242,10 +243,17 @@ function countTrailingTerminators(t: string): number {
  * a label ending in END (`Backend GROUP`) is never read. Strings are blanked first. Shared by
  * both scanners: scanSourceForProcedures once counted only the period form, which left the
  * END form open.
+ *
+ * #917 — one close for each terminator in the run that ends the line, as the compiler counts
+ * them (test-programs/OneLineEndTest): a period or the word END, with spaces or semicolons
+ * between and after. `END.`, `END END` and `. END` are two closes, `END END.` three. Nothing
+ * before that run counts.
  */
+const TERMINATOR_RUN_PATTERN = /(?:(?:\.|\bEND\b)[\s;]*)+$/i;
 function sameLineCloses(remainder: string): number {
     const code = remainder.replace(/'[^']*'/g, "''");
-    return countTrailingTerminators(code) + (/\bEND\s*$/i.test(code) ? 1 : 0);
+    const run = TERMINATOR_RUN_PATTERN.exec(code);
+    return run ? (run[0].match(/\.|END/gi) as RegExpMatchArray).length : 0;
 }
 // #362 — a column-0 label followed by PROCEDURE or FUNCTION. Captures the label
 // (bare or dotted `Class.Method`), the keyword, and the trailing signature.
