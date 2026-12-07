@@ -1929,7 +1929,8 @@ export class SymbolFinderService {
             const fieldResult = this.findStructureField(word, tokens, position.line, document);
             if (fieldResult) return fieldResult;
 
-            // #912 — a colon word nothing above resolved: a procedure the index knows by that name.
+            // #922 — a colon word nothing above resolved: a procedure the index knows by that
+            // name (the index holds colon-labelled bodies since #912).
             if (word.includes(':')) {
                 const indexed = await this.findProcedureViaIndex(word, document, true);
                 if (indexed) indexed.fromProcedureIndexLastResort = true;
@@ -2096,7 +2097,7 @@ export class SymbolFinderService {
             return result;
         }
 
-        // 6. #912 — a colon word nothing above resolved: a procedure the index knows by that
+        // 6. #922 — a colon word nothing above resolved: a procedure the index knows by that
         // name (`Fn:Co`). Last, so it can add an answer and never take one from a variable,
         // a prefixed field or a prototype in this file.
         if (colonIdx > 0) {
@@ -2203,7 +2204,7 @@ export class SymbolFinderService {
         // Procedure names never contain dots (a dotted word is member access) —
         // and the index keys methods by their dotted name, which this tier is not
         // trying to resolve. Skip the index probe for anything qualified.
-        // #912 — a word with a colon is most often a prefixed field or a prefixed variable,
+        // #922 — a word with a colon is most often a prefixed field or a prefixed variable,
         // which the tiers after this one resolve. Answered here, a procedure of the same
         // name would take the word from them, so a colon word is looked up only as the last
         // resort, once every other tier has found nothing (`lastResort`).
