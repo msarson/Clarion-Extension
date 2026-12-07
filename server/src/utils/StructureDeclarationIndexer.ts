@@ -248,8 +248,13 @@ const PERIODS_ONLY_PATTERN = /^\.[.\s]*$/;
  * member line is passed whole. Its label cannot be the run: END must stand as a word, and a
  * line that starts with END or is only periods is taken before this is asked. Member lines
  * once counted their trailing periods only, which left the END forms open.
+ *
+ * END is a terminator only as a word of its own. Glued to a period, a colon or a word
+ * character it ends a name (`SELF.End`, `Loc:End`), which a code line can end in, and a code
+ * line is read here whenever a structure is still on the stack. So `.END` with no space,
+ * which the compiler refuses, closes nothing; `. END`, `END.`, `;END` and `)END` close.
  */
-const TERMINATOR_RUN_PATTERN = /(?:(?:\.|\bEND\b)[\s;]*)+$/i;
+const TERMINATOR_RUN_PATTERN = /(?:(?:\.|(?<![.:\w])END\b)[\s;]*)+$/i;
 function sameLineCloses(remainder: string): number {
     const code = remainder.replace(/'[^']*'/g, "''");
     const run = TERMINATOR_RUN_PATTERN.exec(code);

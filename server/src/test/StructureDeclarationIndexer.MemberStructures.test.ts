@@ -241,17 +241,18 @@ suite('StructureDeclarationIndexer - several terminators after a one-line struct
         assert.deepStrictEqual(n, ['HolderClass', 'AfterType']);
     });
 
-    test('.END with no space counts as two closes (the compiler refuses the line)', () => {
+    test('.END with no space closes nothing (the compiler refuses the line)', () => {
         // A pin, not a requirement. The compiler does not read `.END` as two terminators: it
         // refuses the line itself (test-programs/OneLineEndTest/README.md), so no source that
-        // builds depends on this count. It is here so a change to it is seen.
+        // builds depends on this count. Since #918 END glued to a period is the end of a name
+        // (`SELF.End`), so the GROUP and the class stay open and AfterType is taken for a member.
         const n = names([
             'HolderClass   CLASS,TYPE',
             'Run             PROCEDURE',
             'Settings        GROUP(SettingsType).END',
             ...afterType,
         ].join('\n'));
-        assert.deepStrictEqual(n, ['HolderClass', 'AfterType']);
+        assert.deepStrictEqual(n, ['HolderClass']);
     });
 
     // Guards: one close, and no more. Counted as two, the line would close the class and the
@@ -461,8 +462,10 @@ suite('StructureDeclarationIndexer - a member line that also closes a structure 
         assert.deepStrictEqual(n, ['HolderClass', 'AfterType']);
     });
 
-    test('Flags LONG.END with no space counts as two closes (the compiler refuses the line)', () => {
+    test('Flags LONG.END with no space closes nothing (the compiler refuses the line)', () => {
         // A pin, not a requirement, as for a header: no source that builds depends on it.
+        // END glued to a period is the end of a name, so the GROUP and the class stay open
+        // and AfterType is taken for a member.
         const n = names([
             'HolderClass   CLASS,TYPE',
             'Run             PROCEDURE',
@@ -470,7 +473,7 @@ suite('StructureDeclarationIndexer - a member line that also closes a structure 
             'Flags             LONG.END',
             ...afterType,
         ].join('\n'));
-        assert.deepStrictEqual(n, ['HolderClass', 'AfterType']);
+        assert.deepStrictEqual(n, ['HolderClass']);
     });
 
     // Guards: a field that closes nothing. The GROUP's own END closes it. Read as a close,

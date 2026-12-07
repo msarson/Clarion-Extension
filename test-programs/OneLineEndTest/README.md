@@ -48,7 +48,9 @@ The same run of terminators after a member, a field or a prototype, instead of a
 | `PRE(Inn).` on a continuation line | 1 | 1 | 1 |
 | `PRE(Inn) END.` on a continuation line | 2 | 1 | 2 |
 
-Before #918 a member line counted the periods that end it and nothing else, and a continuation line is read as a member line. So the structure a member line closed with END stayed open in both scanners. A member line now goes through `sameLineCloses` as a header does, and the one form read differently from the compiler is again `.END`: two closes to the scanners, refused by the compiler.
+Before #918 a member line counted the periods that end it and nothing else, and a continuation line is read as a member line. So the structure a member line closed with END stayed open in both scanners. A member line now goes through `sameLineCloses` as a header does.
+
+`.END` with no space, which the compiler refuses after a header and after a field, closes nothing in the scanners since #918 (it counted two after #917). END is a terminator only as a word of its own: glued to a period, a colon or a word character it is the end of a name (`SELF.End`, `Loc:End`), which a line of code can end in.
 
 ## A JOIN in a VIEW (#918)
 
@@ -78,7 +80,7 @@ The scanners do not put a JOIN on their stack, so a JOIN's END takes the VIEW of
 | `END;` | 1 | 0 | 1 |
 | `.;` | 1 | 0 | 1 |
 
-Before #917 `sameLineCloses` counted trailing periods, and END only as the last word of the line. With one of the mixed forms as the last member of a class, the class stayed open in both scanners, as it did for the plain END form before #915. It now counts each terminator in the run that ends the line, with spaces and semicolons between them, and nothing before that run. The one form it reads differently from the compiler is `.END`, which it counts as two and the compiler refuses.
+Before #917 `sameLineCloses` counted trailing periods, and END only as the last word of the line. With one of the mixed forms as the last member of a class, the class stayed open in both scanners, as it did for the plain END form before #915. It now counts each terminator in the run that ends the line, with spaces and semicolons between them, and nothing before that run. `.END`, which the compiler refuses, it counted as two until #918 and counts as none since.
 
 ## Traps
 

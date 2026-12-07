@@ -446,12 +446,13 @@ suite('scanSourceForProcedures: several terminators after a one-line structure (
         ]);
     });
 
-    test('.END with no space counts as two closes (the compiler refuses the line)', () => {
+    test('.END with no space closes nothing (the compiler refuses the line)', () => {
         // A pin, not a requirement. The compiler does not read `.END` as two terminators: it
         // refuses the line itself (test-programs/OneLineEndTest/README.md), so no source that
-        // builds depends on this count. It is here so a change to it is seen.
+        // builds depends on this count. Since #918 END glued to a period is the end of a name
+        // (`SELF.End`), so the GROUP and the class stay open and Helper reads as a member.
         const found = names(closedByLastMember('.END'));
-        assert.ok(found.has('Helper'), 'global procedure after the class');
+        assert.ok(!found.has('Helper'), 'the class is still open');
         assert.ok(!found.has('Run'), 'Run is a member prototype');
     });
 
@@ -735,8 +736,9 @@ suite('scanSourceForProcedures: a member line that also closes a structure (#918
         ]);
     });
 
-    test('X LONG.END with no space counts as two closes (the compiler refuses the line)', () => {
+    test('X LONG.END with no space closes nothing (the compiler refuses the line)', () => {
         // A pin, not a requirement, as for a header: no source that builds depends on it.
+        // END glued to a period is the end of a name, so the GROUP and the class stay open.
         const found = names([
             'Holder              CLASS,TYPE',
             'Run                   PROCEDURE()',
@@ -744,7 +746,7 @@ suite('scanSourceForProcedures: a member line that also closes a structure (#918
             'X                       LONG.END',
             ...after
         ]);
-        assert.ok(found.has('Helper'), 'global procedure after the class');
+        assert.ok(!found.has('Helper'), 'the class is still open');
         assert.ok(!found.has('Run'), 'Run is a member prototype');
     });
 
