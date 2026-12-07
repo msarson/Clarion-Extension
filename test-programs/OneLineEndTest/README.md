@@ -1,6 +1,6 @@
 # OneLineEndTest — a structure that opens and closes on one line
 
-Issues #916, #917, #918, #919 and #920, following #915. The two source scanners in `server/src/utils/StructureDeclarationIndexer.ts` (`scanSourceForProcedures`, `scanSourceForDeclarations`) count how many structures a structure header closes on its own line (`sameLineCloses`): one for each terminator, a period or the word END, in the run that ends the line. This project asks the compiler what it counts for the same lines.
+Issues #916, #917, #918, #919, #920 and #921, following #915. The two source scanners in `server/src/utils/StructureDeclarationIndexer.ts` (`scanSourceForProcedures`, `scanSourceForDeclarations`) count how many structures a structure header closes on its own line (`sameLineCloses`): one for each terminator, a period or the word END, in the run that ends the line. This project asks the compiler what it counts for the same lines.
 
 `run.js` builds one small program per case with MSBuild and the Clarion targets, one at a time, and prints what built against what it expects (exit 0 when every case matches):
 
@@ -8,7 +8,7 @@ Issues #916, #917, #918, #919 and #920, following #915. The two source scanners 
 node test-programs/OneLineEndTest/run.js --clarion=<Clarion install root>
 ```
 
-Two hundred and thirty-five builds, about twelve minutes (`--only=<regex>` runs the cases whose name matches). Run on Clarion 10 (10.0.12567) and the Clarion 12 beta (12.0.14204): every case gives the same result on both.
+Two hundred and seventy-three builds, about fourteen minutes (`--only=<regex>` runs the cases whose name matches). Run on Clarion 10 (10.0.12567) and the Clarion 12 beta (12.0.14204): every case gives the same result on both.
 
 Each case puts a method and a procedure after the line it asks about, so a structure left open, or closed too early, breaks the build. Most cases come with a twin that must fail (the class END left out, or one END too many), which is what shows how many structures the line closed.
 
@@ -163,6 +163,19 @@ The block is followed from its directive to the first line that holds its termin
 - Prose written as a prototype is (`Notes (old), moved.`), or starting with the word END, still closes the MAP early. A line starting with END closed a level before #919 too.
 - Prose that is only periods (`...`) closes one level for each period. A period alone on its line in a block that is compiled must close, so such a line is counted as it is outside a block.
 - Prose shaped like a prototype is indexed as one by the default scan (`Notes (old) moved.` gives a procedure `Notes`), as it always was.
+
+## An unconditional OMIT block outside a MAP (#921)
+
+Asked before making both scanners leave such a block out wherever it is. The block ends as it does inside a MAP (above): at the first line that holds the terminator.
+
+- **In a data section the block declares nothing and opens nothing.** Prose (`This file is old`) builds inside it and is refused outside it (`Invalid FILE attribute`: the compiler reads `This file` as the start of a FILE declaration too). A structure header with no END (`Ghost GROUP`) opens nothing, in the global data section and in a procedure's: the variable and the CODE after the block are read as usual. A GROUP declared in the block is not declared (`Unknown identifier`). Neither is a CLASS: a class of the same name after the block is the only one, and without the OMIT the label is duplicated.
+- **A column-0 `Ghost PROCEDURE()` and its code in the block start no procedure.** With the block in the global data section the program builds; without the OMIT it is refused.
+- **Inside a structure the block takes its own lines out of the body and nothing else.** Between the fields of a GROUP or a QUEUE, or the members of a CLASS, the members either side are declared and the one inside is not (`Field not found`). An omitted END closes nothing: the field after the block is still a field of the GROUP, which needs its own END. An omitted GROUP header inside a CLASS opens nothing: the class END closes the class.
+- **In a code section the block is not compiled.** A statement naming an unknown variable builds inside it, and so does prose. An omitted IF with no END opens nothing.
+- **A block opened in one procedure can hold the start of another.** In the code of Local, a block holding a column-0 `Helper PROCEDURE()`, a variable of its own and its code: the line after the block is still Local's code (it can use Local's variable, and not the omitted procedure's), and the Helper written after Local is the only one. Without that one the build fails (`Missing procedure definition`).
+- **The line rules are the same as inside a MAP.** The rest of the directive's own line is omitted (`OMIT('***');NoSuchVar = 1` builds); a statement before the directive on its line is compiled (`Count = 5;OMIT('***')`); the whole terminator line is omitted (`NoSuchVar = 1 ! ***`); `OMIT('***') ! ***` is a block of that line alone. `omit('***')` in lower case is the same directive.
+- **A block that is never ended is refused** (`OMIT not terminated: ***`), in the data section and after the last procedure.
+- **The directive may start at column 0. After a label it is refused** (`Skip OMIT('***')`: `OMIT misplaced`).
 
 ## What the scanners count on a header line
 

@@ -8,6 +8,7 @@
  * #918 — the same run after a member (a field, a prototype) and on a `|` continuation line.
  * #919 — the same run after a prototype in a MAP or a MODULE, and after their headers.
  * #920 — what a line of a MAP can be, and a conditional OMIT or COMPILE block inside one.
+ * #921 — an unconditional OMIT block outside a MAP: data, structure body, code, two procedures.
  *
  * Builds one small program per case with MSBuild and the Clarion targets, one at a time, and
  * prints what built against what this file expects. Exit 0 when every case matches.
@@ -95,6 +96,23 @@ const bareMap = (mapLines, { returns = false } = {}) => [
 const extMap = moduleLines => ({ main: [
     '  PROGRAM', '  MAP', LOCAL, "    MODULE('ext.lib')", ...moduleLines, '    END', '  END', 'Count    LONG', '  CODE', '  Local()', '',
     'Local    PROCEDURE()', '  CODE', ''], files: {} });
+// #921 — a PROGRAM with `data` in its global data section, `code` in its code section and
+// `after` between its code and the procedure Helper. Count is declared after `data`, so a
+// structure `data` leaves open takes it.
+const OMIT = "  OMIT('***')";
+const STARS = '  ***';
+const program = (data = [], code = [], after = []) => [
+    '  PROGRAM', '  MAP', 'Helper PROCEDURE()', 'Local  PROCEDURE()', '  END', ...data, 'Count    LONG',
+    '  CODE', ...code, '  Helper()', '',
+    ...(after.length ? after : ['Local    PROCEDURE()', '  CODE', '']), ...helper()];
+// #921 — Local, whose code holds an OMIT block with a column-0 `Helper PROCEDURE()`, a
+// variable of its own and code, then `afterBlock`; the Helper that is compiled comes after.
+const twoProcedures = (afterBlock, { helperAfter = true } = {}) => [
+    '  PROGRAM', '  MAP', 'Helper PROCEDURE()', 'Local  PROCEDURE()', '  END', 'Count    LONG',
+    '  CODE', '  Helper()', '  Local()', '',
+    'Local    PROCEDURE()', 'Mine       LONG', '  CODE', '  Mine = 1', OMIT,
+    'Helper   PROCEDURE()', 'Theirs     LONG', '  CODE', '  NoSuchVar = 1', STARS, ...afterBlock, '',
+    ...(helperAfter ? helper() : [])];
 const bareProgram = declarations => ['  PROGRAM', ...declarations, 'Count    LONG', '  CODE', '  Count = 1', ''];
 const base = ['Base     CLASS,TYPE', 'Go         PROCEDURE(),VIRTUAL', END];
 const baseGo = ['Base.Go PROCEDURE()', '  CODE', ''];
@@ -338,6 +356,47 @@ const CASES = [
     ['mapAttributePrivate', 'a prototype of a MAP with PRIVATE', true, extMap(['      Attr(LONG),PRIVATE'])],
     ['mapAttributeVirtual', 'control: VIRTUAL is for a method, and refused in a MAP', false, extMap(['      Attr(LONG),VIRTUAL'])],
     ['mapAttributeDerived', 'control: so is DERIVED', false, extMap(['      Attr(LONG),DERIVED'])],
+
+    // #921 — an unconditional OMIT block outside a MAP: in a data section, inside a structure,
+    // in a code section, across two procedures, and one that is never ended.
+    ['omitDataProse', 'an OMIT block of prose in the global data section, then a variable and the CODE', true, program([OMIT, 'This file is old', STARS])],
+    ['omitDataProseNoOmit', 'control: the same prose with no OMIT around it', false, program(['This file is old'])],
+    ['omitDataLowerCase', "omit('***') in lower case", true, program(["  omit('***')", 'This file is old', STARS])],
+    ['omitDataHeader', 'an omitted structure header with no END opens nothing: Ghost GROUP', true, program([OMIT, 'Ghost    GROUP', STARS])],
+    ['omitDataHeaderNoOmit', 'control: the same header with no OMIT around it', false, program(['Ghost    GROUP'])],
+    ['omitDataGroupNotDeclared', 'control: a GROUP declared in an OMIT block is not declared', false, program([OMIT, 'Ghost    GROUP', 'X          LONG', END, STARS], ['  Ghost.X = 1'])],
+    ['omitDataClass', 'a CLASS in an OMIT block is not declared: a class of the same name after the block is the only one', true, program([OMIT, 'Holder   CLASS', RUN, END, STARS, 'Holder   CLASS,TYPE', 'Z          LONG', END, 'Obj      Holder'], ['  Obj.Z = 1'])],
+    ['omitDataClassNoOmit', 'control: the same with no OMIT around the first class', false, program(['Holder   CLASS', RUN, END, 'Holder   CLASS,TYPE', 'Z          LONG', END, 'Obj      Holder'], ['  Obj.Z = 1'])],
+    ['omitDataProcedure', 'a column-0 Ghost PROCEDURE() and its code in an OMIT block in the data section start no procedure', true, program([OMIT, 'Ghost    PROCEDURE()', '  CODE', '  NoSuchVar = 1', STARS])],
+    ['omitDataProcedureNoOmit', 'control: the same with no OMIT around it', false, program(['Ghost    PROCEDURE()', '  CODE', '  NoSuchVar = 1'])],
+    ['omitLocalDataHeader', "an omitted structure header in a procedure's data section opens nothing", true, program([], [], ['Local    PROCEDURE()', OMIT, 'Ghost      GROUP', STARS, 'Mine       LONG', '  CODE', '  Mine = 1', ''])],
+    ['omitLocalDataHeaderNoOmit', 'control: the same header with no OMIT around it', false, program([], [], ['Local    PROCEDURE()', 'Ghost      GROUP', 'Mine       LONG', '  CODE', '  Mine = 1', ''])],
+    ['omitInGroup', 'an OMIT block between the fields of a GROUP: the fields either side are declared', true, program(['Rec      GROUP', 'A          LONG', OMIT, 'B          LONG', STARS, 'C          LONG', END], ['  Rec.A = Rec.C'])],
+    ['omitInGroupMember', 'control: the field inside the block is not declared', false, program(['Rec      GROUP', 'A          LONG', OMIT, 'B          LONG', STARS, 'C          LONG', END], ['  Rec.B = 1'])],
+    ['omitInGroupEnd', 'an omitted END inside a GROUP closes nothing: the field after the block is a field of the GROUP', true, program(['Rec      GROUP', 'A          LONG', OMIT, END, STARS, 'C          LONG', END], ['  Rec.C = 1'])],
+    ['omitInGroupEndNoGroupEnd', '... without the GROUP END', false, program(['Rec      GROUP', 'A          LONG', OMIT, END, STARS, 'C          LONG'], ['  Rec.C = 1'])],
+    ['omitInQueue', 'an OMIT block between the fields of a QUEUE', true, program(['Items    QUEUE', 'A          LONG', OMIT, 'B          LONG', STARS, 'C          LONG', END], ['  Items.A = Items.C'])],
+    ['omitInQueueMember', 'control: the field inside the block is not declared', false, program(['Items    QUEUE', 'A          LONG', OMIT, 'B          LONG', STARS, 'C          LONG', END], ['  Items.B = 1'])],
+    ['omitInClass', 'an OMIT block between the members of a CLASS: the members either side are declared', true, program(['Holder   CLASS', 'Z          LONG', OMIT, 'Gone       PROCEDURE()', STARS, 'Y          LONG', END], ['  Holder.Y = Holder.Z'])],
+    ['omitInClassMember', 'control: the method inside the block is not declared', false, program(['Holder   CLASS', 'Z          LONG', OMIT, 'Gone       PROCEDURE()', STARS, 'Y          LONG', END], ['  Holder.Gone()'])],
+    ['omitInClassHeader', 'an omitted GROUP header inside a CLASS opens nothing: the class END closes the class', true, program(['Holder   CLASS', 'Z          LONG', OMIT, 'Inner      GROUP', STARS, 'Y          LONG', END], ['  Holder.Y = 1'])],
+    ['omitInClassHeaderNoOmit', 'control: the same header with no OMIT around it takes the class END', false, program(['Holder   CLASS', 'Z          LONG', 'Inner      GROUP', 'Y          LONG', END], ['  Holder.Y = 1'])],
+    ['omitCode', 'an OMIT block in a code section: a statement naming an unknown variable, and prose', true, program([], [OMIT, '  NoSuchVar = 1', 'This is prose.', STARS])],
+    ['omitCodeNoOmit', 'control: the same statement with no OMIT around it', false, program([], ['  NoSuchVar = 1'])],
+    ['omitCodeOpenIf', 'an omitted IF with no END opens nothing', true, program([], [OMIT, '  IF Count', STARS, '  Count = 2'])],
+    ['omitCodeOpenIfNoOmit', 'control: the same IF with no OMIT around it', false, program([], ['  IF Count', '  Count = 2'])],
+    ['omitCodeRestOfLine', "the rest of the directive's own line is omitted: OMIT('***');NoSuchVar = 1", true, program([], ["  OMIT('***');NoSuchVar = 1", STARS])],
+    ['omitCodeBeforeDirective', "a statement before the directive on its line is compiled: Count = 5;OMIT('***')", true, program([], ["  Count = 5;OMIT('***')", '  NoSuchVar = 1', STARS])],
+    ['omitCodeBeforeDirectiveUnknown', '... control: so an unknown variable there is refused', false, program([], ["  NoSuchVar = 1;OMIT('***')", STARS])],
+    ['omitCodeTerminatorLine', 'the whole terminator line is omitted: NoSuchVar = 1 ! ***', true, program([], [OMIT, 'Prose.', '  NoSuchVar = 1 ! ***'])],
+    ['omitCodeSameLineTerminator', "control: OMIT('***') ! *** is a block of that line alone, the next line is compiled", false, program([], ["  OMIT('***') ! ***", '  NoSuchVar = 1'])],
+    ['omitAcrossProcedures', 'a block opened in the code of one procedure, holding a column-0 Helper PROCEDURE() and its code: the code after the block is still the first procedure\'s, and the Helper after it is the only one', true, twoProcedures(['  Mine = 2'])],
+    ['omitAcrossProceduresLocal', '... control: a variable declared in the omitted procedure is not declared', false, twoProcedures(['  Theirs = 2'])],
+    ['omitAcrossProceduresOnlyOne', '... control: without the Helper after the block there is none', false, twoProcedures(['  Mine = 2'], { helperAfter: false })],
+    ['omitUnterminatedData', 'a block in the data section that is never ended', false, program([OMIT, 'This file is old'])],
+    ['omitUnterminatedAtEnd', 'a block after the last procedure that is never ended', false, [...program(), OMIT, 'This file is old']],
+    ['omitColumnZero', "the directive at column 0: OMIT('***')", true, program(["OMIT('***')", 'This file is old', STARS])],
+    ['omitLabelled', "control: the directive after a label is refused: Skip OMIT('***')", false,program(["Skip     OMIT('***')", 'This file is old', STARS])],
 
     // #919 — a MODULE or a MAP that opens and closes on one line.
     ['moduleOneLineEnd', "MODULE('helpers.clw') END, then a prototype of the MAP and the MAP END", true, inMap([MODULE + ' END', LOCAL, END], { helper: null })],
