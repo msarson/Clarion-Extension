@@ -235,6 +235,107 @@ suite('A procedure and data of the same name, with a solution loaded (#925)', ()
     });
 });
 
+// ── The statement forms of a call, scopes that do not leak, and a class member ──────────────
+
+/** A source as [line, is a use of the procedure Tally] pairs. */
+type Marked = Array<[string, boolean]>;
+const D = false, P = true;
+const MARKED: Record<string, Marked> = {
+    'prog.clw': [
+        ['  PROGRAM', D], ['  MAP', D],
+        ["    MODULE('forms.clw')", D], ['Forms PROCEDURE()', D], ['    END', D],
+        ["    MODULE('datas.clw')", D], ['Datas PROCEDURE()', D], ['DatasDim PROCEDURE()', D], ['DatasProp PROCEDURE()', D], ['    END', D],
+        ["    MODULE('scopes.clw')", D], ['ScA PROCEDURE()', D], ['ScB PROCEDURE()', D], ['ScR PROCEDURE()', D], ['    END', D],
+        ["    MODULE('cls.clw')", D], ['UseCls PROCEDURE()', D], ['    END', D],
+        ['Tally PROCEDURE()', P], ['  END', D], ['  CODE', D], ['  Tally()', P], ['', D], ['Tally PROCEDURE()', P], ['  CODE', D],
+    ],
+    // Each statement form compiled beside the local, with the procedure (builds) and without
+    // it ("Unknown procedure label").
+    'forms.clw': [
+        ["  MEMBER('prog.clw')", D], ['Forms PROCEDURE()', D], ['Tally LONG', D], ['C LONG', D], ['  CODE', D],
+        ['  Tally = 1', D],
+        ['  IF C THEN Tally', P], ['  END', D],
+        ['  IF C THEN Tally.', P],
+        ['  IF C', D], ['    C = 1', D], ['  ELSE Tally', P], ['  END', D],
+        ['  Tally; C = 1', P],
+        ['  Tally ; C = 2', P],
+        ['  C = 1; Tally', P],
+        ['  CASE C', D], ['  OF 1; Tally', P], ['  END', D],
+        ['  Tally |', P], ['    ()', D],
+        ['  Tally ! a call', P],
+        ['  C = Tally', D],
+        ['  C = Tally; C = 2', D],
+        ['  IF Tally THEN C = 1.', D],
+    ],
+    // Data in the forms that only data takes.
+    'datas.clw': [
+        ["  MEMBER('prog.clw')", D],
+        ['Datas PROCEDURE()', D], ['Tally GROUP', D], ['F LONG', D], ['  END', D], ['  CODE', D], ['  Tally.F = 1', D],
+        ['DatasDim PROCEDURE()', D], ['Tally LONG,DIM(2)', D], ['  CODE', D], ['  Tally[1] = 1', D],
+        ['DatasProp PROCEDURE()', D], ['Tally LONG', D], ['  CODE', D], ["  Tally{PROP:Text} = 'x'", D],
+    ],
+    // A local in one procedure, a routine's data: neither hides a use elsewhere in the file.
+    // `ADDRESS(Tally)` is the procedure only where no data of that name is in scope.
+    'scopes.clw': [
+        ["  MEMBER('prog.clw')", D],
+        ['ScA PROCEDURE()', D], ['Tally LONG', D], ['  CODE', D], ['  Tally = 1', D],
+        ['ScB PROCEDURE()', D], ['A LONG', D], ['  CODE', D], ['  A = ADDRESS(Tally)', P],
+        ['ScR PROCEDURE()', D], ['A LONG', D], ['  CODE', D], ['  A = ADDRESS(Tally) ! own code', P], ['  DO R1', D], ['  DO R2', D],
+        ['R1 ROUTINE', D], ['  DATA', D], ['Tally LONG', D], ['  CODE', D], ['  Tally = 2', D],
+        ['R2 ROUTINE', D], ['  DATA', D], ['B LONG', D], ['  CODE', D], ['  B = ADDRESS(Tally)', P],
+    ],
+    // Module data and a class member of that name.
+    'cls.clw': [
+        ["  MEMBER('prog.clw')", D],
+        ['Tally LONG', D],
+        ['Holder CLASS', D], ['Tally LONG', D], ['Bump PROCEDURE()', D], ['  END', D],
+        ['UseCls PROCEDURE()', D], ['  CODE', D], ['  Tally = 1', D], ['  Holder.Tally = 2', D], ['  Tally()', P],
+        ['Holder.Bump PROCEDURE()', D], ['  CODE', D], ['  SELF.Tally = 3', D], ['  Tally()', P],
+    ],
+};
+const FORMS: Sources = Object.fromEntries(Object.entries(MARKED).map(([file, lines]) => [file, lines.map(l => l[0])]));
+const FORMS_USES = Object.entries(MARKED).flatMap(([file, lines]) => lines.flatMap((l, i) => l[1] ? [`${file}:${i}`] : [])).sort();
+const lineOf = (file: string, text: string) => `${file}:${FORMS[file].indexOf(text)}`;
+
+suite('A call of a procedure beside data of the same name, in every statement form (#925)', () => {
+    let fx: Fixture;
+    suiteSetup(async () => {
+        setServerInitialized(true);
+        fx = await createFixture(FORMS, { P: Object.keys(FORMS) });
+    });
+    suiteTeardown(async () => {
+        await fx.dispose();
+        setServerInitialized(false);
+    });
+
+    for (const [text, from] of [['  Tally()', 'the call in the program'], ['Tally PROCEDURE()', 'the prototype']]) {
+        test(`asked from ${from}: a call after THEN, ELSE or \`;\`, or ended by \`;\`, \`.\`, \`|\` or a comment, is listed; data is not`, async () => {
+            const got = await askAt(fx, FORMS, 'prog.clw', text);
+            assert.deepStrictEqual(got.refs, FORMS_USES, 'Find All References');
+            assert.deepStrictEqual(got.rename, FORMS_USES, 'Rename');
+        });
+    }
+
+    test('a request started on the local lists the data and none of the procedure\'s calls beside it', async () => {
+        const want = ['Tally LONG', '  Tally = 1', '  C = Tally', '  C = Tally; C = 2', '  IF Tally THEN C = 1.'].map(t => lineOf('forms.clw', t)).sort();
+        const got = await askAt(fx, FORMS, 'forms.clw', '  Tally = 1');
+        assert.deepStrictEqual(got.refs, want, 'Find All References');
+        assert.deepStrictEqual(got.rename, want, 'Rename');
+    });
+
+    test('a request started on the module data: in its file, the data, and neither the procedure\'s calls nor an access of the class member', async () => {
+        // Checked in the data's own file only, and by line: the search of module data also
+        // runs over the sibling modules, and it lists the class member's declaration (line 3).
+        // Neither is this issue's.
+        const got = await askAt(fx, FORMS, 'cls.clw', '  Tally = 1');
+        for (const [what, list] of [['Find All References', got.refs], ['Rename', got.rename as string[]]] as Array<[string, string[]]>) {
+            const here = list.filter(l => l.startsWith('cls.clw:'));
+            for (const line of [1, 8]) assert.ok(here.includes(`cls.clw:${line}`), `${what}: the data at line ${line}`);
+            for (const line of [9, 10, 13, 14]) assert.ok(!here.includes(`cls.clw:${line}`), `${what}: line ${line} is not the module data`);
+        }
+    });
+});
+
 // Without a solution the modules are searched on reach alone (#923), where a hit is listed
 // only when it resolves to the declaration: a call beside data of that name is not listed
 // there (both.clw is left out), which loses a use and never lists the data.
