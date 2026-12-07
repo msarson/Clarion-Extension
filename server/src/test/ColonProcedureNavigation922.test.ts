@@ -314,13 +314,12 @@ suite('A procedure whose name holds a colon, through the five navigation feature
 });
 
 /**
- * Parity where the reference search does not reach the call. With no solution loaded, the
- * search for a procedure declared in an include that nothing includes covers the declaring
- * file alone, whatever the name: references and rename from a call give the declaration
- * without the call. That gap of the search set is #923, not this change; here the colon name
- * gives what the plain name beside it gives, and nothing is refused.
+ * No solution loaded, and a procedure declared in an include that nothing includes: the
+ * colon name gives what the plain name beside it gives, and nothing is refused. Since #923
+ * that is the declaration and the call the rename started from; before, the search covered
+ * the declaring file alone, for any name.
  */
-suite('A colon-named procedure whose call the reference search does not reach answers as a plain name (#922)', () => {
+suite('A colon-named procedure in an include nothing includes answers as a plain name (#922)', () => {
     let dir: string;
     let savedLibsrc: string[] = [];
     const indexer = StructureDeclarationIndexer.getInstance();
@@ -364,8 +363,8 @@ suite('A colon-named procedure whose call the reference search does not reach an
         }
     }
 
-    test('rename of the colon name gives what the plain name gives: the declaration (#923)', async () => {
-        assert.deepStrictEqual(await rename('Fn:Co'), ['lib.inc:0']);
+    test('rename of the colon name gives what the plain name gives: the call and the declaration (#923)', async () => {
+        assert.deepStrictEqual(await rename('Fn:Co'), ['host.clw:4', 'lib.inc:0']);
     });
 
     test('guard: Go to Definition still opens the body', async () => {
@@ -373,10 +372,8 @@ suite('A colon-named procedure whose call the reference search does not reach an
         assert.deepStrictEqual(definitionLocations(def).map(l => `${path.basename(l.file)}:${l.line}`), ['lib.inc:0']);
     });
 
-    test('guard: the plain name beside it keeps the answer it has today', async () => {
-        // The declaration alone, without the call: the search-set gap of #923, for any name.
-        // Pinned so that this change is seen not to move it.
-        assert.deepStrictEqual(await rename('FnPlain'), ['lib.inc:2']);
+    test('the plain name beside it: the call and the declaration (#923)', async () => {
+        assert.deepStrictEqual(await rename('FnPlain'), ['host.clw:5', 'lib.inc:2']);
     });
 });
 
@@ -435,10 +432,9 @@ suite('References to a colon-named procedure with no solution loaded keep every 
         assert.deepStrictEqual(edits.sort(), WHOLE);
     });
 
-    test('rename from the MEMBER module\'s call gives what the plain name gives (#923)', async () => {
-        // The search set of a prototype in an include holds the include, its MODULE target
-        // and the program that includes it, not the MEMBER module the rename started from:
-        // the gap of #923, for any name. The colon name is not refused and not different.
+    test('rename from the MEMBER module\'s call edits all four, for the plain name too (#923)', async () => {
+        // The prototype's include, its MODULE target, the program that includes it and the
+        // MEMBER module the rename started from.
         const edited = async (name: string) => {
             const position = { line: SOURCES['caller.clw'].indexOf(`  ${name}()`), character: 3 };
             const edit = await new RenameProvider().provideRename(open('caller.clw'), position, 'Renamed');
@@ -448,8 +444,8 @@ suite('References to a colon-named procedure with no solution loaded keep every 
             }
             return edits.sort();
         };
-        assert.deepStrictEqual(await edited('LibP'), ['host.clw:9', 'lib.inc:2', 'libmod.clw:5'], 'the plain name, as today');
-        assert.deepStrictEqual(await edited('Lib:C'), ['host.clw:8', 'lib.inc:1', 'libmod.clw:3']);
+        assert.deepStrictEqual(await edited('LibP'), ['caller.clw:6', 'host.clw:9', 'lib.inc:2', 'libmod.clw:5'], 'the plain name');
+        assert.deepStrictEqual(await edited('Lib:C'), WHOLE);
     });
 });
 
