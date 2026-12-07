@@ -97,6 +97,67 @@ suite('StructureDeclarationIndexer - member structures are not global types', ()
         assert.deepStrictEqual(n, ['HolderClass', 'AfterType']);
     });
 
+    test('a string that is the last thing on a multi-line header does not close it', () => {
+        // #916. Closing either GROUP on its header would let its own END close the class, and
+        // the member after it would be indexed as a global type. The close test is anchored to
+        // the end of the line, where a string always leaves its closing quote, so this holds
+        // with or without the string blanking in sameLineCloses (checked by removing it).
+        const n = names([
+            'HolderClass   CLASS,TYPE',
+            'Settings        GROUP,NAME(\'x END\')',
+            'Flags             LONG',
+            '                END',
+            'Limits          GROUP,PRE(LIM),NAME(\'x.\')',
+            'Count             LONG',
+            '                END',
+            'Extra           GROUP(ExtraType) END',
+            'Run             PROCEDURE',
+            '              END',
+            'AfterType     GROUP,TYPE',
+            'Value           LONG',
+            '              END',
+        ].join('\n'));
+        assert.deepStrictEqual(n, ['HolderClass', 'AfterType']);
+    });
+
+    test('END before a trailing comment closes the structure on its line', () => {
+        // #916. Left open, a member GROUP takes the class's END and the type after the class
+        // reads as a member of it.
+        const n = names([
+            'HolderClass   CLASS,TYPE',
+            'Settings        GROUP(SettingsType) END ! one line',
+            'Named           GROUP(SettingsType),NAME(\'a!b\') END !another',
+            'Limits          GROUP(LimitType),PRE(LIM). ! and the period form',
+            'Run             PROCEDURE',
+            '              END',
+            'AfterType     GROUP,TYPE',
+            'Value           LONG',
+            '              END',
+        ].join('\n'));
+        assert.deepStrictEqual(n, ['HolderClass', 'AfterType']);
+    });
+
+    test('END or a period inside a trailing comment does not close the structure', () => {
+        // #916. Each header is multi-line and its own END closes it. Read as a close, the
+        // comment would let that END close the class, and Extra would be indexed as global.
+        const n = names([
+            'HolderClass   CLASS,TYPE',
+            'Settings        GROUP(SettingsType) ! END',
+            'Flags             LONG',
+            '                END',
+            'Limits          GROUP(LimitType) ! closed further down.',
+            'Count             LONG',
+            '                END',
+            'Extra           GROUP(ExtraType) END',
+            'Run             PROCEDURE',
+            '              END',
+            'AfterType     GROUP,TYPE',
+            'Value           LONG',
+            '              END',
+        ].join('\n'));
+        assert.deepStrictEqual(n, ['HolderClass', 'AfterType']);
+    });
+
     test('an unterminated CLASS does not hide the next CLASS header', () => {
         assert.deepStrictEqual(names('FirstClass  CLASS\nOptions     GROUP\nSecondClass CLASS'), ['FirstClass', 'SecondClass']);
     });

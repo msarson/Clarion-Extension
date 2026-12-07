@@ -127,6 +127,67 @@ suite('scanSourceForProcedures: a structure closed by END on the same line', () 
         assert.ok(found.has('Holder.Run'), 'method implementation after the class');
     });
 
+    test('a string that is the last thing on a multi-line header does not close it', () => {
+        // #916. The string ends the header line, with END or a period as its last character.
+        // Closing either GROUP on its header would let its own END close the class, and Run
+        // would read as a global procedure. What keeps this right is that the close test is
+        // anchored to the end of the line, where a string always leaves its closing quote:
+        // the test fails if the anchor goes, and passes with or without the string blanking
+        // in sameLineCloses (checked by removing each).
+        const found = names([
+            'Holder              CLASS,TYPE',
+            "Inner                 GROUP,NAME('x END')",
+            'X                       LONG',
+            '                      END',
+            "Outer                 GROUP,PRE(Out),NAME('x.')",
+            'Y                       LONG',
+            '                      END',
+            'Run                   PROCEDURE()',
+            '                    END',
+            ...after
+        ]);
+        assert.ok(!found.has('Run'), 'Run is still inside the class: the GROUPs did not close it early');
+        assert.ok(found.has('Helper'), 'global procedure after the class');
+        assert.ok(found.has('Holder.Run'), 'method implementation after the class');
+    });
+
+    test('END before a trailing comment closes the structure on its line', () => {
+        // #916. The comment is stripped before the count, so END is still the last word. Left
+        // open, the GROUP takes the class's END and the procedures after the class are lost.
+        const found = names([
+            'Holder              CLASS,TYPE',
+            'Inner                 GROUP(PointType) END ! one line',
+            "Named                 GROUP(PointType),NAME('a!b') END !another",
+            'Dotted                GROUP(PointType). ! and the period form',
+            'Run                   PROCEDURE()',
+            '                    END',
+            ...after
+        ]);
+        assert.ok(!found.has('Run'), 'Run is a member prototype');
+        assert.ok(found.has('Helper'), 'global procedure after the class');
+        assert.ok(found.has('Holder.Run'), 'method implementation after the class');
+    });
+
+    test('END or a period inside a trailing comment does not close the structure', () => {
+        // #916. The header is multi-line and its own END closes it. Read as a close, the
+        // comment would let that END close the class, and Run would read as a global procedure.
+        const found = names([
+            'Holder              CLASS,TYPE',
+            'Inner                 GROUP(PointType) ! END',
+            'X                       LONG',
+            '                      END',
+            'Outer                 GROUP(PointType) ! closed further down.',
+            'Y                       LONG',
+            '                      END',
+            'Run                   PROCEDURE()',
+            '                    END',
+            ...after
+        ]);
+        assert.ok(!found.has('Run'), 'Run is still inside the class: the comments closed nothing');
+        assert.ok(found.has('Helper'), 'global procedure after the class');
+        assert.ok(found.has('Holder.Run'), 'method implementation after the class');
+    });
+
     test("a one-line structure with NAME('END') closes once, not twice", () => {
         const found = names([
             'Holder              CLASS,TYPE',
