@@ -239,6 +239,16 @@ suite('A procedure whose name holds a colon, through the five navigation feature
         }
     }
 
+    test('a body in another file, known to the procedure index alone: the card shows its signature (#929)', async () => {
+        for (const name of ['BodyP', 'Body:C']) {
+            const doc = docs.get('caller.clw')!;
+            const line = FILES['caller.clw'].indexOf(`  ${name}()`);
+            const hover = await new HoverProvider().provideHover(doc, { line, character: 3 }) as any;
+            assert.ok(String(hover?.contents?.value).includes('```clarion\n' + `${name} PROCEDURE()` + '\n```'), `${name}: ${hover?.contents?.value}`);
+            assert.deepStrictEqual((await call('caller.clw', name)).impl, [at('bodies.inc', `${name} PROCEDURE()`)]);
+        }
+    });
+
     test('Go to Implementation with the cursor after the colon', async () => {
         for (const [, , colon] of PAIRS) {
             const a = await call('caller.clw', colon, colon.length - 1);
