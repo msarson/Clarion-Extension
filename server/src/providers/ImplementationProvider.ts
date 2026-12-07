@@ -96,13 +96,22 @@ export class ImplementationProvider {
             end: { line: position.line, character: Number.MAX_SAFE_INTEGER }
         });
 
-        // Get word at position for procedure call detection
-        const wordRange = ProcedureCallDetector.getWordRangeAtPosition(document, position);
-        const word = wordRange ? document.getText(wordRange) : '';
+        // Get word at position for procedure call detection. #922 — a procedure name may hold
+        // a colon (`Fn:Co`), so the word with its colons is asked first. The word without
+        // them follows, and answers whenever the first names no procedure: a colon also
+        // separates the ends of a string slice (`Text[First:Last()]`).
+        const narrowRange = ProcedureCallDetector.getWordRangeAtPosition(document, position);
+        const colonRange = ProcedureCallDetector.getWordRangeAtPosition(document, position, true);
+        const sameRange = !!narrowRange && !!colonRange &&
+            narrowRange.start.character === colonRange.start.character &&
+            narrowRange.end.character === colonRange.end.character;
+        const wordRanges = sameRange ? [narrowRange] : [colonRange, narrowRange];
 
         // 1. Check if this is a procedure call (e.g., "MyProcedure()")
         //    OR if this is inside a START() call (e.g., "START(ProcName, ...)")
-        if (word && wordRange) {
+        for (const wordRange of wordRanges) {
+            const word = wordRange ? document.getText(wordRange) : '';
+            if (!word || !wordRange) continue;
             const detection = ProcedureCallDetector.isProcedureCallOrReference(document, position, wordRange);
 
             if (detection.isProcedure) {

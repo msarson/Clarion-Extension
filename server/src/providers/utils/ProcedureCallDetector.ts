@@ -80,8 +80,13 @@ export class ProcedureCallDetector {
     /**
      * Get a word range at the given position.
      * Matches Clarion identifier pattern: letters, digits, underscores.
+     *
+     * With `includeColons` a colon is part of the word, as it is of a label (`Fn:Co`), so a
+     * colon-named procedure is one word (#922). A caller keeps the narrow word as its
+     * fallback: a colon also separates the two ends of a string slice
+     * (`Text[First:Last()]`), which are two words.
      */
-    public static getWordRangeAtPosition(document: TextDocument, position: Position): Range | undefined {
+    public static getWordRangeAtPosition(document: TextDocument, position: Position, includeColons = false): Range | undefined {
         const line = document.getText({
             start: { line: position.line, character: 0 },
             end: { line: position.line, character: Number.MAX_SAFE_INTEGER }
@@ -94,12 +99,13 @@ export class ProcedureCallDetector {
         let end = charIndex;
 
         // Expand left to start of word
-        while (start > 0 && /[A-Za-z0-9_]/.test(line[start - 1])) {
+        const wordChar = includeColons ? /[A-Za-z0-9_:]/ : /[A-Za-z0-9_]/;
+        while (start > 0 && wordChar.test(line[start - 1])) {
             start--;
         }
 
         // Expand right to end of word
-        while (end < line.length && /[A-Za-z0-9_]/.test(line[end])) {
+        while (end < line.length && wordChar.test(line[end])) {
             end++;
         }
 
