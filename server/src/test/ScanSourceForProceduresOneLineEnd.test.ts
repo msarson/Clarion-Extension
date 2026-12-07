@@ -1291,29 +1291,144 @@ suite('scanSourceForProcedures: a prototype line that also closes its MAP or MOD
         assert.deepStrictEqual(scan(src, true), []);
     });
 
-    test('KNOWN LIMIT: text left out by a conditional block in a MAP that ends in a period closes the MAP early', () => {
-        // COMPILE('***',_Flag_) leaves its block out when _Flag_ is zero or not defined, and
-        // the MAP still builds and needs its END (test-programs/OneLineEndTest,
-        // mapCompileConditionalFalse). The scan does not evaluate the condition, so it reads
-        // the block as lines of the MAP and takes the period as a terminator: the MAP is
-        // closed early. Pinned as it is, not as it should be.
-        const src = [
-            '  PROGRAM',
-            '  MAP',
-            "    COMPILE('***',_Flag_)",
-            ' Prose that ends in a period.',
-            STARS,
-            PROTO,
-            OTHER,
-            LOCAL,
-            END,
-            ...CODE_AFTER,
-        ];
-        // Should be Helper@5, Other@6, Local@7, Local@13, Holder.Run@17.
-        assert.deepStrictEqual(scan(src).map(p => `${p.name}@${p.line}`), ['Helper@5', 'Local@7', 'Local@13', 'Holder.Run@17']);
-        // Should be Local@13, Holder.Run@17.
-        assert.deepStrictEqual(scan(src, true).map(p => `${p.name}@${p.line}`), ['Helper@5', 'Local@7', 'Local@13', 'Holder.Run@17']);
-    });
+    // --- #920: a conditional OMIT or COMPILE block inside a MAP or MODULE. ------------------
+    // COMPILE('***',_Flag_) leaves its block out when _Flag_ is zero or not defined, and
+    // OMIT('***',_Flag_) when it is not zero; the MAP still needs its END (test-programs/
+    // OneLineEndTest, mapCompileConditionalFalse, mapOmitConditionalTrue). The scan does not
+    // evaluate the condition, so the lines of such a block may be prototypes or may be
+    // prose. Since #919 prose ending in a period or in END closed the MAP there. Inside the
+    // block the terminators that end a line now count only when the line is written as a
+    // prototype is: `Name(...)` or `Label PROCEDURE`, then nothing, attributes after commas,
+    // a semicolon or the terminators, or the last line of such a line continued with `|`.
+    const CONDITIONAL = ["    OMIT('***',_Flag_)", "    COMPILE('***',_Flag_)", "    COMPILE('***',_Flag_ = 1)"];
+    // Prose, and what the default scan indexes of it: a line shaped like a prototype is
+    // indexed as one, as it always was.
+    const PROSE: [string, string[]][] = [
+        [' Prose that ends in a period.', []],
+        [' These were moved to the other module END', []],
+        [' The last one closes it END END.', []],
+        [' Moved.', []],
+        [' Removed, see the other module.', []],
+        [' Notes (old) moved.', ['Notes']],
+        [' Notes (old), moved to the other module.', ['Notes']],
+        [' Old PROCEDURE names were moved.', ['Old']],
+        [' Old.Notes.END', []],
+    ];
+    for (const directive of CONDITIONAL) {
+        for (const [prose, indexed] of PROSE) {
+            readsMap(`${flat(directive)}: ${flat(prose)} closes nothing`,
+                ['  MAP', directive, prose, STARS, PROTO, OTHER, LOCAL, END], [...indexed, 'Helper', 'Other', 'Local']);
+        }
+        readsMap(`${flat(directive)} in a MODULE: prose ending in a period closes nothing`,
+            ['  MAP', MODULE, directive, ' Prose that ends in a period.', STARS, PROTO, OTHER, '    END', LOCAL, END], ['Helper', 'Other', 'Local']);
+        readsMap(`${flat(directive)} in a MODULE: prose ending in END closes nothing`,
+            ['  MAP', MODULE, directive, ' These were moved to the other module END', STARS, PROTO, OTHER, '    END', LOCAL, END], ['Helper', 'Other', 'Local']);
+        readsMap(`${flat(directive)}: several lines of prose, each ending in a period`,
+            ['  MAP', directive, ' The first line.', ' The second line.', '', ' The third.', STARS, PROTO, OTHER, LOCAL, END], ['Helper', 'Other', 'Local']);
+    }
+
+    for (const directive of ["    OMIT('***',_Flag_)", "    COMPILE('***',_Flag_)"]) {
+        test(`${flat(directive)}: prose ending in a period, the MAP is read to its END`, () => {
+            // The KNOWN LIMIT test of #919, with the values it said the scan should give.
+            const src = ['  PROGRAM', '  MAP', directive, ' Prose that ends in a period.', STARS, PROTO, OTHER, LOCAL, END, ...CODE_AFTER];
+            assert.deepStrictEqual(scan(src).map(p => `${p.name}@${p.line}`), ['Helper@5', 'Other@6', 'Local@7', 'Local@13', 'Holder.Run@17']);
+            assert.deepStrictEqual(scan(src, true).map(p => `${p.name}@${p.line}`), ['Local@13', 'Holder.Run@17']);
+        });
+    }
+
+    // Where the block ends: at the first line that holds its terminator, anywhere on it
+    // (mapCompileSkippedEndsAtDirective). After it a line counts as it does outside a block.
+    readsMap('the block ends at its terminator in a comment', ['  MAP', "    COMPILE('***',_Flag_)", ' Prose.', '    ! ***', PROTO, OTHER, LOCAL, END], ['Helper', 'Other', 'Local']);
+    readsMap('the block ends at its terminator inside a word', ['  MAP', "    COMPILE('***',_Flag_)", ' Prose.', ' More prose with xx***yy in a word.', PROTO, OTHER, LOCAL, END], ['Helper', 'Other', 'Local']);
+    readsMap('the terminator is matched in its own case',
+        ['  MAP', "    COMPILE('EndBlock',_Flag_)", ' Prose with ENDBLOCK and endblock.', ' Still prose.', ' EndBlock', PROTO, OTHER, LOCAL, END], ['Helper', 'Other', 'Local']);
+    readsMap('a terminator that holds a quote', ['  MAP', "    COMPILE('end''s here',_Flag_)", ' Prose.', " The end's here", PROTO, OTHER, LOCAL, END], ['Helper', 'Other', 'Local']);
+    readsOnAfter('after the block a prototype with no parameter list closes the MAP again',
+        ['  MAP', LOCAL, "    COMPILE('***',_Flag_)", ' Prose.', STARS, '      Bare.']);
+    readsOnAfter("COMPILE('***',_Flag_) ! *** is a block of one line: the next line counts as outside a block",
+        ['  MAP', LOCAL, "    COMPILE('***',_Flag_) ! ***", '      Bare.']);
+    readsMap('two blocks, one after the other',
+        ['  MAP', "    COMPILE('***',_Flag_)", ' Prose.', STARS, PROTO, "    OMIT('***',_Flag_)", ' More prose.', STARS, OTHER, LOCAL, END], ['Helper', 'Other', 'Local']);
+
+    // Nested blocks. A block left out does not read a directive inside it, and ends at its
+    // own terminator (mapCompileNestedOuterFalse); a block inside a compiled one leaves its
+    // own lines out (mapCompileNestedInnerFalse). The scan follows the outer block.
+    readsMap('a block inside a block with another terminator: prose in both closes nothing',
+        ['  MAP', "    COMPILE('+++',_Flag_)", ' Outer prose.', "    COMPILE('***',_Other_)", ' Inner prose.', STARS, ' More outer prose.', '    +++', PROTO, OTHER, LOCAL, END],
+        ['Helper', 'Other', 'Local']);
+    readsMap('a directive that names the terminator of the block it is in ends that block and opens its own',
+        ['  MAP', "    COMPILE('***',_Flag_)", ' Prose.', "    COMPILE('***',_Other_)", ' More prose.', STARS, PROTO, OTHER, LOCAL, END], ['Helper', 'Other', 'Local']);
+    readsMap("an OMIT('***') block inside a conditional block with another terminator",
+        ['  MAP', "    COMPILE('+++',_Flag_)", ' Prose.', OMIT, ' Omitted prose.', STARS, ' More prose.', '    +++', PROTO, OTHER, LOCAL, END], ['Helper', 'Other', 'Local']);
+    readsMap("an OMIT('***') block inside a conditional block with the same terminator",
+        ['  MAP', "    COMPILE('***',_Flag_)", ' Prose.', OMIT, ' Omitted prose.', STARS, PROTO, OTHER, LOCAL, END], ['Helper', 'Other', 'Local']);
+    readsMap("the directive after a prototype on its line: Helper(LONG);COMPILE('***',_Flag_)",
+        ['  MAP', "      Helper(LONG);COMPILE('***',_Flag_)", ' Prose.', STARS, OTHER, LOCAL, END], ['Helper', 'Other', 'Local']);
+
+    // --- Guards: a conditional block of prototypes reads as it did (d83241c6). --------------
+    for (const directive of CONDITIONAL) {
+        const title = flat(directive);
+        readsOnAfter(`guard: ${title}, the last prototype of the block closes the MAP`, ['  MAP', LOCAL, directive, PROTO + ' END', STARS]);
+        readsOnAfter(`guard: ${title}, the prototype on the terminator line closes the MAP`, ['  MAP', LOCAL, directive, PROTO + ' END ! ***']);
+        readsOnAfter(`guard: ${title}, a prototype with no PROCEDURE keyword closes the MAP`, ['  MAP', LOCAL, directive, SHORTHAND + '.', STARS]);
+        readsOnAfter(`guard: ${title}, a prototype closes its MODULE and the MAP`, ['  MAP', LOCAL, directive, MODULE, PROTO + ',LONG,PROC END END', STARS]);
+        readsOnAfter(`guard: ${title}, END END on a line of its own`, ['  MAP', LOCAL, directive, MODULE, PROTO, '    END END', STARS]);
+        readsOnAfter(`guard: ${title}, a one-line MODULE that closes the MAP too`, ['  MAP', LOCAL, directive, MODULE + ' END END', STARS]);
+        readsOnAfter(`guard: ${title}, a prototype continued with | whose last line ends in END`,
+            ['  MAP', directive, MODULE, PROTO + ', |', '                      LONG,PROC END', STARS, LOCAL, END]);
+        readsOnAfter(`guard: ${title}, a parameter list continued with | and closed by END END`,
+            ['  MAP', LOCAL, directive, MODULE, 'Helper              PROCEDURE(LONG pValue, |', '                      LONG pOther), |', "                      LONG,NAME('x') END END", STARS]);
+        readsOnAfter(`guard: ${title}, two prototypes on a line, the second closes the MAP`, ['  MAP', LOCAL, directive, '      Helper(LONG);Other(LONG),LONG END', STARS]);
+        for (const tail of [",NAME('END') END", ',LONG,PROC.', ",*STRING,NAME('x'),DLL(1) END", ',?,PASCAL;END', ' END;', '.;']) {
+            readsOnAfter(`guard: ${title}, PROCEDURE(LONG pValue)${tail} closes the MAP`, ['  MAP', LOCAL, directive, PROTO + tail, STARS]);
+        }
+        readsOnAfter(`guard: ${title}, PROCEDURE with no parameter list and END`, ['  MAP', LOCAL, directive, 'Bare                PROCEDURE END', STARS]);
+        readsOnAfter(`guard: ${title}, PROCEDURE with no parameter list, a return type and a period`, ['  MAP', LOCAL, directive, 'Bare                PROCEDURE,LONG.', STARS]);
+        for (const line of NO_CLOSE) {
+            readsOnAfter(`guard: ${title}, ${flat(line)} closes nothing`, ['  MAP', directive, LOCAL, line, STARS, END]);
+        }
+    }
+    readsMap('guard: a conditional block in a MODULE, its prototypes indexed',
+        ['  MAP', MODULE, "    COMPILE('***',_Flag_)", PROTO, OTHER, STARS, '    END', LOCAL, END], ['Helper', 'Other', 'Local']);
+    readsMap("guard: COMPILE('***',_Flag_) in a string or a comment opens nothing",
+        ['  MAP', "Helper              PROCEDURE(LONG pValue),NAME(';COMPILE(''***'',_Flag_)') ! ;COMPILE('***',_Flag_)", OTHER, LOCAL, '      Bare.'], ['Helper', 'Other', 'Local']);
+    readsOnAfter("guard: COMPILE('***') with no condition is not a conditional block", ['  MAP', LOCAL, "    COMPILE('***')", '      Bare.', STARS]);
+    readsOnAfter('guard: a conditional block opened before the MAP is not followed', ["  COMPILE('***',_Flag_)", '  MAP', LOCAL, '      Bare.', '  ***']);
+
+    // --- Guards: outside a block every line of a MAP counts as it has since #919. -----------
+    // A prototype needs no parameter list and no comma before its return type (test-programs/
+    // OneLineEndTest, the mapBare and mapShorthandNoComma cases), so each of these closes.
+    const BARE_CLOSES = ['      Bare.', '      Bare END', '      Bare,LONG END', '      Bare LONG.', 'Bare                PROCEDURE END',
+        '      Helper(LONG) LONG END', 'Helper              PROCEDURE(LONG pValue) LONG.'];
+    for (const line of BARE_CLOSES) {
+        readsOnAfter(`guard: outside a block ${flat(line)} closes its MAP`, ['  MAP', LOCAL, line]);
+        readsOnAfter(`guard: outside a block ${flat(line)} closes its MODULE`, ['  MAP', MODULE, line, LOCAL, END]);
+    }
+
+    // --- Limits, inside a conditional block only. ------------------------------------------
+    // The words after the name are what tell a prototype from prose, and the scan does not
+    // know the types of the program. Pinned as they are, not as they should be.
+    for (const line of BARE_CLOSES.filter(l => !/PROCEDURE END$/.test(l))) {
+        test(`LIMIT: in a conditional block ${flat(line)} is read as prose and closes nothing`, () => {
+            // The compiler closes the MAP here when the block is compiled. The scan leaves it
+            // open: what follows is read as lines of the MAP.
+            const closed = ['  MAP', LOCAL, "    COMPILE('***',_Flag_)", line, STARS];
+            assert.notDeepStrictEqual(foundAfter(closed, CODE_AFTER, true), ['Local+4', 'Holder.Run+8']);
+            // With the MAP END after it, which the compiler would refuse, the scan reads on.
+            const open = [...closed, END];
+            assert.deepStrictEqual(foundAfter(open, CODE_AFTER, false), ['Local+4', 'Holder.Run+8']);
+            assert.deepStrictEqual(foundAfter(open, CODE_AFTER, true), ['Local+4', 'Holder.Run+8']);
+        });
+    }
+    for (const prose of [' Notes (old), moved.', ' Old procedure, removed.', ' Gone(see the notes).', ' END of the old notes']) {
+        test(`LIMIT: in a conditional block ${flat(prose)} still closes the MAP early`, () => {
+            // Written as a prototype is, or starting with END: the scan cannot tell.
+            const src = ['  PROGRAM', '  MAP', "    COMPILE('***',_Flag_)", prose, STARS, PROTO, OTHER, LOCAL, END, ...CODE_AFTER];
+            // Should be Local@13, Holder.Run@17.
+            assert.deepStrictEqual(scan(src, true).map(p => `${p.name}@${p.line}`), ['Helper@5', 'Local@7', 'Local@13', 'Holder.Run@17']);
+            assert.ok(!scan(src).some(p => p.name === 'Other'), 'Other is not indexed');
+        });
+    }
 
     test('omitted text in a MAP that ends in a period: the MAP is read to its END', () => {
         // What the scan gave before #919 counted the terminators that end a line in a MAP.
