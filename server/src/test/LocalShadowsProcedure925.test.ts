@@ -1,0 +1,261 @@
+/**
+ * #925 - Find All References and Rename on a procedure do not list data of the same name.
+ *
+ * The search of the project that declares a procedure matched the name alone, so a local
+ * variable spelled like the procedure, in another module, was listed with it and rename
+ * would have edited it.
+ *
+ * Settled by compiling (Clarion 10.0.12567), not by the help: data and a procedure of one
+ * name coexist at every level (a parameter, a procedure's local, a routine's local, module
+ * data), and the compiler tells them apart by how the name is used:
+ *   - `Name(...)`, or `Name` alone as a statement, is the procedure, even beside a local of
+ *     that name (`Name(1)` there fails with "No matching prototype available"; `Name` alone
+ *     with no such procedure fails with "Unknown procedure label");
+ *   - anywhere else (`Name = 1`, `X = Name`) it is the data (with no data of that name,
+ *     both fail with "Unknown identifier").
+ * Not decided here: a procedure passed by name (`START(Name)`) beside data of that name is
+ * read as the data. Not asked here either: the list of the module data itself, and a call in a
+ * procedure whose ROUTINE declares data of that name (the lookup at the cursor answers the
+ * routine's data there).
+ */
+import * as assert from 'assert';
+import * as fs from 'fs';
+import * as os from 'os';
+import * as path from 'path';
+import { TextDocument } from 'vscode-languageserver-textdocument';
+import { TokenCache } from '../TokenCache';
+import { serverSettings } from '../serverSettings';
+import { setServerInitialized } from '../serverState';
+import { FileRelationshipGraph } from '../FileRelationshipGraph';
+import { ReferenceCountIndex } from '../services/ReferenceCountIndex';
+import { evictIncludeChainIndexes } from '../services/SymbolFinderService';
+import { ReferencesProvider } from '../providers/ReferencesProvider';
+import { RenameProvider } from '../providers/RenameProvider';
+import { ClarionProjectServer } from '../solution/clarionProjectServer';
+import { ClarionSourcerFileServer } from '../solution/clarionSourceFileServer';
+import { SolutionManager } from '../solution/solutionManager';
+import { StructureDeclarationIndexer } from '../utils/StructureDeclarationIndexer';
+
+type Sources = Record<string, string[]>;
+type Answer = { refs: string[]; rename: string[] | string };
+const holder = SolutionManager as unknown as { instance: SolutionManager | null };
+const show = (uri: string, line: number) => `${path.basename(decodeURIComponent(uri)).toLowerCase()}:${line}`;
+
+interface Fixture {
+    open(file: string): TextDocument;
+    dispose(): Promise<void>;
+}
+
+/** The sources under a temporary folder; with `projects`, a solution that owns them and a built file graph. */
+async function createFixture(sources: Sources, projects?: Record<string, string[]>): Promise<Fixture> {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'shadow-925-'));
+    for (const [rel, lines] of Object.entries(sources)) fs.writeFileSync(path.join(root, rel), lines.join('\r\n'));
+    const savedSm = holder.instance;
+    const savedLibsrc = serverSettings.libsrcPaths;
+    const indexer = StructureDeclarationIndexer.getInstance();
+    TokenCache.getInstance().clearAllTokens();
+    evictIncludeChainIndexes();
+    FileRelationshipGraph.getInstance().reset();
+    ReferenceCountIndex.getInstance().reset();
+    indexer.clearCache();
+    serverSettings.libsrcPaths = [root];
+    holder.instance = null;
+
+    if (projects) {
+        const servers: ClarionProjectServer[] = [];
+        const owned: string[] = [];
+        for (const [name, files] of Object.entries(projects)) {
+            const server = new ClarionProjectServer(name, 'app', root, `{${name}-925}`);
+            for (const file of files) {
+                server.sourceFiles.push(new ClarionSourcerFileServer(file, file, server));
+                owned.push(path.join(root, file));
+            }
+            servers.push(server);
+        }
+        const ownerOf = (filePath: string) => {
+            const wanted = path.normalize(filePath).toLowerCase();
+            return servers.find(p => p.sourceFiles.some(sf => path.join(p.path, sf.relativePath).toLowerCase() === wanted));
+        };
+        holder.instance = {
+            solution: { projects: servers },
+            findProjectForFile: ownerOf,
+            getProjectPathForFile: (filePath: string) => ownerOf(filePath)?.path ?? path.dirname(filePath),
+            getEquatesTokens: () => [],
+            getEquatesPath: () => undefined,
+            findFileWithExtension: () => null,
+        } as unknown as SolutionManager;
+        await FileRelationshipGraph.getInstance().buildInBackground(owned);
+        await ReferenceCountIndex.getInstance().buildInBackground(owned);
+    }
+    await indexer.buildIndex(root);
+
+    return {
+        open(file: string) {
+            const doc = TextDocument.create(`file:///${path.join(root, file).replace(/\\/g, '/')}`, 'clarion', 1, sources[file].join('\r\n'));
+            TokenCache.getInstance().getTokens(doc);
+            return doc;
+        },
+        async dispose() {
+            await (indexer as unknown as { runDeferredValidations(): Promise<void> }).runDeferredValidations();
+            holder.instance = savedSm;
+            serverSettings.libsrcPaths = savedLibsrc;
+            FileRelationshipGraph.getInstance().reset();
+            ReferenceCountIndex.getInstance().reset();
+            indexer.clearCache();
+            evictIncludeChainIndexes();
+            TokenCache.getInstance().clearAllTokens();
+            try { fs.rmSync(root, { recursive: true, force: true }); } catch { /* best effort */ }
+        },
+    };
+}
+
+/** References and rename edits, as sorted `file:line`, asked at the first line of `file` that reads `text`. */
+async function askAt(fx: Fixture, sources: Sources, file: string, text: string): Promise<Answer> {
+    const line = sources[file].indexOf(text);
+    assert.ok(line >= 0, `no line "${text}" in ${file}`);
+    const position = { line, character: text.length - text.trimStart().length + 1 };
+    const doc = fx.open(file);
+    const refs = await new ReferencesProvider().provideReferences(doc, position, { includeDeclaration: true });
+    let rename: string[] | string;
+    try {
+        const renamer = new RenameProvider();
+        await renamer.prepareRename(doc, position);
+        const edit = await renamer.provideRename(doc, position, 'Renamed');
+        const edits: string[] = [];
+        for (const [uri, list] of Object.entries(edit?.changes ?? {})) for (const e of list) edits.push(show(uri, e.range.start.line));
+        for (const change of (edit?.documentChanges ?? []) as any[]) {
+            for (const e of change.edits ?? []) edits.push(show(change.textDocument.uri, e.range.start.line));
+        }
+        rename = edits.sort();
+    } catch {
+        rename = 'refused';
+    }
+    return { refs: (refs ?? []).map(l => show(l.uri, l.range.start.line)).sort(), rename };
+}
+
+/** `file:line` of every line that is a use of the procedure Tally: its prototype, its body, a call. */
+function usesOfTally(sources: Sources): string[] {
+    const found: string[] = [];
+    for (const [file, lines] of Object.entries(sources)) {
+        lines.forEach((text, i) => {
+            if (text === '  Tally()' || text === '  Tally' || text === 'Tally PROCEDURE()') found.push(`${file}:${i}`);
+        });
+    }
+    return found.sort();
+}
+
+const program = (withBoth: boolean): string[] => [
+    '  PROGRAM',
+    '  MAP',
+    "    MODULE('shadow.clw')",
+    'Shadow PROCEDURE()',
+    'After PROCEDURE()',
+    '    END',
+    "    MODULE('rtn.clw')",
+    'Rtn PROCEDURE()',
+    '    END',
+    "    MODULE('modlevel.clw')",
+    'ModLevel PROCEDURE()',
+    '    END',
+    "    MODULE('param.clw')",
+    'Param PROCEDURE(LONG Tally)',
+    '    END',
+    ...(withBoth ? ["    MODULE('both.clw')", 'Both PROCEDURE()', '    END'] : []),
+    'Tally PROCEDURE()',
+    '  END',
+    '  CODE',
+    '  Tally()',
+    '',
+    'Tally PROCEDURE()',
+    '  CODE',
+];
+/** Compiled as written (with the body of each procedure the MAP names). */
+const SHADOWED: Sources = {
+    'prog.clw': program(true),
+    // The fixture of the issue: a local of that name, and a later procedure that calls.
+    'shadow.clw': ["  MEMBER('prog.clw')", 'Shadow PROCEDURE()', 'Tally LONG', '  CODE', '  Tally = 1', '', 'After PROCEDURE()', '  CODE', '  Tally()'],
+    // A routine's local: the procedure's own code calls, the routine holds the data.
+    'rtn.clw': ["  MEMBER('prog.clw')", 'Rtn PROCEDURE()', '  CODE', '  Tally()', '  DO R', 'R ROUTINE', '  DATA', 'Tally LONG', '  CODE', '  Tally = 1'],
+    // Module data.
+    'modlevel.clw': ["  MEMBER('prog.clw')", 'Tally LONG', 'ModLevel PROCEDURE()', 'X LONG', '  CODE', '  Tally = 1', '  X = Tally'],
+    // A parameter.
+    'param.clw': ["  MEMBER('prog.clw')", 'Param PROCEDURE(LONG Tally)', '  CODE', '  Tally = 1'],
+    // The data and calls of the procedure side by side: the calls are the procedure's.
+    'both.clw': ["  MEMBER('prog.clw')", 'Both PROCEDURE()', 'Tally LONG', '  CODE', '  Tally = 2', '  Tally()', '  Tally'],
+};
+const ALL = Object.keys(SHADOWED);
+
+suite('A procedure and data of the same name, with a solution loaded (#925)', () => {
+    let fx: Fixture;
+    const want = usesOfTally(SHADOWED);
+    suiteSetup(async () => {
+        setServerInitialized(true);
+        fx = await createFixture(SHADOWED, { P: ALL });
+    });
+    suiteTeardown(async () => {
+        await fx.dispose();
+        setServerInitialized(false);
+    });
+
+    test('the fixture holds what the tests rely on', () => {
+        assert.deepStrictEqual(want, ['both.clw:5', 'both.clw:6', 'prog.clw:18', 'prog.clw:21', 'prog.clw:23', 'rtn.clw:3', 'shadow.clw:8']);
+    });
+
+    const FROM: Array<[string, string, string]> = [
+        ['prog.clw', '  Tally()', 'the call in the program'],
+        ['prog.clw', 'Tally PROCEDURE()', 'the prototype'],
+        ['shadow.clw', '  Tally()', 'a call in the module that holds the local'],
+    ];
+    for (const [file, text, from] of FROM) {
+        test(`asked from ${from}: the prototype, the body and the calls; no local, routine, module or parameter data of that name`, async () => {
+            const got = await askAt(fx, SHADOWED, file, text);
+            assert.deepStrictEqual(got.refs, want, 'Find All References');
+            assert.deepStrictEqual(got.rename, want, 'Rename');
+        });
+    }
+
+    test('guard: the local variable keeps its declaration and its use, and nothing of the procedure', async () => {
+        const got = await askAt(fx, SHADOWED, 'shadow.clw', '  Tally = 1');
+        assert.deepStrictEqual(got.refs, ['shadow.clw:2', 'shadow.clw:4'], 'Find All References');
+        assert.deepStrictEqual(got.rename, ['shadow.clw:2', 'shadow.clw:4'], 'Rename');
+    });
+
+    test('guard: the routine\'s local keeps its declaration and its use', async () => {
+        const got = await askAt(fx, SHADOWED, 'rtn.clw', '  Tally = 1');
+        assert.deepStrictEqual(got.refs, ['rtn.clw:7', 'rtn.clw:9'], 'Find All References');
+        assert.deepStrictEqual(got.rename, ['rtn.clw:7', 'rtn.clw:9'], 'Rename');
+    });
+
+    test('guard: the parameter keeps its declaration and its use', async () => {
+        const got = await askAt(fx, SHADOWED, 'param.clw', '  Tally = 1');
+        assert.deepStrictEqual(got.refs, ['param.clw:1', 'param.clw:3'], 'Find All References');
+        assert.deepStrictEqual(got.rename, ['param.clw:1', 'param.clw:3'], 'Rename');
+    });
+});
+
+// Without a solution the modules are searched on reach alone (#923), where a hit is listed
+// only when it resolves to the declaration: a call beside data of that name is not listed
+// there (both.clw is left out), which loses a use and never lists the data.
+const LOOSE: Sources = { ...SHADOWED, 'prog.clw': program(false) };
+delete LOOSE['both.clw'];
+
+suite('A procedure and data of the same name, with no solution loaded (#925)', () => {
+    let fx: Fixture;
+    const want = usesOfTally(LOOSE);
+    suiteSetup(async () => {
+        setServerInitialized(true);
+        fx = await createFixture(LOOSE);
+    });
+    suiteTeardown(async () => {
+        await fx.dispose();
+        setServerInitialized(false);
+    });
+
+    for (const [file, text, from] of [['prog.clw', '  Tally()', 'the call in the program'], ['shadow.clw', '  Tally()', 'a call in the module that holds the local']]) {
+        test(`asked from ${from}: the prototype, the body and the calls; no data of that name`, async () => {
+            const got = await askAt(fx, LOOSE, file, text);
+            assert.deepStrictEqual(got.refs, want, 'Find All References');
+            assert.deepStrictEqual(got.rename, want, 'Rename');
+        });
+    }
+});
