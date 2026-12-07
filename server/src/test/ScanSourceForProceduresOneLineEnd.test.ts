@@ -515,3 +515,336 @@ suite('scanSourceForProcedures: several terminators after a one-line structure (
         });
     }
 });
+
+/**
+ * #918. A member line, a field or a prototype, can end in the same run of terminators as a
+ * structure header, and the compiler counts it the same way (test-programs/OneLineEndTest):
+ * `X LONG END` closes the GROUP it is the last field of, `Run PROCEDURE() END` the class,
+ * `X LONG END.` both. So does the last line of a header continued with `|`. The scanners
+ * counted only the periods that end a member line, so the structure stayed open: a GROUP
+ * took the class's END, the class stayed open, and the procedures after it were dropped as
+ * member prototypes.
+ */
+suite('scanSourceForProcedures: a member line that also closes a structure (#918)', () => {
+
+    const scan = (src: string[], implementationsOnly = false) =>
+        scanSourceForProcedures(src.join('\n'), 'C:\\x\\holder.clw', { implementationsOnly });
+    const names = (src: string[]) => new Set(scan(src).map(p => p.name));
+    const listed = (src: string[]) => scan(src, true).map(p => `${p.name}@${p.line}`);
+    const flat = (line: string) => line.replace(/\s+/g, ' ');
+
+    const after = [
+        '',
+        'Helper              PROCEDURE(LONG pValue)',
+        '  CODE',
+        '  RETURN',
+        '',
+        'Holder.Run          PROCEDURE()',
+        '  CODE',
+        '  RETURN'
+    ];
+
+    // The last field of a GROUP inside a class closes the GROUP, and only the GROUP.
+    const ONE_CLOSE_FIELDS = [
+        'X                       LONG END',
+        'X                       LONG end',
+        'X                       LONG;END',
+        'X                       LONG ; END',
+        'X                       LONG.;',
+        'X                       LONG END;',
+        'X                       LONG END ! the last field. END',
+        "X                       LONG,NAME('END') END",
+        "X                       STRING(20),NAME('x.') END",
+        'X\tLONG\tEND',
+        'R                       REAL(1.5) END',
+        'T                       LIKE(Rec.Trend) END',
+        'Backend                 LONG END',
+    ];
+    for (const field of ONE_CLOSE_FIELDS) {
+        const src = [
+            'Holder              CLASS,TYPE',
+            'Inner                 GROUP',
+            field,
+            'Run                   PROCEDURE()',
+            '                    END',
+            ...after
+        ];
+        test(`${flat(field)} closes its GROUP and not the class`, () => {
+            const found = names(src);
+            assert.ok(found.has('Helper'), 'global procedure after the class');
+            assert.ok(found.has('Holder.Run'), 'method implementation after the class');
+            assert.ok(!found.has('Run'), 'Run is a member prototype: the class is still open after the field');
+        });
+        test(`${flat(field)} closes its GROUP, implementations only`, () => {
+            assert.deepStrictEqual(listed(src), ['Helper@6', 'Holder.Run@10']);
+        });
+    }
+
+    // The last prototype closes the class or interface: there is no END line after it.
+    const CLOSING_PROTOTYPES = [
+        'Run                   PROCEDURE() END',
+        'Run                   PROCEDURE(),VIRTUAL END',
+        'Run                   PROCEDURE(LONG pEnd),LONG END',
+        'Run                   PROCEDURE();END',
+        'Run                   PROCEDURE() END;',
+        'Run                   FUNCTION(),LONG end',
+        'Run                   PROCEDURE(LONG pEnd) END ! END',
+    ];
+    for (const prototype of CLOSING_PROTOTYPES) {
+        for (const header of ['Holder              CLASS,TYPE', 'IRunner             INTERFACE']) {
+            const src = [header, prototype, ...after];
+            const title = `${flat(prototype)} closes its ${header.includes('CLASS') ? 'class' : 'interface'}`;
+            test(title, () => {
+                const found = names(src);
+                assert.ok(found.has('Helper'), 'global procedure after the structure');
+                assert.ok(found.has('Holder.Run'), 'method implementation after the structure');
+                assert.ok(!found.has('Run'), 'Run is a member prototype');
+            });
+            test(`${title}, implementations only`, () => {
+                assert.deepStrictEqual(listed(src), ['Helper@3', 'Holder.Run@7']);
+            });
+        }
+    }
+
+    test('Z LONG END as the last field closes the class', () => {
+        const src = ['Holder              CLASS,TYPE', 'Run                   PROCEDURE()', 'Z                     LONG END', ...after];
+        const found = names(src);
+        assert.ok(found.has('Helper'), 'global procedure after the class');
+        assert.ok(!found.has('Run'), 'Run is a member prototype');
+        assert.deepStrictEqual(listed(src), ['Helper@4', 'Holder.Run@8']);
+    });
+
+    // Two closes: the GROUP and the class, which has no END of its own.
+    const TWO_CLOSE_FIELDS = [
+        'X                       LONG END.',
+        'X                       LONG END END',
+        'X                       LONG. END',
+        'X                       LONG END;END',
+        'X                       LONG.;.',
+        'X                       LONG.;END',
+        "X                       LONG,NAME('END') END END ! END",
+    ];
+    for (const field of TWO_CLOSE_FIELDS) {
+        const src = [
+            'Holder              CLASS,TYPE',
+            'Run                   PROCEDURE()',
+            'Inner                 GROUP',
+            field,
+            ...after
+        ];
+        test(`${flat(field)} as the last line closes the GROUP and the class`, () => {
+            const found = names(src);
+            assert.ok(found.has('Helper'), 'global procedure after the class');
+            assert.ok(found.has('Holder.Run'), 'method implementation after the class');
+            assert.ok(!found.has('Run'), 'Run is a member prototype');
+        });
+        test(`${flat(field)} as the last line, implementations only`, () => {
+            assert.deepStrictEqual(listed(src), ['Helper@5', 'Holder.Run@9']);
+        });
+    }
+
+    test('a header continued with | is closed by END on its last line', () => {
+        const src = [
+            'Holder              CLASS,TYPE',
+            'Inner                 GROUP(PointType), |',
+            '                        PRE(Inn) END',
+            'Run                   PROCEDURE()',
+            '                    END',
+            ...after
+        ];
+        const found = names(src);
+        assert.ok(found.has('Helper'), 'global procedure after the class');
+        assert.ok(found.has('Holder.Run'), 'method implementation after the class');
+        assert.ok(!found.has('Run'), 'Run is a member prototype');
+        assert.deepStrictEqual(listed(src), ['Helper@6', 'Holder.Run@10']);
+    });
+
+    test('a header continued with | and closed by END. on its last line closes the class too', () => {
+        const src = [
+            'Holder              CLASS,TYPE',
+            'Run                   PROCEDURE()',
+            'Inner                 GROUP(PointType), |',
+            '                        PRE(Inn) END.',
+            ...after
+        ];
+        const found = names(src);
+        assert.ok(found.has('Helper'), 'global procedure after the class');
+        assert.ok(!found.has('Run'), 'Run is a member prototype');
+        assert.deepStrictEqual(listed(src), ['Helper@5', 'Holder.Run@9']);
+    });
+
+    test('a field continued with | whose last line ends in END closes its GROUP', () => {
+        const src = [
+            'Holder              CLASS,TYPE',
+            'Inner                 GROUP',
+            'X                       LONG, |',
+            "                          NAME('x') END",
+            'Run                   PROCEDURE()',
+            '                    END',
+            ...after
+        ];
+        const found = names(src);
+        assert.ok(found.has('Helper'), 'global procedure after the class');
+        assert.ok(!found.has('Run'), 'Run is a member prototype');
+        assert.deepStrictEqual(listed(src), ['Helper@7', 'Holder.Run@11']);
+    });
+
+    test('a class local to a procedure closed by END after its last prototype keeps its methods and its owner', () => {
+        const src = [
+            'First               PROCEDURE()',              // line 0
+            'Loc                   CLASS',                  // line 1: local to First
+            'Z                       LONG',
+            'Run                     PROCEDURE() END',
+            '  CODE',
+            '',
+            'Loc.Run             PROCEDURE()',              // line 6
+            '  CODE',
+            '',
+            'Second              PROCEDURE()',              // line 9
+            '  CODE',
+        ].join('\n');
+        assert.deepStrictEqual(scanSourceForImplementations(src), [
+            { name: 'First', line: 0 },
+            { name: 'Run', line: 6, className: 'Loc', localTo: 0, classLine: 1 },
+            { name: 'Second', line: 9 },
+        ]);
+    });
+
+    test('a GROUP closed by END after its last field does not hide a later procedure\'s local class', () => {
+        // Outside a class the left-open GROUP dropped no procedure, but it kept the stack from
+        // emptying, so a CLASS in a later data section was not read as local to its procedure.
+        const src = [
+            'First               PROCEDURE()',              // line 0
+            'Rec                   GROUP',
+            'Y                       LONG;END',
+            '  CODE',
+            '',
+            'Second              PROCEDURE()',              // line 5
+            'Loc                   CLASS',                  // line 6: local to Second
+            'Run                     PROCEDURE()',
+            '                      END',
+            '  CODE',
+            '',
+            'Loc.Run             PROCEDURE()',              // line 11
+            '  CODE',
+        ].join('\n');
+        assert.deepStrictEqual(scanSourceForImplementations(src), [
+            { name: 'First', line: 0 },
+            { name: 'Second', line: 5 },
+            { name: 'Run', line: 11, className: 'Loc', localTo: 5, classLine: 6 },
+        ]);
+    });
+
+    test('X LONG.END with no space counts as two closes (the compiler refuses the line)', () => {
+        // A pin, not a requirement, as for a header: no source that builds depends on it.
+        const found = names([
+            'Holder              CLASS,TYPE',
+            'Run                   PROCEDURE()',
+            'Inner                 GROUP',
+            'X                       LONG.END',
+            ...after
+        ]);
+        assert.ok(found.has('Helper'), 'global procedure after the class');
+        assert.ok(!found.has('Run'), 'Run is a member prototype');
+    });
+
+    // Guards: a field that closes nothing. The GROUP's own END closes it. Read as a close,
+    // the field would let that END close the class, and Run would read as a global procedure.
+    // LIKE and OVER of a dotted name were not compiled; only the count is asserted.
+    const OPEN_FIELDS = [
+        'X                       LONG',
+        'Backend                 LONG',
+        'Weekend                 &Backend',
+        'T                       LIKE(Rec.Trend)',
+        'X                       LONG,OVER(Rec.EndDate)',
+        "X                       LONG,NAME('END')",
+        "X                       STRING(20),NAME('x END')",
+        "X                       STRING(20),NAME('END.')",
+        'X                       LONG ! END',
+        'X                       LONG ! closed further down.',
+        'X                       LONG ! END;END.',
+        'R                       REAL(1.5)',
+        'X                       LONG,DIM(2)',
+    ];
+    for (const field of OPEN_FIELDS) {
+        test(`guard: ${flat(field)} closes nothing`, () => {
+            const found = names([
+                'Holder              CLASS,TYPE',
+                'Inner                 GROUP',
+                field,
+                '                      END',
+                'Run                   PROCEDURE()',
+                '                    END',
+                ...after
+            ]);
+            assert.ok(!found.has('Run'), 'Run is still inside the class');
+            assert.ok(found.has('Helper'), 'global procedure after the class');
+            assert.ok(found.has('Holder.Run'), 'method implementation after the class');
+        });
+    }
+
+    // Guards: a prototype that closes nothing. Read as a close, it would end the class, and
+    // Stop after it would read as a global procedure.
+    const OPEN_PROTOTYPES = [
+        'Run                   PROCEDURE()',
+        'Run                   PROCEDURE(LONG pEnd)',
+        'Send                  PROCEDURE(LONG pEnd),LONG',
+        'Run                   PROCEDURE(),LONG',
+        'Run                   PROCEDURE(<LONG pEnd>),STRING,VIRTUAL',
+        'Run                   PROCEDURE(REAL pRate=1.5),REAL',
+        "Run                   PROCEDURE(),NAME('END')",
+        'Run                   PROCEDURE() ! END',
+        'Run                   PROCEDURE(),LONG ! returns at the END.',
+        'AtEnd                 PROCEDURE',
+        'Append                FUNCTION(STRING pEnd),BYTE,PROC',
+    ];
+    for (const prototype of OPEN_PROTOTYPES) {
+        test(`guard: ${flat(prototype)} closes nothing`, () => {
+            const found = names([
+                'Holder              CLASS,TYPE',
+                prototype,
+                'Stop                  PROCEDURE()',
+                '                    END',
+                ...after
+            ]);
+            assert.ok(!found.has('Stop'), 'Stop is still inside the class');
+            assert.ok(found.has('Helper'), 'global procedure after the class');
+            assert.ok(found.has('Holder.Run'), 'method implementation after the class');
+        });
+    }
+
+    test('guard: a | continuation with no terminator closes nothing', () => {
+        const found = names([
+            'Holder              CLASS,TYPE',
+            'Inner                 GROUP(PointType), |',
+            '                        PRE(Inn)',
+            'X                       LONG, |',
+            "                          NAME('END')",
+            '                      END',
+            'Run                   PROCEDURE(LONG pEnd), |',
+            '                        LONG',
+            'Stop                  PROCEDURE()',
+            '                    END',
+            ...after
+        ]);
+        assert.ok(!found.has('Run') && !found.has('Stop'), 'Run and Stop are still inside the class');
+        assert.ok(found.has('Helper'), 'global procedure after the class');
+        assert.ok(found.has('Holder.Run'), 'method implementation after the class');
+    });
+
+    test('guard: a period after a field or a continuation line still closes once', () => {
+        const found = names([
+            'Holder              CLASS,TYPE',
+            'Inner                 GROUP',
+            'X                       LONG.',
+            'Outer                 GROUP(PointType), |',
+            '                        PRE(Out).',
+            'Run                   PROCEDURE()',
+            '                    END',
+            ...after
+        ]);
+        assert.ok(!found.has('Run'), 'Run is a member prototype');
+        assert.ok(found.has('Helper'), 'global procedure after the class');
+        assert.ok(found.has('Holder.Run'), 'method implementation after the class');
+    });
+});

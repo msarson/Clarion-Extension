@@ -313,6 +313,261 @@ suite('StructureDeclarationIndexer - several terminators after a one-line struct
     }
 });
 
+// #918. A member line, a field or a prototype, can end in the same run of terminators, and
+// the compiler counts it as it does after a header (test-programs/OneLineEndTest): `X LONG END`
+// closes the GROUP it is the last field of, `Run PROCEDURE END` the class. So does the last
+// line of a header continued with `|`. The scan counted only the periods that end a member
+// line, so the structure stayed open, and a type declared after it was taken for a member
+// and not indexed.
+suite('StructureDeclarationIndexer - a member line that also closes a structure (#918)', () => {
+
+    const afterType = ['AfterType     GROUP,TYPE', 'Value           LONG', '              END'];
+    const flat = (line: string) => line.replace(/\s+/g, ' ');
+
+    // The last field of a GROUP inside a class closes the GROUP, and only the GROUP: Extra
+    // after it is still a member, and the class END closes the class.
+    const ONE_CLOSE_FIELDS = [
+        'Flags             LONG END',
+        'Flags             LONG end',
+        'Flags             LONG;END',
+        'Flags             LONG ; END',
+        'Flags             LONG.;',
+        'Flags             LONG END;',
+        'Flags             LONG END ! the last field. END',
+        "Flags             LONG,NAME('END') END",
+        "Flags             STRING(20),NAME('x.') END",
+        'Flags\tLONG\tEND',
+        'Rate              REAL(1.5) END',
+        'Trend             LIKE(Rec.Trend) END',
+        'Backend           LONG END',
+    ];
+    for (const field of ONE_CLOSE_FIELDS) {
+        test(`${flat(field)} closes its GROUP and not the class`, () => {
+            const n = names([
+                'HolderClass   CLASS,TYPE',
+                'Settings        GROUP',
+                field,
+                'Extra           GROUP(ExtraType) END',
+                'Run             PROCEDURE',
+                '              END',
+                ...afterType,
+            ].join('\n'));
+            assert.deepStrictEqual(n, ['HolderClass', 'AfterType']);
+        });
+    }
+
+    // The last prototype closes the class or interface: there is no END line after it.
+    const CLOSING_PROTOTYPES = [
+        'Run             PROCEDURE END',
+        'Run             PROCEDURE() END',
+        'Run             PROCEDURE(),VIRTUAL END',
+        'Run             PROCEDURE(LONG pEnd),LONG END',
+        'Run             PROCEDURE();END',
+        'Run             PROCEDURE() END;',
+        'Run             FUNCTION(),LONG end',
+        'Run             PROCEDURE(LONG pEnd) END ! END',
+    ];
+    for (const prototype of CLOSING_PROTOTYPES) {
+        test(`${flat(prototype)} closes its class`, () => {
+            const n = names(['HolderClass   CLASS,TYPE', 'Flags           LONG', prototype, ...afterType].join('\n'));
+            assert.deepStrictEqual(n, ['HolderClass', 'AfterType']);
+        });
+    }
+
+    test('END after the last field closes a class, and after the last field of a GROUP,TYPE the type', () => {
+        const n = names([
+            'HolderClass   CLASS,TYPE',
+            'Run             PROCEDURE',
+            'Flags           LONG END',
+            'RecType       GROUP,TYPE',
+            'Total           LONG;END',
+            ...afterType,
+        ].join('\n'));
+        assert.deepStrictEqual(n, ['HolderClass', 'RecType', 'AfterType']);
+    });
+
+    test('a GROUP nested in a GROUP,TYPE after a field that closes nothing is still a member', () => {
+        // Inner is inside RecType, so it is not indexed. `Flags LONG END` closes Inner and
+        // `Count LONG;END` closes RecType: left open, RecType would take AfterType as a member.
+        const n = names([
+            'RecType       GROUP,TYPE',
+            'Total           LONG',
+            'Inner           GROUP',
+            'Flags             LONG END',
+            'Count           LONG;END',
+            ...afterType,
+        ].join('\n'));
+        assert.deepStrictEqual(n, ['RecType', 'AfterType']);
+    });
+
+    // Two closes: the GROUP and the class, which has no END of its own.
+    const TWO_CLOSE_FIELDS = [
+        'Flags             LONG END.',
+        'Flags             LONG END END',
+        'Flags             LONG. END',
+        'Flags             LONG END;END',
+        'Flags             LONG.;.',
+        'Flags             LONG.;END',
+        "Flags             LONG,NAME('END') END END ! END",
+    ];
+    for (const field of TWO_CLOSE_FIELDS) {
+        test(`${flat(field)} as the last line closes the GROUP and the class`, () => {
+            const n = names([
+                'HolderClass   CLASS,TYPE',
+                'Run             PROCEDURE',
+                'Settings        GROUP',
+                field,
+                ...afterType,
+            ].join('\n'));
+            assert.deepStrictEqual(n, ['HolderClass', 'AfterType']);
+        });
+    }
+
+    test('a header continued with | is closed by END on its last line', () => {
+        const n = names([
+            'HolderClass   CLASS,TYPE',
+            'Settings        GROUP(SettingsType), |',
+            '                  PRE(Set) END',
+            'Extra           GROUP(ExtraType) END',
+            'Run             PROCEDURE',
+            '              END',
+            ...afterType,
+        ].join('\n'));
+        assert.deepStrictEqual(n, ['HolderClass', 'AfterType']);
+    });
+
+    test('a header continued with | and closed by END. on its last line closes the class too', () => {
+        const n = names([
+            'HolderClass   CLASS,TYPE',
+            'Run             PROCEDURE',
+            'Settings        GROUP(SettingsType), |',
+            '                  PRE(Set) END.',
+            ...afterType,
+        ].join('\n'));
+        assert.deepStrictEqual(n, ['HolderClass', 'AfterType']);
+    });
+
+    test('a field continued with | whose last line ends in END closes its GROUP', () => {
+        const n = names([
+            'HolderClass   CLASS,TYPE',
+            'Settings        GROUP',
+            'Flags             LONG, |',
+            "                    NAME('x') END",
+            'Extra           GROUP(ExtraType) END',
+            'Run             PROCEDURE',
+            '              END',
+            ...afterType,
+        ].join('\n'));
+        assert.deepStrictEqual(n, ['HolderClass', 'AfterType']);
+    });
+
+    test('Flags LONG.END with no space counts as two closes (the compiler refuses the line)', () => {
+        // A pin, not a requirement, as for a header: no source that builds depends on it.
+        const n = names([
+            'HolderClass   CLASS,TYPE',
+            'Run             PROCEDURE',
+            'Settings        GROUP',
+            'Flags             LONG.END',
+            ...afterType,
+        ].join('\n'));
+        assert.deepStrictEqual(n, ['HolderClass', 'AfterType']);
+    });
+
+    // Guards: a field that closes nothing. The GROUP's own END closes it. Read as a close,
+    // the field would let that END close the class, and Extra would be indexed as a global
+    // type. LIKE and OVER of a dotted name were not compiled; only the count is asserted.
+    const OPEN_FIELDS = [
+        'Flags             LONG',
+        'Backend           LONG',
+        'Weekend           &Backend',
+        'Trend             LIKE(Rec.Trend)',
+        'Flags             LONG,OVER(Rec.EndDate)',
+        "Flags             LONG,NAME('END')",
+        "Flags             STRING(20),NAME('x END')",
+        "Flags             STRING(20),NAME('END.')",
+        'Flags             LONG ! END',
+        'Flags             LONG ! closed further down.',
+        'Flags             LONG ! END;END.',
+        'Rate              REAL(1.5)',
+        'Flags             LONG,DIM(2)',
+    ];
+    for (const field of OPEN_FIELDS) {
+        test(`guard: ${flat(field)} closes nothing`, () => {
+            const n = names([
+                'HolderClass   CLASS,TYPE',
+                'Settings        GROUP',
+                field,
+                '                END',
+                'Extra           GROUP(ExtraType) END',
+                'Run             PROCEDURE',
+                '              END',
+                ...afterType,
+            ].join('\n'));
+            assert.deepStrictEqual(n, ['HolderClass', 'AfterType']);
+        });
+    }
+
+    // Guards: a prototype that closes nothing. Read as a close, it would end the class, and
+    // Extra after it would be indexed as a global type.
+    const OPEN_PROTOTYPES = [
+        'Run             PROCEDURE',
+        'Run             PROCEDURE(LONG pEnd)',
+        'Send            PROCEDURE(LONG pEnd),LONG',
+        'Run             PROCEDURE(),LONG',
+        'Run             PROCEDURE(<LONG pEnd>),STRING,VIRTUAL',
+        'Run             PROCEDURE(REAL pRate=1.5),REAL',
+        "Run             PROCEDURE(),NAME('END')",
+        'Run             PROCEDURE() ! END',
+        'Run             PROCEDURE(),LONG ! returns at the END.',
+        'AtEnd           PROCEDURE',
+        'Append          FUNCTION(STRING pEnd),BYTE,PROC',
+    ];
+    for (const prototype of OPEN_PROTOTYPES) {
+        test(`guard: ${flat(prototype)} closes nothing`, () => {
+            const n = names([
+                'HolderClass   CLASS,TYPE',
+                prototype,
+                'Extra           GROUP(ExtraType) END',
+                '              END',
+                ...afterType,
+            ].join('\n'));
+            assert.deepStrictEqual(n, ['HolderClass', 'AfterType']);
+        });
+    }
+
+    test('guard: a | continuation with no terminator closes nothing', () => {
+        const n = names([
+            'HolderClass   CLASS,TYPE',
+            'Settings        GROUP(SettingsType), |',
+            '                  PRE(Set)',
+            'Flags             LONG, |',
+            "                    NAME('END')",
+            '                END',
+            'Run             PROCEDURE(LONG pEnd), |',
+            '                  LONG',
+            'Extra           GROUP(ExtraType) END',
+            '              END',
+            ...afterType,
+        ].join('\n'));
+        assert.deepStrictEqual(n, ['HolderClass', 'AfterType']);
+    });
+
+    test('guard: a period after a field or a continuation line still closes once', () => {
+        const n = names([
+            'HolderClass   CLASS,TYPE',
+            'Settings        GROUP',
+            'Flags             LONG.',
+            'Limits          GROUP(LimitType), |',
+            '                  PRE(Lim).',
+            'Extra           GROUP(ExtraType) END',
+            'Run             PROCEDURE',
+            '              END',
+            ...afterType,
+        ].join('\n'));
+        assert.deepStrictEqual(n, ['HolderClass', 'AfterType']);
+    });
+});
+
 suite('TokenHelper.findTypeDeclarationLabel', () => {
     const tokens = (src: string) => new ClarionTokenizer(src).tokenize();
 
