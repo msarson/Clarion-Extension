@@ -185,6 +185,22 @@ suite('#927 - a bare call to a built-in name is not a library class method', () 
             assert.deepStrictEqual(names, ['Fifth', 'Sixth', 'After']);
         });
 
+        test('the bodies after such a class are listed by the implementations-only scan', () => {
+            const src = [
+                '  MEMBER()',
+                'Odd     CLASS,TYPE, |',
+                '          MODULE(\'Odd.clw\')',
+                'Close     PROCEDURE()',
+                '        END',
+                'Odd.Close PROCEDURE()',
+                '  CODE',
+                'After   PROCEDURE()',
+                '  CODE',
+            ];
+            const names = scanSourceForProcedures(src.join('\r\n'), 'x.clw', { implementationsOnly: true }).map(p => p.name);
+            assert.deepStrictEqual(names, ['Odd.Close', 'After']);
+        });
+
         test('a class header that ends its continuation with the MODULE attribute, then a member', () => {
             const src = [
                 'Odd     CLASS,TYPE, |',

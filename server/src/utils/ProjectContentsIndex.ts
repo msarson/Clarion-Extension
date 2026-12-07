@@ -41,7 +41,10 @@ const perfLogger = LoggerManager.getLogger('ProjectContentsIndex.Perf', 'perf');
 // v8 (#918): the scan counts the terminators that end a member line too (`X LONG END`, `Run PROCEDURE() END`).
 // v9 (#919): the scan counts the terminators that end a line inside a MAP or MODULE (`Helper PROCEDURE() END`); the bodies after such a MAP were dropped as prototypes.
 // v10 (#921): the scan leaves an unconditional OMIT block out wherever it is; a procedure body in one was listed.
-const CACHE_VERSION = 10;
+// v11 (#927): the scan reads a line that continues the one before (`|`) as part of it. A class
+// header's `MODULE('x.clw')` attribute on a continuation line opened a MODULE, and the bodies
+// after that class were dropped.
+const CACHE_VERSION = 11;
 /** The cache family: `%TEMP%\clarion-extension-projectcontents` (SourceText lists it as source-derived). */
 export const PROJECT_CONTENTS_CACHE_FAMILY = 'projectcontents';
 const BATCH_SIZE = 64;
