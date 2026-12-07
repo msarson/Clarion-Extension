@@ -678,6 +678,11 @@ export class ReferencesProvider {
         const reachFiles: { key: string; kept: Location[]; ownsProcedure: boolean }[] = [];
         // #925: data spelled like the procedure is not a use of it.
         const isProcedureSearch = symbolInfo.type === 'PROCEDURE' || symbolInfo.type === 'FUNCTION';
+        // ... and a call beside the data is not a use of the data (a parameter, a local, a
+        // routine's local or module data).
+        const isDataSearch = !isProcedureSearch && !searchWord.includes(':') &&
+            ['parameter', 'local', 'routine', 'module'].includes(symbolInfo.scope.type) &&
+            !this.isProcedureDeclaration(symbolInfo.location.uri, symbolInfo.location.line);
         for (const fileUri of filesToSearch) {
             if (await this.yieldIfNeeded(ycPlain++, token)) return null;
             if (!refIdxPlain.mayContain(fileUri, searchWord)) continue;
@@ -693,7 +698,11 @@ export class ReferencesProvider {
                     reachFiles.push({ key: fileKey, kept: checked.kept, ownsProcedure: checked.ownsProcedure });
                 }
             } else if (isProcedureSearch) {
-                fileLocations = this.dropDataOfThatName(fileLocations, fileUri, searchWord, document);
+                const withoutData = this.dropDataOfThatName(fileLocations, fileUri, searchWord, document, token);
+                if (withoutData === null) return null;
+                fileLocations = withoutData;
+            } else if (isDataSearch) {
+                fileLocations = this.dropCallsOfThatName(fileLocations, fileUri, symbolInfo, document);
             }
             locations.push(...fileLocations);
         }
@@ -3754,7 +3763,7 @@ export class ReferencesProvider {
      * with the lookups findSymbol uses, once per scope. Known limit: any other pass by name
      * beside such data reads as the data, and global data seen from another module is not looked up.
      */
-    private dropDataOfThatName(locations: Location[], fileUri: string, word: string, cursorDocument: TextDocument): Location[] {
+    private dropDataOfThatName(locations: Location[], fileUri: string, word: string, cursorDocument: TextDocument, token?: CancellationToken): Location[] | null {
         if (locations.length === 0 || word.includes(':')) return locations;
         const isCursorFile = ReferencesProvider.searchSetKey(fileUri) === ReferencesProvider.searchSetKey(cursorDocument.uri);
         const text = isCursorFile ? cursorDocument.getText() : this.tokenCache.getDocumentText(fileUri) ?? this.readFileTextForUri(fileUri);
@@ -3770,9 +3779,15 @@ export class ReferencesProvider {
             if (scope) {
                 let local = dataInScope.get(scope);
                 if (local === undefined) {
+                    // The local lookup reads the whole procedure, its routines' data included:
+                    // a routine's data is in scope in that routine only.
+                    const ofThisScope = (found: SymbolInfo | null): SymbolInfo | null => {
+                        const at = found ? TokenHelper.getInnermostScopeAtLine(tokens, found.location.line) : undefined;
+                        return at && at.subType === TokenType.Routine && at !== scope ? null : found;
+                    };
                     local = isData((scope.subType === TokenType.Routine ? this.symbolFinder.findRoutineLocalVariable(word, tokens, scope, doc) : null)
                         ?? this.symbolFinder.findParameter(word, doc, scope)
-                        ?? this.symbolFinder.findLocalVariable(word, tokens, scope, doc, undefined, line));
+                        ?? ofThisScope(this.symbolFinder.findLocalVariable(word, tokens, scope, doc, undefined, line)));
                     dataInScope.set(scope, local);
                 }
                 if (local) return true;
@@ -3780,17 +3795,60 @@ export class ReferencesProvider {
             moduleData ??= isData(this.symbolFinder.findModuleVariable(word, tokens, doc));
             return moduleData;
         };
-        const usedAsProcedure = (loc: Location): boolean => {
+        const kept: Location[] = [];
+        for (const loc of locations) {
             const line = loc.range.start.line;
-            const lineText = doc.getText({ start: { line, character: 0 }, end: { line: line + 1, character: 0 } }).replace(/\r?\n$/, '');
-            const before = lineText.slice(0, loc.range.start.character);
-            const after = lineText.slice(loc.range.end.character);
-            if (/^\s*\(/.test(after)) return true;                                  // Name(...)
-            if (before.length > 0 && /^\s*$/.test(before) && /^\s*(!.*)?$/.test(after)) return true; // Name alone
-            if (/\bSTART\s*\(\s*$/i.test(before)) return true;                      // START(Name
-            return before.length === 0 && this.isProcedureDeclaration(doc.uri, line);
-        };
-        return locations.filter(loc => !declaresData(loc.range.start.line) || usedAsProcedure(loc));
+            const known = dataInScope.size;
+            const data = declaresData(line);
+            // A scope looked up for the first time: the lookups are the cost of this pass.
+            if (dataInScope.size !== known && token?.isCancellationRequested) return null;
+            if (!data || this.usedAsProcedure(doc, loc) || (loc.range.start.character === 0 && this.isProcedureDeclaration(doc.uri, line))) kept.push(loc);
+        }
+        return kept;
+    }
+
+    /**
+     * #925 — whether the name at `loc` is used as only a procedure can be (compiled, Clarion
+     * 10: each form beside a local of that name builds with the procedure and fails with
+     * "Unknown procedure label" without it): `Name(...)`, the argument of `START(`, or a
+     * statement of the name alone. A statement starts at the line's first word or after
+     * THEN, ELSE or `;`, and ends at the line's end, a comment, `;`, a terminating `.` or a
+     * `|` continuation. `Name.Field`, `Name[1]`, `Name{...}`, `Name = 1` and `X = Name` are not.
+     */
+    private usedAsProcedure(doc: TextDocument, loc: Location): boolean {
+        const line = loc.range.start.line;
+        const lineText = doc.getText({ start: { line, character: 0 }, end: { line: line + 1, character: 0 } }).replace(/\r?\n$/, '');
+        const before = lineText.slice(0, loc.range.start.character);
+        const after = lineText.slice(loc.range.end.character);
+        if (/^\s*\(/.test(after)) return true;
+        if (/\bSTART\s*\(\s*$/i.test(before)) return true;
+        // The first word of a line that continues the one above (`... + |`) starts no statement.
+        const continued = line > 0 && /\|\s*(!.*)?$/.test(
+            doc.getText({ start: { line: line - 1, character: 0 }, end: { line, character: 0 } }).replace(/\r?\n$/, ''));
+        const starts = before.length > 0 && ((/^\s*$/.test(before) && !continued) || /;\s*$/.test(before) || /(^|[\s;.])(THEN|ELSE)\s+$/i.test(before));
+        return starts && /^(\s*(!.*)?$|\s*[;|]|\.\s*($|[!;]))/.test(after);
+    }
+
+    /**
+     * #925 — the hits of one file for data (a parameter, a local, a routine's local, module
+     * data), without the calls of a procedure of that name beside it: a statement of the name
+     * alone is never the data, and `Name(...)` is only when the data is a parameter (one
+     * declared with a prototype's name is called that way).
+     */
+    private dropCallsOfThatName(locations: Location[], fileUri: string, symbolInfo: SymbolInfo, cursorDocument: TextDocument): Location[] {
+        if (locations.length === 0) return locations;
+        const isCursorFile = ReferencesProvider.searchSetKey(fileUri) === ReferencesProvider.searchSetKey(cursorDocument.uri);
+        const text = isCursorFile ? cursorDocument.getText() : this.tokenCache.getDocumentText(fileUri) ?? this.readFileTextForUri(fileUri);
+        if (text === null) return locations;
+        const doc = isCursorFile ? cursorDocument : TextDocument.create(fileUri, 'clarion', 1, text);
+        const isParameter = symbolInfo.scope.type === 'parameter';
+        return locations.filter(loc => {
+            if (!this.usedAsProcedure(doc, loc)) return true;
+            if (!isParameter) return false;
+            const line = loc.range.start.line;
+            const after = doc.getText({ start: loc.range.end, end: { line: line + 1, character: 0 } });
+            return /^\s*\(/.test(after);
+        });
     }
 
     private getFilesToSearch(symbolInfo: SymbolInfo, currentDocument: TextDocument, crossProjectDll: boolean = true, gained?: Set<string>): string[] {
