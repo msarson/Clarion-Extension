@@ -198,10 +198,10 @@ suite('A procedure whose name holds a colon, through the five navigation feature
             case 'Inc': return whole(at('mapinc.inc', proto), at('incmod.clw', proto));
             case 'Lib': return whole(at('lib.inc', proto), at('libmod.clw', proto));
             default: {
-                // A body nothing prototypes: Go to Definition opens it, there is no card and no
-                // separate implementation to go to.
+                // A body nothing prototypes: Go to Definition opens it, and since #929 the card
+                // is built from it and Go to Implementation opens it too.
                 const body = at('bodies.inc', proto);
-                return { f12: [body], hover: null, impl: [], refs: [...calls, body].sort(), rename: [...calls, body].sort() };
+                return { f12: [body], hover: [body], impl: [body], refs: [...calls, body].sort(), rename: [...calls, body].sort() };
             }
         }
     }
