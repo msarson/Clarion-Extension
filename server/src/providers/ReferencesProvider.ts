@@ -688,7 +688,7 @@ export class ReferencesProvider {
             if (!refIdxPlain.mayContain(fileUri, searchWord)) continue;
             let fileLocations = this.findReferencesInFile(fileUri, searchWord, symbolInfo, context.includeDeclaration, fieldPrefixes, isClassLabelDecl, overloadFilter, document);
             const fileKey = ReferencesProvider.searchSetKey(fileUri);
-            if (gainedFiles.has(fileKey)) {
+            if (gainedFiles.has(fileKey) || (isProcedureSearch && this.isUniversalMemberWithOwnProcedure(fileUri, searchWord, symbolInfo.location.uri))) {
                 const checked = await this.keepHitsOfDeclaration(fileLocations, fileUri, searchWord,
                     { uri: symbolInfo.location.uri, line: symbolInfo.location.line }, document, token);
                 if (checked === null) return null;
@@ -3696,10 +3696,22 @@ export class ReferencesProvider {
         const tokens = this.tokenCache.getTokensByUri(doc.uri) ?? this.tokenCache.getTokens(doc);
         const wordLower = word.toLowerCase();
         let ownsProcedure = false;
-        const judge = (resolved: SymbolInfo | null): boolean => {
+        const asPath = (uri: string) => decodeURIComponent(uri.replace(/^file:\/\/\//i, '')).replace(/\//g, '\\');
+        let sees: boolean | undefined;
+        const seesTarget = (): boolean => sees ??= FileRelationshipGraph.getInstance().isBuilt &&
+            FileRelationshipGraph.getInstance().isDeclarationReachableFrom(asPath(target.uri), asPath(fileUri)) === true;
+        const judge =(resolved: SymbolInfo | null): boolean => {
             if (!resolved) return false;
             if (ReferencesProvider.searchSetKey(resolved.location.uri) === targetKey && resolved.location.line === target.line) return true;
-            if (resolved.type === 'PROCEDURE' && resolved.scope.type !== 'local') ownsProcedure = true;
+            // #928: the lookup answers a prototype of this file's own MAP first. Where the file
+            // also sees the declaration searched for, that prototype can only be an overload
+            // (the compiler refuses the same signature twice), and the overload filter has
+            // already taken its uses out of the hits.
+            if (resolved.type === 'PROCEDURE' && resolved.scope.type !== 'local' &&
+                ReferencesProvider.searchSetKey(resolved.location.uri) === ReferencesProvider.searchSetKey(fileUri) &&
+                this.isProcedureDeclaration(resolved.location.uri, resolved.location.line) && seesTarget()) return true;
+            // #928: a MEMBER module's own MAP declares for that module, not for its project.
+            if (resolved.type === 'PROCEDURE' && resolved.scope.type !== 'local' && !this.isMemberFile(resolved.location.uri)) ownsProcedure = true;
             return false;
         };
         const resolveAt = async (position: { line: number; character: number }): Promise<boolean> => {
@@ -3752,6 +3764,27 @@ export class ReferencesProvider {
             if (verdict) kept.push(loc);
         }
         return { kept, ownsProcedure };
+    }
+
+    /**
+     * #928 — a universal member module (a bare `MEMBER()`: it sees no program's MAP) whose own
+     * MAP declares a procedure of that name. The name is its own there, so its hits are
+     * checked against the declaration like those of a file searched on reach alone. A module
+     * that names its program cannot declare the name and signature again (the compiler
+     * refuses it); an overload there is left to the overload filter.
+     */
+    private isUniversalMemberWithOwnProcedure(fileUri: string, word: string, declarationUri: string): boolean {
+        if (ReferencesProvider.searchSetKey(fileUri) === ReferencesProvider.searchSetKey(declarationUri)) return false;
+        const graph = FileRelationshipGraph.getInstance();
+        if (!graph.isBuilt) return false;
+        const tokens = this.getTokensForUri(fileUri);
+        if (!tokens.some(t => t.type === TokenType.ClarionDocument && t.value.toUpperCase() === 'MEMBER')) return false;
+        if (graph.getModuleProgram(decodeURIComponent(fileUri.replace(/^file:\/\/\//i, '')).replace(/\//g, '\\')) !== undefined) return false;
+        const wordLower = word.toLowerCase();
+        const firstBody = tokens.find(t => TokenHelper.isProcedureOrFunction(t) &&
+            (t.subType === TokenType.GlobalProcedure || t.subType === TokenType.MethodImplementation));
+        return tokens.some(t => TokenHelper.isProcedureOrFunction(t) && t.subType === TokenType.MapProcedure &&
+            t.label?.toLowerCase() === wordLower && (!firstBody || t.line < firstBody.line));
     }
 
     /**
