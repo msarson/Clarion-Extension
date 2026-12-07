@@ -38,6 +38,8 @@ import { isAttributeKeyword } from '../utils/AttributeKeywords';
 import { FileRelationshipGraph } from '../FileRelationshipGraph';
 import { getLocalMapScope, LocalMapScope } from '../utils/LocalMapScopeHelper';
 import { CrossFileResolver } from '../utils/CrossFileResolver';
+import { MapProcedureResolver } from '../utils/MapProcedureResolver';
+import { BuiltinFunctionService } from '../utils/BuiltinFunctionService';
 import { resolveFileInNoSolutionMode } from '../solution/findFileNoSolution';
 import { buildIncDirsToScan } from './incDirsScope';
 import { OmitCompileDetector, DirectiveBlock } from '../utils/OmitCompileDetector';
@@ -155,6 +157,8 @@ export class ReferencesProvider {
     private memberLocator = new MemberLocatorService();
     /** #654 — the declaration a member access names, shared with hover, F12 and Ctrl+F12. */
     private dottedAccess = new DottedAccessResolver(this.memberLocator, new MethodOverloadResolver());
+    /** #924 — the MAP lookup Go to Definition uses at a procedure call. */
+    private mapResolver = new MapProcedureResolver();
 
     constructor() {
         this.tokenCache = TokenCache.getInstance();
@@ -612,7 +616,8 @@ export class ReferencesProvider {
         }
 
         // Plain symbol path
-        const foundSymbol = await this.symbolFinder.findSymbol(word, document, position);
+        const foundSymbol = await this.symbolFinder.findSymbol(word, document, position)
+            ?? await this.findMapPrototype(word, document, tokens);
         if (!foundSymbol) {
             // Fallback: check if word is a MAP/MODULE-declared procedure (not a variable)
             this.trace({ route: 'procedure-hunt', word });
@@ -3281,6 +3286,73 @@ export class ReferencesProvider {
     }
 
     /**
+     * #924 — the prototype of a procedure the symbol lookup did not place, found the way Go to
+     * Definition finds it at a call: in the document's own MAPs with the files they INCLUDE
+     * (MapProcedureResolver.findMapDeclaration), then in the MAP of the MEMBER parent
+     * (CrossFileResolver.findMapDeclarationInMemberFile), then in the files either MAP
+     * INCLUDEs (findDeclarationInMapIncludes, not for a built-in). The symbol lookup reads a prototype
+     * of another file from the procedure index, which holds .inc and .equ files only, and a
+     * prototype of the document from a label at column 0: a library map file is a .clw whose
+     * prototypes are written `Name(params)`, indented, so it had neither. Last, the document
+     * itself is such a file: a prototype in one of its MODULE blocks, outside any MAP.
+     *
+     * Null leaves the request to the project-wide hunt it went to before; so does a module
+     * that is the target of a procedure's local MAP, and a prototype in a MAP inside a
+     * procedure, which that hunt scopes.
+     */
+    private async findMapPrototype(word: string, document: TextDocument, tokens: Token[]): Promise<SymbolInfo | null> {
+        if (word.includes('.') || getLocalMapScope(document.uri)?.containingProcedure) return null;
+        try {
+            const wordLower = word.toLowerCase();
+            const nameColumn = (lineTokens: Token[], fallback: number) => lineTokens.find(t => t.value.toLowerCase() === wordLower)?.start ?? fallback;
+            let declaration: { uri: string; line: number; character: number } | null = null;
+            const inMap = this.mapResolver.findMapDeclaration(word, tokens, document);
+            if (inMap) declaration = { uri: inMap.uri, line: inMap.range.start.line, character: inMap.range.start.character };
+            if (!declaration) {
+                const memberToken = resolveMemberHeaderTokenForUri(tokens, document.uri);
+                const inParent = memberToken?.referencedFile
+                    ? await new CrossFileResolver(this.tokenCache).findMapDeclarationInMemberFile(word, memberToken.referencedFile, document)
+                    : null;
+                if (inParent) declaration = { uri: inParent.location.uri, line: inParent.line, character: inParent.location.range.start.character };
+            }
+            if (!declaration && !BuiltinFunctionService.getInstance().isBuiltin(word)) {
+                const included = await this.mapResolver.findDeclarationInMapIncludes(word, document, tokens, true);
+                if (included) {
+                    declaration = { uri: included.doc.uri, line: included.declLine, character: nameColumn(tokensOnLine(included.tokens, included.declLine), 0) };
+                }
+            }
+            if (!declaration && TokenHelper.findMapStructures(tokens).length === 0) {
+                const own = this.symbolFinder.findModuleScopedProcToken(tokens, wordLower);
+                if (own) declaration = { uri: document.uri, line: own.line, character: nameColumn(tokensOnLine(tokens, own.line), own.start) };
+            }
+            if (!declaration) return null;
+
+            const sameDocument = ReferencesProvider.searchSetKey(declaration.uri) === ReferencesProvider.searchSetKey(document.uri);
+            const declTokens = sameDocument ? tokens : this.getTokensForUri(declaration.uri);
+            const declLine = declaration.line;
+            const insideProcedure = declTokens.some(t => TokenHelper.isProcedureOrFunction(t) &&
+                (t.subType === TokenType.GlobalProcedure || t.subType === TokenType.MethodImplementation) &&
+                t.line < declLine && (t.finishesAt === undefined || t.finishesAt >= declLine));
+            if (insideProcedure) return null;
+            // As the symbol lookup reports a prototype: global in a PROGRAM file, else of its module.
+            const inProgram = declTokens.some(t => t.type === TokenType.ClarionDocument && t.value.toUpperCase() === 'PROGRAM');
+            const token = { value: word, type: TokenType.Label, line: declLine, start: declaration.character } as unknown as Token;
+            logger.test(`[FAR] "${word}" placed by the MAP lookup at ${path.basename(decodeURIComponent(declaration.uri))}:${declLine} (#924)`);
+            return {
+                token,
+                type: 'PROCEDURE',
+                scope: { token, type: inProgram ? 'global' : 'module' },
+                location: declaration,
+                originalWord: word,
+                searchWord: word,
+            };
+        } catch (error) {
+            logger.info(`#924: MAP lookup failed for "${word}": ${error}`);
+            return null;
+        }
+    }
+
+    /**
      * Build an OverloadFilter for the plain-symbol path when the symbol is a
      * procedure/method/global procedure declaration. Captures the cursor's
      * declaration signature so `findReferencesInFile` can use
@@ -3727,7 +3799,8 @@ export class ReferencesProvider {
         };
         const resolveAt = async (position: { line: number; character: number }): Promise<boolean> => {
             try {
-                const found = await this.symbolFinder.findSymbol(word, doc, position);
+                const found = await this.symbolFinder.findSymbol(word, doc, position)
+                    ?? await this.findMapPrototype(word, doc, tokens);
                 return judge(found ? await this.mapDeclarationOfImplementation(found, doc, tokens) : null);
             } catch {
                 return false;

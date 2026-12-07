@@ -2310,7 +2310,7 @@ export class SymbolFinderService {
      * `nameLower` sitting INSIDE a MODULE block. Returns the token (for its exact
      * line/character), or null.
      */
-    private findModuleScopedProcToken(tokens: Token[], nameLower: string): Token | null {
+    findModuleScopedProcToken(tokens: Token[], nameLower: string): Token | null {
         const moduleRanges = tokens
             .filter(t => t.type === TokenType.Structure &&
                 t.value.toUpperCase() === 'MODULE' && t.finishesAt !== undefined)
