@@ -601,7 +601,8 @@ suite('A project that declares a procedure of that name for itself (#923)', () =
     const REDECLARED: Sources = {
         'lib/shared.inc': ["  MODULE('sharedmod.clw')", 'SharedP PROCEDURE()', '  END'],
         'lib/sharedmod.clw': ['  MEMBER()', '  MAP', '  END', 'SharedP PROCEDURE()', '  CODE'],
-        'A/a.clw': ['  PROGRAM', '  MAP', "    INCLUDE('shared.inc'),ONCE", '  END', '  CODE', '  SharedP()'],
+        'A/a.clw': ['  PROGRAM', '  MAP', "    INCLUDE('shared.inc'),ONCE", "    MODULE('a_m.clw')", 'AM PROCEDURE()', '    END', '  END', '  CODE', '  SharedP()'],
+        'A/a_m.clw': ["  MEMBER('a.clw')", '  MAP', '  END', 'AM PROCEDURE()', '  CODE', '  SharedP()'],
         'E/e.clw': [
             '  PROGRAM', '  MAP', "    INCLUDE('shared.inc'),ONCE",
             "    MODULE('e_m.clw')", 'EM PROCEDURE()', '    END',
@@ -615,13 +616,21 @@ suite('A project that declares a procedure of that name for itself (#923)', () =
         // An overload beside the library procedure: the call with no argument is the library's.
         'E/e_ovl.clw': ["  MEMBER('e.clw')", '  MAP', 'SharedP PROCEDURE(LONG pA)', '  END', 'EV PROCEDURE()', '  CODE', '  SharedP(1)', '  SharedP()', '', 'SharedP PROCEDURE(LONG pA)', '  CODE'],
     };
-    const REDECLARED_PROJECTS = { E: ['E/e.clw', 'E/e_m.clw', 'E/e_own.clw', 'E/e_ovl.clw'], A: ['A/a.clw'] };
+    const REDECLARED_PROJECTS = { E: ['E/e.clw', 'E/e_m.clw', 'E/e_own.clw', 'E/e_ovl.clw'], A: ['A/a.clw', 'A/a_m.clw'] };
     /** The library procedure: its prototype, its body, and the calls in A and E that see it. */
-    const LIBRARY_SHAREDP = ['a.clw:5', 'e.clw:14', 'e_m.clw:5', 'e_ovl.clw:7', 'shared.inc:1', 'sharedmod.clw:3'];
+    const LIBRARY_SHAREDP = ['a.clw:8', 'a_m.clw:5', 'e.clw:14', 'e_m.clw:5', 'e_ovl.clw:7', 'shared.inc:1', 'sharedmod.clw:3'];
 
     for (const file of ['A/a.clw', 'E/e.clw', 'E/e_m.clw']) {
         test(`a universal member module that declares the name in its own MAP is not listed with the library procedure, asked from ${file} (#928)`, async () => {
             fx = await createFixture(REDECLARED, REDECLARED_PROJECTS);
+            const got = await fromCall(fx, REDECLARED, file, 'SharedP');
+            assert.deepStrictEqual(got.refs, LIBRARY_SHAREDP, 'Find All References');
+            assert.deepStrictEqual(got.rename, LIBRARY_SHAREDP, 'Rename');
+        });
+        test(`the same with the other program's project first, asked from ${file}: the module's program keeps its calls (#928)`, async () => {
+            // The module's project is then searched on reach alone; a module's own MAP
+            // declares for the module, not for its project.
+            fx = await createFixture(REDECLARED, { A: REDECLARED_PROJECTS.A, E: REDECLARED_PROJECTS.E });
             const got = await fromCall(fx, REDECLARED, file, 'SharedP');
             assert.deepStrictEqual(got.refs, LIBRARY_SHAREDP, 'Find All References');
             assert.deepStrictEqual(got.rename, LIBRARY_SHAREDP, 'Rename');
