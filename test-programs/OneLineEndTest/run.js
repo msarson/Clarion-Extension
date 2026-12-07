@@ -6,6 +6,7 @@
  * structures such a line closes (sameLineCloses); this asks the compiler what it counts.
  * #917 — the run of terminators that ends such a line: three of them, a semicolon between.
  * #918 — the same run after a member (a field, a prototype) and on a `|` continuation line.
+ * #919 — the same run after a prototype in a MAP or a MODULE, and after their headers.
  *
  * Builds one small program per case with MSBuild and the Clarion targets, one at a time, and
  * prints what built against what this file expects. Exit 0 when every case matches.
@@ -62,6 +63,24 @@ const inView = (body, { viewEnd = true } = {}) => withFiles(
 const VIEW_MEMBER = ['OrdView    VIEW(Orders)', '             PROJECT(ORD:ID)', '           END'];
 const JOIN = '           JOIN(CUS:CUSKey, ORD:CusID)';
 const INNER_JOIN = '             JOIN(REG:REGKey, CUS:RegionID)';
+// #919 — a PROGRAM whose MAP holds `mapLines` (the MAP's own END is among them, or left out),
+// with a variable and the CODE after it. Local is implemented in the program file; Helper in
+// the program file ('main'), in the MODULE's source file helpers.clw ('module'), or nowhere
+// (null). A MAP or a MODULE left open, or closed too early, breaks what follows it: the
+// variable is read as a prototype, or Local is looked for in the wrong source file.
+const MODULE = "    MODULE('helpers.clw')";
+const PROTO = 'Helper      PROCEDURE(LONG pValue)';
+const SHORTHAND = '      Helper(LONG),LONG';             // the form with no PROCEDURE keyword: indented, or it is refused
+const LOCAL = 'Local       PROCEDURE()';
+const helperBody = returns => ['Helper   PROCEDURE(LONG pValue)', '  CODE', ...(returns ? ['  RETURN pValue'] : []), ''];
+const inMap = (mapLines, { helper = 'main', returns = false } = {}) => ({
+    main: ['  PROGRAM', '  MAP', ...mapLines, 'Count    LONG', '  CODE',
+        ...(helper ? [returns ? '  Count = Helper(1)' : '  Helper(1)'] : []), '  Local()', '',
+        'Local    PROCEDURE()', '  CODE', '', ...(helper === 'main' ? helperBody(returns) : [])],
+    files: { 'helpers.clw': ["  MEMBER('main.clw')", '  MAP', '  END', '', ...(helper === 'module' ? helperBody(returns) : [])] },
+});
+const inModule = (mapLines, options = {}) => inMap(mapLines, { helper: 'module', ...options });
+const bareProgram = declarations => ['  PROGRAM', ...declarations, 'Count    LONG', '  CODE', '  Count = 1', ''];
 const base = ['Base     CLASS,TYPE', 'Go         PROCEDURE(),VIRTUAL', END];
 const baseGo = ['Base.Go PROCEDURE()', '  CODE', ''];
 
@@ -197,6 +216,71 @@ const CASES = [
     ['viewInFile', '... nor of a FILE, before its RECORD', false, withFiles(["Extra    FILE,DRIVER('TOPSPEED'),PRE(EXT),CREATE", ...VIEW_MEMBER, 'Record     RECORD,PRE()', 'ID           LONG', END, END])],
     ['viewInView', '... nor of another VIEW', false, withFiles(['Outer    VIEW(Customer)', '           PROJECT(CUS:ID)', ...VIEW_MEMBER, END])],
 
+    // #919 — a prototype that also closes its MODULE or its MAP: the same run, after a prototype.
+    ['mapMultiLine', 'reference: a MAP with two prototypes, closed by END on its own line', true, inMap([LOCAL, PROTO, END])],
+    ['moduleMultiLine', 'reference: a MODULE in a MAP, each closed by END on its own line, then a prototype of the MAP', true, inModule([MODULE, PROTO, '    END', LOCAL, END])],
+    ['moduleOpen', 'control: a MODULE with no END of its own takes the MAP\'s', false, inModule([MODULE, PROTO, LOCAL, END])],
+    ['moduleProtoEnd', 'Helper PROCEDURE(LONG pValue) END as the last prototype of a MODULE, then a prototype of the MAP and the MAP END', true, inModule([MODULE, PROTO + ' END', LOCAL, END])],
+    ['moduleProtoEndNoMapEnd', '... without the MAP END: END closed the MODULE only', false, inModule([MODULE, PROTO + ' END', LOCAL])],
+    ['moduleProtoEndExtraEnd', '... with the MODULE\'s own END after it: one END too many', false, inModule([MODULE, PROTO + ' END', '    END', LOCAL, END])],
+    ['moduleProtoDot', 'Helper PROCEDURE(LONG pValue). as the last prototype of a MODULE', true, inModule([MODULE, PROTO + '.', LOCAL, END])],
+    ['moduleProtoDotNoMapEnd', '... without the MAP END', false, inModule([MODULE, PROTO + '.', LOCAL])],
+    ['moduleProtoSemiEnd', 'Helper PROCEDURE(LONG pValue);END as the last prototype of a MODULE', true, inModule([MODULE, PROTO + ';END', LOCAL, END])],
+    ['moduleProtoSemiEndNoMapEnd', '... without the MAP END', false, inModule([MODULE, PROTO + ';END', LOCAL])],
+    ['moduleProtoAttributeEnd', 'Helper PROCEDURE(LONG pValue),LONG,PROC END as the last prototype of a MODULE', true, inModule([MODULE, PROTO + ',LONG,PROC END', LOCAL, END], { returns: true })],
+    ['moduleProtoEndEndIsMapEnd', 'Helper PROCEDURE(LONG pValue) END END as the last line of a MODULE and its MAP, no MAP END (two closes)', true, inModule([LOCAL, MODULE, PROTO + ' END END'])],
+    ['moduleProtoEndEndThenMapEnd', '... followed by the MAP END: one END too many', false, inModule([LOCAL, MODULE, PROTO + ' END END', END])],
+    ['moduleProtoEndDotIsMapEnd', 'Helper PROCEDURE(LONG pValue) END. as the last line of a MODULE and its MAP, no MAP END (two closes)', true, inModule([LOCAL, MODULE, PROTO + ' END.'])],
+    ['moduleProtoEndDotThenMapEnd', '... followed by the MAP END: one END too many', false, inModule([LOCAL, MODULE, PROTO + ' END.', END])],
+    ['mapShorthandMultiLine', 'reference: Helper(LONG),LONG, the prototype with no PROCEDURE keyword, indented, then the MAP END', true, inMap([LOCAL, SHORTHAND, END], { returns: true })],
+    ['mapShorthandColumnZero', 'control: the same at column 0 is refused', false, inMap([LOCAL, SHORTHAND.trim(), END], { returns: true })],
+    ['mapKeywordIndented', 'control: Helper PROCEDURE(LONG pValue) indented is refused', false, inMap([LOCAL, '    ' + PROTO, END])],
+    ['moduleShorthandEnd','Helper(LONG),LONG END as the last prototype of a MODULE', true, inModule([MODULE, SHORTHAND + ' END', LOCAL, END], { returns: true })],
+    ['moduleShorthandEndNoMapEnd', '... without the MAP END', false, inModule([MODULE, SHORTHAND + ' END', LOCAL], { returns: true })],
+    ['moduleShorthandEndEndIsMapEnd', 'Helper(LONG),LONG END END as the last line of a MODULE and its MAP, no MAP END', true, inModule([LOCAL, MODULE, SHORTHAND + ' END END'], { returns: true })],
+    ['moduleProtoCommentEnd', 'Helper PROCEDURE(LONG pValue) ! END closes nothing: the MODULE needs its own END', true, inModule([MODULE, PROTO + ' ! END', '    END', LOCAL, END])],
+    ['moduleProtoCommentEndNoOwnEnd', '... without its own END', false, inModule([MODULE, PROTO + ' ! END', LOCAL, END])],
+    ['moduleProtoContinuedEnd', 'a prototype continued with | whose continuation line ends in END closes the MODULE', true, inModule([MODULE, PROTO + ', |', '              LONG,PROC END', LOCAL, END], { returns: true })],
+    ['moduleProtoContinuedEndNoMapEnd', '... without the MAP END', false, inModule([MODULE, PROTO + ', |', '              LONG,PROC END', LOCAL], { returns: true })],
+    ['moduleOwnLineEndEnd', 'END END on a line of its own closes the MODULE and the MAP', true, inModule([LOCAL, MODULE, PROTO, '    END END'])],
+    ['moduleOwnLineEndEndThenMapEnd', '... followed by the MAP END: one END too many', false, inModule([LOCAL, MODULE, PROTO, '    END END', END])],
+    ['moduleOwnLineDotDot', '.. on a line of its own closes the MODULE and the MAP', true, inModule([LOCAL, MODULE, PROTO, '    ..'])],
+    ['moduleOwnLineEndDot', 'END. on a line of its own closes the MODULE and the MAP', true, inModule([LOCAL, MODULE, PROTO, '    END.'])],
+    ['mapProtoEnd', 'Helper PROCEDURE(LONG pValue) END as the last prototype of a MAP with no MODULE, no MAP END', true, inMap([LOCAL, PROTO + ' END'])],
+    ['mapProtoEndThenMapEnd', '... followed by the MAP END: one END too many', false, inMap([LOCAL, PROTO + ' END', END])],
+    ['mapProtoDot', 'Helper PROCEDURE(LONG pValue). as the last prototype of a MAP, no MAP END', true, inMap([LOCAL, PROTO + '.'])],
+    ['mapProtoDotThenMapEnd', '... followed by the MAP END', false, inMap([LOCAL, PROTO + '.', END])],
+    ['mapProtoSemiEnd', 'Helper PROCEDURE(LONG pValue);END as the last prototype of a MAP, no MAP END', true, inMap([LOCAL, PROTO + ';END'])],
+    ['mapProtoSemiEndThenMapEnd', '... followed by the MAP END', false, inMap([LOCAL, PROTO + ';END', END])],
+    ['mapProtoEndEnd', 'Helper PROCEDURE(LONG pValue) END END in a MAP with no MODULE (one structure, two terminators)', false, inMap([LOCAL, PROTO + ' END END'])],
+    ['mapProtoEndDot', 'Helper PROCEDURE(LONG pValue) END. in a MAP with no MODULE (one structure, two terminators)', false, inMap([LOCAL, PROTO + ' END.'])],
+    ['mapProtoDotEndNoSpace', 'Helper PROCEDURE(LONG pValue).END with no space: refused, as after a field', false, inMap([LOCAL, PROTO + '.END'])],
+    ['mapShorthandEnd', 'Helper(LONG),LONG END as the last prototype of a MAP, no MAP END', true, inMap([LOCAL, SHORTHAND + ' END'], { returns: true })],
+    ['mapShorthandEndThenMapEnd', '... followed by the MAP END', false, inMap([LOCAL, SHORTHAND + ' END', END], { returns: true })],
+    ['mapShorthandDot', 'Helper(LONG),LONG. as the last prototype of a MAP, no MAP END', true, inMap([LOCAL, SHORTHAND + '.'], { returns: true })],
+    ['mapProtoCommentEnd', 'Helper PROCEDURE(LONG pValue) ! END closes nothing: the MAP needs its own END', true, inMap([LOCAL, PROTO + ' ! END', END])],
+    ['mapProtoCommentEndNoOwnEnd', '... without its own END', false, inMap([LOCAL, PROTO + ' ! END'])],
+    ['mapProtoNameEnd', "Helper PROCEDURE(LONG pValue),NAME('END') closes nothing: the MAP needs its own END", true, inMap([LOCAL, PROTO + ",NAME('END')", END])],
+    ['mapProtoNameEndNoOwnEnd', '... without its own END', false, inMap([LOCAL, PROTO + ",NAME('END')"])],
+    ['mapProtoNameEndThenEnd', "Helper PROCEDURE(LONG pValue),NAME('END') END closes the MAP once", true, inMap([LOCAL, PROTO + ",NAME('END') END"])],
+
+    // #919 — a MODULE or a MAP that opens and closes on one line.
+    ['moduleOneLineEnd', "MODULE('helpers.clw') END, then a prototype of the MAP and the MAP END", true, inMap([MODULE + ' END', LOCAL, END], { helper: null })],
+    ['moduleOneLineEndNoMapEnd', '... without the MAP END: END closed the MODULE only', false, inMap([MODULE + ' END', LOCAL], { helper: null })],
+    ['moduleOneLineEndExtraEnd', '... with one END too many', false, inMap([MODULE + ' END', '    END', LOCAL, END], { helper: null })],
+    ['moduleOneLineDot', "MODULE('helpers.clw'). then a prototype of the MAP and the MAP END", true, inMap([MODULE + '.', LOCAL, END], { helper: null })],
+    ['moduleOneLineEndEndIsMapEnd', "MODULE('helpers.clw') END END as the last line of a MAP, no MAP END (two closes)", true, inMap([LOCAL, MODULE + ' END END'], { helper: null })],
+    ['moduleOneLineEndEndThenMapEnd', '... followed by the MAP END: one END too many', false, inMap([LOCAL, MODULE + ' END END', END], { helper: null })],
+    ['moduleOneLineProtoEnd', "MODULE('helpers.clw');Helper(LONG);END on one line, then a prototype of the MAP and the MAP END", true, inModule([MODULE + ';Helper(LONG);END', LOCAL, END])],
+    ['moduleOneLineProtoEndNoMapEnd', '... without the MAP END', false, inModule([MODULE + ';Helper(LONG);END', LOCAL])],
+    ['mapOneLineEnd', 'MAP END on one line', true, bareProgram(['  MAP END'])],
+    ['mapOneLineEndExtraEnd', '... followed by one END too many', false, bareProgram(['  MAP END', '  END'])],
+    ['mapOneLineDot', 'MAP. on one line', true, bareProgram(['  MAP.'])],
+    ['mapOneLineDotExtraEnd', '... followed by one END too many', false, bareProgram(['  MAP.', '  END'])],
+    ['mapOneLineEndDot', 'MAP END. (one structure, two terminators)', false, bareProgram(['  MAP END.'])],
+    ['mapOneLineProtoEnd', 'MAP;Local();END on one line', true, ['  PROGRAM', '  MAP;Local();END', 'Count    LONG', '  CODE', '  Local()', '', 'Local    PROCEDURE()', '  CODE', '']],
+    ['mapOneLineProtoEndExtraEnd', '... followed by one END too many', false, ['  PROGRAM', '  MAP;Local();END', '  END', 'Count    LONG', '  CODE', '  Local()', '', 'Local    PROCEDURE()', '  CODE', '']],
+
     // One-line CLASS and INTERFACE.
     ['classTypeEnd', 'Holder CLASS,TYPE END, then an instance of it', true, topLevel(['Holder   CLASS,TYPE END', 'Obj      Holder'])],
     ['classParentTypeEnd', 'Holder CLASS(Base),TYPE END', true, topLevel([...base, 'Holder   CLASS(Base),TYPE END', 'Obj      Holder'], baseGo)],
@@ -208,7 +292,7 @@ const CASES = [
     ['interfaceEndDot', 'IRunner INTERFACE END. (one structure, two terminators)', false, topLevel(['IRunner  INTERFACE END.'])],
 ];
 
-const cwproj = name => `<?xml version="1.0" encoding="utf-8"?>
+const cwproj = (name, sources) => `<?xml version="1.0" encoding="utf-8"?>
 <Project DefaultTargets="Build" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
   <PropertyGroup>
     <ProjectGuid>{7B1D4E62-3A90-4C5F-9B18-2E6F0C8A1D47}</ProjectGuid>
@@ -220,7 +304,7 @@ const cwproj = name => `<?xml version="1.0" encoding="utf-8"?>
     <OutputName>${name}</OutputName>
   </PropertyGroup>
   <ItemGroup>
-    <Compile Include="main.clw"/>
+${sources.map(s => `    <Compile Include="${s}"/>`).join('\n')}
   </ItemGroup>
   <Import Project="$(ClarionBinPath)\\SoftVelocity.Build.Clarion.targets"/>
 </Project>
@@ -229,17 +313,19 @@ const cwproj = name => `<?xml version="1.0" encoding="utf-8"?>
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'onelineend916-'));
 let wrong = 0;
 const only = arg('only') && new RegExp(arg('only'), 'i');       // --only=<regex on the case name>
-for (const [name, asks, expected, lines] of CASES.filter(c => !only || only.test(c[0]))) {
+for (const [name, asks, expected, source] of CASES.filter(c => !only || only.test(c[0]))) {
     // One directory per case: a reused project returns stale object files.
     const dir = path.join(root, name);
     fs.mkdirSync(dir);
-    fs.writeFileSync(path.join(dir, 'main.clw'), lines.join('\r\n') + '\r\n');     // CRLF, or the compiler reads one line
-    fs.writeFileSync(path.join(dir, `${name}.cwproj`), cwproj(name).replace(/\n/g, '\r\n'));
+    // A case is the lines of main.clw, or { main, files } when it needs a second source file.
+    const sources = { 'main.clw': Array.isArray(source) ? source : source.main, ...(Array.isArray(source) ? {} : source.files) };
+    for (const [fileName, lines] of Object.entries(sources)) fs.writeFileSync(path.join(dir, fileName), lines.join('\r\n') + '\r\n');     // CRLF, or the compiler reads one line
+    fs.writeFileSync(path.join(dir, `${name}.cwproj`), cwproj(name, Object.keys(sources)).replace(/\n/g, '\r\n'));
     const run = spawnSync(MSBUILD, [path.join(dir, `${name}.cwproj`), '/nologo', '/v:m', '/t:Build', `/p:ClarionBinPath=${path.join(CLARION, 'bin')}`], { encoding: 'utf8' });
     const built = run.status === 0 && fs.existsSync(path.join(dir, `${name}.exe`));
     const messages = [...new Set((run.stdout || '').split(/\r?\n/)
-        .map(l => /main\.clw\((\d+),\d+\): (error|warning) : (.*?)(\s+\[.*\])?$/.exec(l))
-        .filter(Boolean).map(m => `${m[2]} line ${m[1]}: ${m[3]}`))];
+        .map(l => /(\w+)\.clw\((\d+),\d+\): (error|warning) : (.*?)(\s+\[.*\])?$/i.exec(l))
+        .filter(Boolean).map(m => `${m[3]} ${m[1].toLowerCase() === 'main' ? '' : m[1] + '.clw '}line ${m[2]}: ${m[4]}`))];
     const ok = built === expected;
     if (!ok) wrong++;
     console.log(`${ok ? 'as expected' : 'UNEXPECTED '}  ${built ? 'builds' : 'fails '}  ${name} — ${asks}`);

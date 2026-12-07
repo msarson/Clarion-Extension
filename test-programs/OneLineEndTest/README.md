@@ -1,6 +1,6 @@
 # OneLineEndTest — a structure that opens and closes on one line
 
-Issues #916, #917 and #918, following #915. The two source scanners in `server/src/utils/StructureDeclarationIndexer.ts` (`scanSourceForProcedures`, `scanSourceForDeclarations`) count how many structures a structure header closes on its own line (`sameLineCloses`): one for each terminator, a period or the word END, in the run that ends the line. This project asks the compiler what it counts for the same lines.
+Issues #916, #917, #918 and #919, following #915. The two source scanners in `server/src/utils/StructureDeclarationIndexer.ts` (`scanSourceForProcedures`, `scanSourceForDeclarations`) count how many structures a structure header closes on its own line (`sameLineCloses`): one for each terminator, a period or the word END, in the run that ends the line. This project asks the compiler what it counts for the same lines.
 
 `run.js` builds one small program per case with MSBuild and the Clarion targets, one at a time, and prints what built against what it expects (exit 0 when every case matches):
 
@@ -8,7 +8,7 @@ Issues #916, #917 and #918, following #915. The two source scanners in `server/s
 node test-programs/OneLineEndTest/run.js --clarion=<Clarion install root>
 ```
 
-One hundred and nineteen builds, about six minutes (`--only=<regex>` runs the cases whose name matches). Run on Clarion 10 (10.0.12567) and the Clarion 12 beta (12.0.14204): every case gives the same result on both.
+One hundred and eighty builds, about nine minutes (`--only=<regex>` runs the cases whose name matches). Run on Clarion 10 (10.0.12567) and the Clarion 12 beta (12.0.14204): every case gives the same result on both.
 
 Each case puts a method and a procedure after the line it asks about, so a structure left open, or closed too early, breaks the build. Most cases come with a twin that must fail (the class END left out, or one END too many), which is what shows how many structures the line closed.
 
@@ -62,6 +62,41 @@ A JOIN has no label, and it is a structure of its own.
 - **A VIEW is refused inside every structure the scanners keep on their stack.** Tried, and refused on both compilers: a VIEW declared inside a CLASS, a GROUP, a QUEUE and a FILE's RECORD (`Not valid inside structure`), an INTERFACE (`Fields are not allowed in INTERFACE declaration`), a FILE before its RECORD (`Expected: <ID> RECORD`) and another VIEW (`Expected: JOIN`). Those seven are all the scanners push (CLASS, INTERFACE, QUEUE, GROUP, RECORD, FILE, VIEW), so for them a VIEW is always the outermost structure. No other container was tried.
 
 The scanners do not put a JOIN on their stack, so a JOIN's END takes the VIEW off it, and the VIEW's own END then finds nothing to take. Since a VIEW is never inside another structure on that stack, the stack is empty once the VIEW is done either way, and what follows the VIEW is read the same. The tests pin that for each of the shapes above.
+
+## A prototype that also closes its MAP or MODULE (#919)
+
+The same run of terminators after a prototype in a MAP or in a MODULE, and after the MODULE and MAP headers themselves. The compiler counts it as it does everywhere else: one close for each terminator. A MODULE case has a second source file, `helpers.clw`, which the MODULE names and the project compiles.
+
+- **`Helper PROCEDURE(LONG pValue) END` as the last prototype of a MODULE closes the MODULE and only the MODULE.** The prototype after it belongs to the MAP, and the MAP needs its own END: without it the build fails (`Expected: <ID> <LINEBREAK> ; END INCLUDE OMIT SECTION COMPILE PRAGMA MODULE` at the first line after the MAP), and with the MODULE's own END after the line there is one END too many. `PROCEDURE(LONG pValue).`, `PROCEDURE(LONG pValue);END` and `PROCEDURE(LONG pValue),LONG,PROC END` do the same.
+- **`END END` and `END.` after the last prototype of a MODULE close the MODULE and the MAP.** Each builds as the last line of a MAP that has no END of its own and is refused when the MAP END follows.
+- **In a MAP with no MODULE the prototype's END closes the MAP.** `Helper PROCEDURE(LONG pValue) END`, `PROCEDURE(LONG pValue).` and `PROCEDURE(LONG pValue);END` each build as the last line of a MAP with no END, and a MAP END after one is refused. `END END` and `END.` there are one terminator too many, and refused.
+- **The prototype with no PROCEDURE keyword is the same**: `Helper(LONG),LONG END` closes its MODULE, or its MAP when there is no MODULE, `Helper(LONG),LONG.` does too, and `Helper(LONG),LONG END END` closes the MODULE and the MAP.
+- **Where a prototype starts decides which form it may take.** The form with no PROCEDURE keyword must be indented: at column 0 it is refused. The form with the keyword must start at column 0: indented, it is refused (`Expected: <ID> <LINEBREAK> ( , * ;`).
+- **A prototype continued with `|` is closed by the terminators that end its last line**: `Helper PROCEDURE(LONG pValue), |` then `LONG,PROC END` closes the MODULE.
+- **`.END` with no space is refused** after a prototype, as it is after a header and after a field.
+- **END in a comment or in a string closes nothing.** After `Helper PROCEDURE(LONG pValue) ! END` or `PROCEDURE(LONG pValue),NAME('END')` the MAP or MODULE needs its own END, and `,NAME('END') END` closes once.
+- **`MODULE('helpers.clw') END` is a complete MODULE**, and so is `MODULE('helpers.clw').`. The prototype after it belongs to the MAP, which needs its own END. `MODULE('helpers.clw') END END` closes the MODULE and the MAP. `MODULE('helpers.clw');Helper(LONG);END` on one line is a MODULE with one prototype.
+- **`MAP END` and `MAP.` are complete MAPs**, and so is `MAP;Local();END`. One more END after any of them is refused, and so is `MAP END.`.
+- **On a line of their own the terminators count the same way**: `END END`, `END.` and `..` after the last prototype of a MODULE close the MODULE and the MAP.
+
+`scanSourceForProcedures` tracks MAP and MODULE with a depth counter of its own, not with the structure stack. What it takes off that counter:
+
+| the line | compiler closes | scanner |
+|---|---|---|
+| `END` or `.` on a line of its own | 1 | 1 |
+| `END END`, `END.` on a line of their own | 2 | 1 |
+| `..` on a line of its own | 2 | 0 |
+| a prototype ending in `END`, `.` or `;END` | 1 | 0 |
+| a prototype ending in `END END` or `END.` | 2 | 0 |
+| a continuation line of a prototype ending in `END` | 1 | 0 |
+| a prototype ending in `! END` or `NAME('END')` | 0 | 0 |
+| `MODULE('x') END`, `MODULE('x').` (opens one) | 1 | 0 |
+| `MODULE('x') END END` (opens one) | 2 | 0 |
+| `MAP END`, `MAP.`, `MAP;Local();END` | opens one, closes it | not read as a MAP |
+
+The counter goes down only on a line that starts with END or is a single period. A MAP or MODULE closed by any other line stays open in the scanner until the next line of code that starts with END, the END of an IF, LOOP or CASE. Until then the implementations-only scan drops every procedure body as a prototype, the default scan reads each indented `Name(...)` statement as a prototype, and a class declared after the MAP loses its END to the counter and stays open.
+
+A MAP that opens and closes on one line is not read as a MAP (the scanner wants MAP alone on its line), so its depth is right either way; the prototype in `MAP;Local();END` is not indexed, nor the one in `MODULE('x');Helper(LONG);END`. `scanSourceForDeclarations` does not track MAP or MODULE: a MAP cannot be inside a structure it keeps on its stack, so that stack is empty there and a prototype line takes nothing off it.
 
 ## What the scanners count on a header line
 
