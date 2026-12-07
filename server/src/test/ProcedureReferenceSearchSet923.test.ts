@@ -92,9 +92,10 @@ async function createFixture(sources: Sources, projects?: Record<string, string[
             const dir = path.join(root, path.dirname(files[0]));
             const server = new ClarionProjectServer(name, 'app', dir, `{${name}-923}`);
             for (const rel of files) {
-                const base = path.basename(rel);
-                server.sourceFiles.push(new ClarionSourcerFileServer(base, base, server));
-                owned.push(path.join(root, rel));
+                // Relative to the project's folder: a file two projects list lies outside one of them.
+                const fromDir = path.relative(dir, path.join(root, rel));
+                server.sourceFiles.push(new ClarionSourcerFileServer(path.basename(rel), fromDir, server));
+                if (!owned.includes(path.join(root, rel))) owned.push(path.join(root, rel));
             }
             servers.push(server);
         }
@@ -591,6 +592,28 @@ suite('A project that declares a procedure of that name for itself (#923)', () =
         assert.deepStrictEqual(got.refs, want, 'Find All References');
         assert.deepStrictEqual(got.rename, want, 'Rename');
     });
+
+    // #928 - a source file two projects list: a module that sees no prototype, compiled into
+    // program A and into program C, which declares a GhostP of its own. In A's build its
+    // call is the library procedure's, so it is listed, whichever project is found first.
+    for (const order of [['A', 'C'], ['C', 'A']]) {
+        test(`a module listed by a project that declares the name and by one that does not is listed, projects in the order ${order.join(', ')} (#928)`, async () => {
+            const sources: Sources = {
+                ...GHOST_LIB, ...ownerC('PROCEDURE'),
+                'S/common.clw': ['  MEMBER()', '  MAP', '  END', 'Common PROCEDURE()', '  CODE', '  GhostP()'],
+            };
+            const lists: Record<string, string[]> = {
+                A: ['A/a.clw', 'S/common.clw'],
+                C: ['C/c.clw', 'C/c_gmod.clw', 'C/c_bare.clw', 'S/common.clw'],
+            };
+            fx = await createFixture(sources, Object.fromEntries(order.map(name => [name, lists[name]])));
+            // c_bare.clw, which only C lists, stays out.
+            const want = [...GHOST_OF_A, 'common.clw:5'].sort();
+            const got = await fromCall(fx, sources, 'A/a.clw', 'GhostP');
+            assert.deepStrictEqual(got.refs, want, 'Find All References');
+            assert.deepStrictEqual(got.rename, want, 'Rename');
+        });
+    }
 
     // #928 - programs A and E both include the header, so E's calls are real uses. A module
     // of E that sees the program's MAP cannot declare the same name and signature again (the
