@@ -592,31 +592,48 @@ suite('A project that declares a procedure of that name for itself (#923)', () =
         assert.deepStrictEqual(got.rename, want, 'Rename');
     });
 
-    test('known limit: a program that includes the header, with one module that redeclares the name in its own MAP', async () => {
-        // Programs A and E both include the header, so E's calls in e.clw and e_m.clw are real
-        // uses, and they are listed. E's module e_own.clw declares a SharedP of its own in its
-        // module MAP; the lookup answers the header's prototype before a file's own MAP, so
-        // that module's prototype, call and body (lines 2, 6, 8) read as the library procedure
-        // and are listed with it. This pins today's answer; those three are not the answer
-        // wanted. E's project is not taken as declaring the name for itself.
-        const sources: Sources = {
-            'lib/shared.inc': ["  MODULE('sharedmod.clw')", 'SharedP PROCEDURE()', '  END'],
-            'lib/sharedmod.clw': ['  MEMBER()', '  MAP', '  END', 'SharedP PROCEDURE()', '  CODE'],
-            'A/a.clw': ['  PROGRAM', '  MAP', "    INCLUDE('shared.inc'),ONCE", '  END', '  CODE', '  SharedP()'],
-            'E/e.clw': [
-                '  PROGRAM', '  MAP', "    INCLUDE('shared.inc'),ONCE",
-                "    MODULE('e_m.clw')", 'EM PROCEDURE()', '    END',
-                "    MODULE('e_own.clw')", 'EO PROCEDURE()', '    END',
-                '  END', '  CODE', '  SharedP()',
-            ],
-            'E/e_m.clw': ["  MEMBER('e.clw')", '  MAP', '  END', 'EM PROCEDURE()', '  CODE', '  SharedP()'],
-            'E/e_own.clw': ["  MEMBER('e.clw')", '  MAP', 'SharedP PROCEDURE()', '  END', 'EO PROCEDURE()', '  CODE', '  SharedP()', '', 'SharedP PROCEDURE()', '  CODE'],
-        };
-        fx = await createFixture(sources, { E: ['E/e.clw', 'E/e_m.clw', 'E/e_own.clw'], A: ['A/a.clw'] });
-        const fromA = await fromCall(fx, sources, 'A/a.clw', 'SharedP');
-        const limited = ['a.clw:5', 'e.clw:11', 'e_m.clw:5', 'e_own.clw:2', 'e_own.clw:6', 'e_own.clw:8', 'shared.inc:1', 'sharedmod.clw:3'];
-        assert.deepStrictEqual(fromA.refs, limited, 'Find All References from A');
-        assert.deepStrictEqual(fromA.rename, limited, 'Rename from A');
+    // #928 - programs A and E both include the header, so E's calls are real uses. A module
+    // of E that sees the program's MAP cannot declare the same name and signature again (the
+    // compiler refuses it: "Indistinguishable new prototype"), so that shape is not tested.
+    // Two shapes compile (Clarion 10.0.12567): a universal member module, which does not see
+    // the program's MAP, with a procedure of that name in its own MAP; and a module that
+    // adds an overload.
+    const REDECLARED: Sources = {
+        'lib/shared.inc': ["  MODULE('sharedmod.clw')", 'SharedP PROCEDURE()', '  END'],
+        'lib/sharedmod.clw': ['  MEMBER()', '  MAP', '  END', 'SharedP PROCEDURE()', '  CODE'],
+        'A/a.clw': ['  PROGRAM', '  MAP', "    INCLUDE('shared.inc'),ONCE", '  END', '  CODE', '  SharedP()'],
+        'E/e.clw': [
+            '  PROGRAM', '  MAP', "    INCLUDE('shared.inc'),ONCE",
+            "    MODULE('e_m.clw')", 'EM PROCEDURE()', '    END',
+            "    MODULE('e_own.clw')", 'EO PROCEDURE()', '    END',
+            "    MODULE('e_ovl.clw')", 'EV PROCEDURE()', '    END',
+            '  END', '  CODE', '  SharedP()',
+        ],
+        'E/e_m.clw': ["  MEMBER('e.clw')", '  MAP', '  END', 'EM PROCEDURE()', '  CODE', '  SharedP()'],
+        // A universal member module: this SharedP is its own.
+        'E/e_own.clw': ['  MEMBER()', '  MAP', 'EO PROCEDURE()', 'SharedP PROCEDURE()', '  END', 'EO PROCEDURE()', '  CODE', '  SharedP()', '', 'SharedP PROCEDURE()', '  CODE'],
+        // An overload beside the library procedure: the call with no argument is the library's.
+        'E/e_ovl.clw': ["  MEMBER('e.clw')", '  MAP', 'SharedP PROCEDURE(LONG pA)', '  END', 'EV PROCEDURE()', '  CODE', '  SharedP(1)', '  SharedP()', '', 'SharedP PROCEDURE(LONG pA)', '  CODE'],
+    };
+    const REDECLARED_PROJECTS = { E: ['E/e.clw', 'E/e_m.clw', 'E/e_own.clw', 'E/e_ovl.clw'], A: ['A/a.clw'] };
+    /** The library procedure: its prototype, its body, and the calls in A and E that see it. */
+    const LIBRARY_SHAREDP = ['a.clw:5', 'e.clw:14', 'e_m.clw:5', 'e_ovl.clw:7', 'shared.inc:1', 'sharedmod.clw:3'];
+
+    for (const file of ['A/a.clw', 'E/e.clw', 'E/e_m.clw']) {
+        test(`a universal member module that declares the name in its own MAP is not listed with the library procedure, asked from ${file} (#928)`, async () => {
+            fx = await createFixture(REDECLARED, REDECLARED_PROJECTS);
+            const got = await fromCall(fx, REDECLARED, file, 'SharedP');
+            assert.deepStrictEqual(got.refs, LIBRARY_SHAREDP, 'Find All References');
+            assert.deepStrictEqual(got.rename, LIBRARY_SHAREDP, 'Rename');
+        });
+    }
+
+    test('guard: that module\'s own procedure keeps its prototype, its call and its body (#928)', async () => {
+        fx = await createFixture(REDECLARED, REDECLARED_PROJECTS);
+        const own = ['e_own.clw:3', 'e_own.clw:7', 'e_own.clw:9'];
+        const got = await fromCall(fx, REDECLARED, 'E/e_own.clw', 'SharedP');
+        assert.deepStrictEqual(got.refs, own, 'Find All References');
+        assert.deepStrictEqual(got.rename, own, 'Rename');
     });
 });
 
