@@ -1379,7 +1379,10 @@ suite('scanSourceForProcedures: a prototype line that also closes its MAP or MOD
         readsOnAfter(`guard: ${title}, a parameter list continued with | and closed by END END`,
             ['  MAP', LOCAL, directive, MODULE, 'Helper              PROCEDURE(LONG pValue, |', '                      LONG pOther), |', "                      LONG,NAME('x') END END", STARS]);
         readsOnAfter(`guard: ${title}, two prototypes on a line, the second closes the MAP`, ['  MAP', LOCAL, directive, '      Helper(LONG);Other(LONG),LONG END', STARS]);
-        for (const tail of [",NAME('END') END", ',LONG,PROC.', ",*STRING,NAME('x'),DLL(1) END", ',?,PASCAL;END', ' END;', '.;']) {
+        // The attributes a prototype line ends with (test-programs/OneLineEndTest, the
+        // mapAttribute and mapReturn cases). VIRTUAL is refused in a MAP; it is written the same.
+        for (const tail of [",NAME('END') END", ',LONG,PROC.', ",*STRING,NAME('x'),DLL(1) END", ',?,PASCAL;END', ' END;', '.;',
+            ",LONG,PROC,C,RAW,NAME('x'),DLL(dll_mode) END", ',LONG,TYPE END', ',PRIVATE.', ',*? END', ',LONG,PASCAL,DLL(Mode(1)).', ',VIRTUAL END']) {
             readsOnAfter(`guard: ${title}, PROCEDURE(LONG pValue)${tail} closes the MAP`, ['  MAP', LOCAL, directive, PROTO + tail, STARS]);
         }
         readsOnAfter(`guard: ${title}, PROCEDURE with no parameter list and END`, ['  MAP', LOCAL, directive, 'Bare                PROCEDURE END', STARS]);
@@ -1395,11 +1398,45 @@ suite('scanSourceForProcedures: a prototype line that also closes its MAP or MOD
     readsOnAfter("guard: COMPILE('***') with no condition is not a conditional block", ['  MAP', LOCAL, "    COMPILE('***')", '      Bare.', STARS]);
     readsOnAfter('guard: a conditional block opened before the MAP is not followed', ["  COMPILE('***',_Flag_)", '  MAP', LOCAL, '      Bare.', '  ***']);
 
-    // --- Guards: outside a block every line of a MAP counts as it has since #919. -----------
     // A prototype needs no parameter list and no comma before its return type (test-programs/
-    // OneLineEndTest, the mapBare and mapShorthandNoComma cases), so each of these closes.
+    // OneLineEndTest, the mapBare and mapShorthandNoComma cases), so each of these closes
+    // its MAP when the compiler reads it.
     const BARE_CLOSES = ['      Bare.', '      Bare END', '      Bare,LONG END', '      Bare LONG.', 'Bare                PROCEDURE END',
         '      Helper(LONG) LONG END', 'Helper              PROCEDURE(LONG pValue) LONG.'];
+
+    // A block is followed only while the MAP it was opened in is open. Here the MAP's END is
+    // inside the block and the block's terminator comes later, or never: a MAP opened after
+    // that is outside the block as far as the scan can know, and every line of it counts.
+    for (const closer of BARE_CLOSES) {
+        for (const terminator of [['  ***'], []]) {
+            test(`a MAP opened after one that closed inside its conditional block: ${flat(closer)} closes it${terminator.length ? '' : ', the block never ended'}`, () => {
+                const src = [
+                    '  PROGRAM',
+                    '  MAP',
+                    LOCAL,
+                    "    COMPILE('***',_Flag_)",
+                    PROTO,
+                    '  END',
+                    '  CODE',
+                    '',
+                    'Local               PROCEDURE()',
+                    '  MAP',
+                    closer,
+                    '  CODE',
+                    '  RETURN',
+                    '',
+                    'Later               PROCEDURE()',
+                    '  CODE',
+                    '  Report(1)',
+                    ...terminator,
+                ];
+                assert.deepStrictEqual(scan(src, true).map(p => `${p.name}@${p.line}`), ['Local@8', 'Later@14']);
+                assert.ok(!scan(src).some(p => p.name === 'Report'), 'Report(1) is a statement, not a prototype');
+            });
+        }
+    }
+
+    // --- Guards: outside a block every line of a MAP counts as it has since #919. -----------
     for (const line of BARE_CLOSES) {
         readsOnAfter(`guard: outside a block ${flat(line)} closes its MAP`, ['  MAP', LOCAL, line]);
         readsOnAfter(`guard: outside a block ${flat(line)} closes its MODULE`, ['  MAP', MODULE, line, LOCAL, END]);
@@ -1408,7 +1445,9 @@ suite('scanSourceForProcedures: a prototype line that also closes its MAP or MOD
     // --- Limits, inside a conditional block only. ------------------------------------------
     // The words after the name are what tell a prototype from prose, and the scan does not
     // know the types of the program. Pinned as they are, not as they should be.
-    for (const line of BARE_CLOSES.filter(l => !/PROCEDURE END$/.test(l))) {
+    // The last one: an attribute's argument nested three levels deep.
+    const READ_AS_PROSE = [...BARE_CLOSES.filter(l => !/PROCEDURE END$/.test(l)), 'Helper              PROCEDURE(LONG pValue),DLL(Mode(Sub(Deep(1)))) END'];
+    for (const line of READ_AS_PROSE) {
         test(`LIMIT: in a conditional block ${flat(line)} is read as prose and closes nothing`, () => {
             // The compiler closes the MAP here when the block is compiled. The scan leaves it
             // open: what follows is read as lines of the MAP.
@@ -1420,9 +1459,10 @@ suite('scanSourceForProcedures: a prototype line that also closes its MAP or MOD
             assert.deepStrictEqual(foundAfter(open, CODE_AFTER, true), ['Local+4', 'Holder.Run+8']);
         });
     }
-    for (const prose of [' Notes (old), moved.', ' Old procedure, removed.', ' Gone(see the notes).', ' END of the old notes']) {
+    for (const prose of [' Notes (old), moved.', ' Old procedure, removed.', ' Gone(see the notes).', ' END of the old notes', ' ...', ' .']) {
         test(`LIMIT: in a conditional block ${flat(prose)} still closes the MAP early`, () => {
-            // Written as a prototype is, or starting with END: the scan cannot tell.
+            // Written as a prototype is, starting with END, or only periods: the scan cannot
+            // tell. A period alone on its line in a block that is compiled must close.
             const src = ['  PROGRAM', '  MAP', "    COMPILE('***',_Flag_)", prose, STARS, PROTO, OTHER, LOCAL, END, ...CODE_AFTER];
             // Should be Local@13, Holder.Run@17.
             assert.deepStrictEqual(scan(src, true).map(p => `${p.name}@${p.line}`), ['Helper@5', 'Local@7', 'Local@13', 'Holder.Run@17']);

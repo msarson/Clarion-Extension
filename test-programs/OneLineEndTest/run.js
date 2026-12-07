@@ -90,6 +90,11 @@ const bareMap = (mapLines, { returns = false } = {}) => [
     returns ? '  Count = Bare()' : '  Bare()', '  Local()', '',
     'Local    PROCEDURE()', '  CODE', '',
     'Bare     PROCEDURE', '  CODE', ...(returns ? ['  RETURN 1'] : []), ''];
+// #920 — a PROGRAM whose MAP holds a prototype of Local and a MODULE of an external library
+// with `moduleLines`, closed by END. Its prototypes are never called.
+const extMap = moduleLines => ({ main: [
+    '  PROGRAM', '  MAP', LOCAL, "    MODULE('ext.lib')", ...moduleLines, '    END', '  END', 'Count    LONG', '  CODE', '  Local()', '',
+    'Local    PROCEDURE()', '  CODE', ''], files: {} });
 const bareProgram = declarations => ['  PROGRAM', ...declarations, 'Count    LONG', '  CODE', '  Count = 1', ''];
 const base = ['Base     CLASS,TYPE', 'Go         PROCEDURE(),VIRTUAL', END];
 const baseGo = ['Base.Go PROCEDURE()', '  CODE', ''];
@@ -322,6 +327,17 @@ const CASES = [
     ['mapBareNoComma', 'and with no parameter list: Bare LONG', true, bareMap(['      Bare LONG', END], { returns: true })],
     ['mapTwoWords', 'control: a word that is no type or attribute is refused, Bare Thing', false, bareMap(['      Bare Thing', END])],
     ['mapShorthandWordAfter', 'control: ... after a parameter list too, Helper(LONG) Thing', false, inMap([LOCAL, '      Helper(LONG) Thing', END])],
+    // #920 — what can follow a prototype's parameter list. The prototypes are of an external
+    // MODULE and are never called, so nothing has to implement them.
+    ['mapReturnStar', 'reference: a return type written *STRING', true, extMap(['      Ref(LONG),*STRING'])],
+    ['mapReturnAmpersand', 'control: a return type written &STRING is refused', false, extMap(['      Ref(LONG),&STRING'])],
+    ['mapReturnUntyped', 'a return type written ? and *?', true, extMap(['      Any1(LONG),?', '      Any2(LONG),*?'])],
+    ['mapAttributeList', "LONG,PROC,C,RAW,NAME('x'),DLL(1) after a parameter list", true, extMap(["      Attr(LONG),LONG,PROC,C,RAW,NAME('x'),DLL(1)"])],
+    ['mapAttributePascal', 'PASCAL and a DLL attribute naming an EQUATE', true, withYes(extMap(['      Attr(LONG),LONG,PASCAL,DLL(_Yes_)']))],
+    ['mapAttributeType', 'a prototype with TYPE', true, extMap(['      Shape(LONG),LONG,TYPE'])],
+    ['mapAttributePrivate', 'a prototype of a MAP with PRIVATE', true, extMap(['      Attr(LONG),PRIVATE'])],
+    ['mapAttributeVirtual', 'control: VIRTUAL is for a method, and refused in a MAP', false, extMap(['      Attr(LONG),VIRTUAL'])],
+    ['mapAttributeDerived', 'control: so is DERIVED', false, extMap(['      Attr(LONG),DERIVED'])],
 
     // #919 — a MODULE or a MAP that opens and closes on one line.
     ['moduleOneLineEnd', "MODULE('helpers.clw') END, then a prototype of the MAP and the MAP END", true, inMap([MODULE + ' END', LOCAL, END], { helper: null })],
