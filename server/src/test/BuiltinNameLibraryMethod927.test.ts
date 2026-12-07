@@ -185,6 +185,46 @@ suite('#927 - a bare call to a built-in name is not a library class method', () 
             assert.deepStrictEqual(names, ['Fifth', 'Sixth', 'After']);
         });
 
+        test('a blank line or a comment line after the | does not make the next line a declaration', () => {
+            // The compiler joins neither: on Clarion 10.0.12567 a prototype continued with `|`
+            // whose next line is blank or holds only a comment is refused at that line
+            // (`Expected: <ID> *`). Source that builds never has this shape, so the scan only
+            // has to stay quiet on it.
+            const src = [
+                '  MAP',
+                'First   PROCEDURE(LONG a), |',
+                '',
+                '          NAME(\'first\')',
+                'Second  PROCEDURE(LONG a), |',
+                '  ! a note between',
+                '          DLL(1)',
+                'Third   PROCEDURE()',
+                '  END',
+            ];
+            const names = scanSourceForProcedures(src.join('\r\n'), 'x.inc').map(p => p.name);
+            assert.deepStrictEqual(names, ['First', 'Second', 'Third']);
+        });
+
+        test('a body header continued over two lines is indexed from its first line, in both scans', () => {
+            // Compiles on Clarion 10.0.12567.
+            const src = [
+                '  MEMBER()',
+                '  MAP',
+                'Sum     PROCEDURE(LONG pA, LONG pB),LONG',
+                '  END',
+                'Sum     PROCEDURE(LONG pA, |',
+                '  LONG pB)',
+                '  CODE',
+                '  RETURN pA + pB',
+                'After   PROCEDURE()',
+                '  CODE',
+            ];
+            const both = scanSourceForProcedures(src.join('\r\n'), 'x.clw').map(p => `${p.name}:${p.line}`);
+            assert.deepStrictEqual(both, ['Sum:2', 'Sum:4', 'After:8']);
+            const bodies = scanSourceForProcedures(src.join('\r\n'), 'x.clw', { implementationsOnly: true }).map(p => `${p.name}:${p.line}`);
+            assert.deepStrictEqual(bodies, ['Sum:4', 'After:8']);
+        });
+
         test('the bodies after such a class are listed by the implementations-only scan', () => {
             const src = [
                 '  MEMBER()',
