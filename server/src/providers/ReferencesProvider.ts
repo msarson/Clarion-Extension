@@ -617,8 +617,9 @@ export class ReferencesProvider {
 
         // Plain symbol path
         const foundSymbol = await this.symbolFinder.findSymbol(word, document, position)
-            ?? await this.findMapPrototype(word, document, tokens);
+            ?? await this.findMapPrototype(word, document, tokens, token);
         if (!foundSymbol) {
+            if (token?.isCancellationRequested) return null;
             if (this.isUndeclaredBuiltin(word, document, tokens)) {
                 this.trace({ route: 'builtin', word });
                 return null;
@@ -3297,9 +3298,10 @@ export class ReferencesProvider {
     private isUndeclaredBuiltin(word: string, document: TextDocument, tokens: Token[]): boolean {
         if (!BuiltinFunctionService.getInstance().isBuiltin(word)) return false;
         if (getLocalMapScope(document.uri)?.containingProcedure) return false;
-        const procedures = new Set([TokenType.GlobalProcedure, TokenType.MapProcedure, TokenType.MethodDeclaration, TokenType.MethodImplementation]);
-        return this.findProcedureLabelLine(word.toLowerCase(), tokens, procedures) === null;
+        return this.findProcedureLabelLine(word.toLowerCase(), tokens, ReferencesProvider.PROCEDURE_SUBTYPES) === null;
     }
+
+    private static readonly PROCEDURE_SUBTYPES = new Set([TokenType.GlobalProcedure, TokenType.MapProcedure, TokenType.MethodDeclaration, TokenType.MethodImplementation]);
 
     /**
      * #924 — the prototype of a procedure the symbol lookup did not place, found the way Go to
@@ -3317,7 +3319,7 @@ export class ReferencesProvider {
      * that is the target of a procedure's local MAP, and a prototype in a MAP inside a
      * procedure, which that hunt scopes.
      */
-    private async findMapPrototype(word: string, document: TextDocument, tokens: Token[]): Promise<SymbolInfo | null> {
+    private async findMapPrototype(word: string, document: TextDocument, tokens: Token[], cancel?: CancellationToken): Promise<SymbolInfo | null> {
         if (word.includes('.') || getLocalMapScope(document.uri)?.containingProcedure) return null;
         try {
             const wordLower = word.toLowerCase();
@@ -3325,6 +3327,7 @@ export class ReferencesProvider {
             let declaration: { uri: string; line: number; character: number } | null = null;
             const inMap = this.mapResolver.findMapDeclaration(word, tokens, document);
             if (inMap) declaration = { uri: inMap.uri, line: inMap.range.start.line, character: inMap.range.start.character };
+            if (cancel?.isCancellationRequested) return null;
             if (!declaration) {
                 const memberToken = resolveMemberHeaderTokenForUri(tokens, document.uri);
                 const inParent = memberToken?.referencedFile
@@ -3332,6 +3335,7 @@ export class ReferencesProvider {
                     : null;
                 if (inParent) declaration = { uri: inParent.location.uri, line: inParent.line, character: inParent.location.range.start.character };
             }
+            if (cancel?.isCancellationRequested) return null;
             if (!declaration) {
                 const included = await this.mapResolver.findDeclarationInMapIncludes(word, document, tokens, true);
                 if (included) {
@@ -3817,7 +3821,7 @@ export class ReferencesProvider {
         const resolveAt = async (position: { line: number; character: number }): Promise<boolean> => {
             try {
                 const found = await this.symbolFinder.findSymbol(word, doc, position)
-                    ?? await this.findMapPrototype(word, doc, tokens);
+                    ?? await this.findMapPrototype(word, doc, tokens, token);
                 return judge(found ? await this.mapDeclarationOfImplementation(found, doc, tokens) : null);
             } catch {
                 return false;
