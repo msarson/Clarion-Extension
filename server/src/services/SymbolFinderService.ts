@@ -136,6 +136,14 @@ export interface SymbolInfo {
     searchWord: string;
 
     /**
+     * #922 — set when a colon word was answered by the procedure index as the last resort,
+     * after every other tier found nothing. Find All References then also runs the search it
+     * ran when this lookup found nothing, so the index answer adds to that result and never
+     * narrows it.
+     */
+    fromProcedureIndexLastResort?: boolean;
+
+    /**
      * Set when this symbol is a field directly inside a GROUP/QUEUE/FILE/RECORD/
      * VIEW/REPORT (see TokenHelper.getEnclosingDataStructure) — lets the hover
      * formatter note "field of GROUP `Filter`" instead of showing a bare local
@@ -1922,7 +1930,11 @@ export class SymbolFinderService {
             if (fieldResult) return fieldResult;
 
             // #912 — a colon word nothing above resolved: a procedure the index knows by that name.
-            if (word.includes(':')) return this.findProcedureViaIndex(word, document, true);
+            if (word.includes(':')) {
+                const indexed = await this.findProcedureViaIndex(word, document, true);
+                if (indexed) indexed.fromProcedureIndexLastResort = true;
+                return indexed;
+            }
 
             return null;
         }
@@ -2090,6 +2102,7 @@ export class SymbolFinderService {
         if (colonIdx > 0) {
             result = await this.findProcedureViaIndex(word, document, true);
             if (result) {
+                result.fromProcedureIndexLastResort = true;
                 logger.info(`✅ Found as indexed procedure (colon name, last resort): ${word}`);
                 return result;
             }

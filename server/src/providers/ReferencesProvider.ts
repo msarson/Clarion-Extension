@@ -689,6 +689,17 @@ export class ReferencesProvider {
             locations.splice(0, locations.length, ...kept);
         }
 
+        // #922 — a colon word the procedure index answered as the last resort. Until it did,
+        // this lookup found nothing and the procedure hunt below ran instead; it starts from
+        // the cursor's file and its MEMBER parent, and reaches callers the declaration's own
+        // search set does not (no solution loaded, a call in a MEMBER module). Both run, so
+        // the index answer adds the declaration and takes nothing away. provideReferences
+        // drops the duplicates.
+        if (foundSymbol.fromProcedureIndexLastResort) {
+            const hunted = await this.findProcedureReferences(word, document, tokens, context.includeDeclaration, token, undefined, crossProjectDll);
+            if (hunted) locations.push(...hunted);
+        }
+
         logger.test(`[FAR] ✅ ${locations.length} reference(s) found for "${searchWord}"`);
         return locations.length > 0 ? locations : null;
     }
