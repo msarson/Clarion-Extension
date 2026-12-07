@@ -8,7 +8,7 @@ Issues #916, #917, #918, #919 and #920, following #915. The two source scanners 
 node test-programs/OneLineEndTest/run.js --clarion=<Clarion install root>
 ```
 
-Two hundred and thirty-six builds, about twelve minutes (`--only=<regex>` runs the cases whose name matches). Run on Clarion 10 (10.0.12567) and the Clarion 12 beta (12.0.14204): every case gives the same result on both.
+Two hundred and thirty-five builds, about twelve minutes (`--only=<regex>` runs the cases whose name matches). Run on Clarion 10 (10.0.12567) and the Clarion 12 beta (12.0.14204): every case gives the same result on both.
 
 Each case puts a method and a procedure after the line it asks about, so a structure left open, or closed too early, breaks the build. Most cases come with a twin that must fail (the class END left out, or one END too many), which is what shows how many structures the line closed.
 
