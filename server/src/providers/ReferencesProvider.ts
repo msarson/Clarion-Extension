@@ -3826,7 +3826,10 @@ export class ReferencesProvider {
         const continued = line > 0 && /\|\s*(!.*)?$/.test(
             doc.getText({ start: { line: line - 1, character: 0 }, end: { line, character: 0 } }).replace(/\r?\n$/, ''));
         const starts = before.length > 0 && ((/^\s*$/.test(before) && !continued) || /;\s*$/.test(before) || /(^|[\s;.])(THEN|ELSE)\s+$/i.test(before));
-        return starts && /^(\s*(!.*)?$|\s*[;|]|\.\s*($|[!;]))/.test(after);
+        if (!starts || !/^(\s*(!.*)?$|\s*[;|]|\.\s*($|[!;]))/.test(after)) return false;
+        // `Name |` continued by a line that starts with an assignment operator is a split assignment.
+        return !(/^\s*\|/.test(after) && /^\s*([-+*\/%^&]?=|:=:)/.test(
+            doc.getText({ start: { line: line + 1, character: 0 }, end: { line: line + 2, character: 0 } })));
     }
 
     /**
