@@ -340,6 +340,9 @@ function omitBlockReader() {
          * comment, or the part of it before an OMIT directive, which opens a block.
          */
         read(rawLine: string, code: string): string {
+            // Asked of every line of every file: the directive pattern runs only on a line
+            // that holds the word.
+            if (!/omit/i.test(code)) return code;
             const omit = unconditionalOmit(code);
             if (!omit) return code;
             const rest = rawLine.slice(rawLine.indexOf(code) + omit.end);
@@ -462,7 +465,7 @@ export function scanSourceForDeclarations(
     // named Settings: every undeclared `Settings.` then got that type's fields as
     // completion, and the #361 hover gate passed for a name no include declares.
     const structureStack: { kind: string; isType: boolean; name: string; sawBody: boolean }[] = [];
-    // #921 — the lines of an unconditional OMIT block are not read.
+    // #921 — unconditional OMIT blocks are left out (omitBlockReader).
     const omitBlocks = omitBlockReader();
 
     for (let i = 0; i < lines.length; i++) {
@@ -662,7 +665,7 @@ export function scanSourceForProcedures(
     let openLocalClass: { name: string; line: number; methods: string[]; implements: string[] } | null = null;
     let localClassHeaderContinues = false;
 
-    // #919, #921 — the lines of an unconditional OMIT block are not read, wherever the block is.
+    // #919, #921 — unconditional OMIT blocks are left out (omitBlockReader).
     const omitBlocks = omitBlockReader();
     // #920 — the terminator of the conditional OMIT or COMPILE block the scan is in, when that
     // block was opened inside a MAP or MODULE, and whether the line before, in that block,
@@ -688,9 +691,7 @@ export function scanSourceForProcedures(
         }
         const inConditionalBlock = conditionalTerminator !== null;
         if (conditionalTerminator !== null && terminatorOnLine(rawLine, conditionalTerminator, true)) conditionalTerminator = null;
-        // #919 — the lines of an unconditional OMIT block are not read: the compiler does not
-        // read them either. The block ends with the line that holds the terminator, which is
-        // omitted whole.
+        // #919, #921 — a line of an unconditional OMIT block is not read (omitBlockReader).
         if (omitBlocks.omits(rawLine)) continue;
         if (rawLine.length === 0) continue;
 
@@ -700,14 +701,8 @@ export function scanSourceForProcedures(
 
         const atColumnZero = rawLine[0] !== ' ' && rawLine[0] !== '\t';
 
-        // #919 — an unconditional OMIT('terminator'). Inside a MAP, where every line is asked
-        // for the terminators that end it, omitted prose ending in a period would close the
-        // MAP. #921 — and outside one an omitted procedure would be indexed, an omitted header
-        // go on the structure stack and an omitted END take a real structure off it. What
-        // precedes the directive on its line is read as the line; the rest of that line is
-        // omitted, and so is the block unless the terminator is on that same line
-        // (`OMIT('***') ! ***`). Not the conditional forms, whose condition the scan cannot
-        // evaluate: their lines are read as they always were.
+        // #919, #921 — an unconditional OMIT directive opens a block, and only what precedes
+        // it on its line is read (omitBlockReader).
         t = omitBlocks.read(rawLine, t).trim();
         if (!t) continue;
         // #920 — a conditional OMIT('terminator',expression) or COMPILE('terminator',expression)

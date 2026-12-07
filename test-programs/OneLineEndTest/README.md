@@ -8,7 +8,7 @@ Issues #916, #917, #918, #919, #920 and #921, following #915. The two source sca
 node test-programs/OneLineEndTest/run.js --clarion=<Clarion install root>
 ```
 
-Two hundred and seventy-three builds, about fourteen minutes (`--only=<regex>` runs the cases whose name matches). Run on Clarion 10 (10.0.12567) and the Clarion 12 beta (12.0.14204): every case gives the same result on both.
+Two hundred and seventy-six builds, about fourteen minutes (`--only=<regex>` runs the cases whose name matches). Run on Clarion 10 (10.0.12567) and the Clarion 12 beta (12.0.14204): every case gives the same result on both.
 
 Each case puts a method and a procedure after the line it asks about, so a structure left open, or closed too early, breaks the build. Most cases come with a twin that must fail (the class END left out, or one END too many), which is what shows how many structures the line closed.
 
@@ -176,6 +176,7 @@ Asked before making both scanners leave such a block out wherever it is. The blo
 - **The line rules are the same as inside a MAP.** The rest of the directive's own line is omitted (`OMIT('***');NoSuchVar = 1` builds); a statement before the directive on its line is compiled (`Count = 5;OMIT('***')`); the whole terminator line is omitted (`NoSuchVar = 1 ! ***`); `OMIT('***') ! ***` is a block of that line alone. `omit('***')` in lower case is the same directive.
 - **A block that is never ended is refused** (`OMIT not terminated: ***`), in the data section and after the last procedure.
 - **The directive may start at column 0. After a label it is refused** (`Skip OMIT('***')`: `OMIT misplaced`).
+- **A conditional block's terminator counts inside an OMIT block nested in it.** In a MAP, `COMPILE('+++',_Yes_)`, then `OMIT('***')`, a line of prose holding `+++`, `***` and a prototype: the COMPILE block ends at the omitted line, the OMIT block runs on to its `***`, and the prototype is declared. A `+++` line after it has no block to end and is refused. With the condition false the OMIT directive is not read, and the `***` line is refused. Run on Clarion 10 only. `scanSourceForProcedures` does the same: it stops following the conditional block at the omitted line.
 
 **What the scanners do.** Until #921 `scanSourceForDeclarations` read every line of such a block, and `scanSourceForProcedures` every line of one outside a MAP. Both now read their lines through one reader (`omitBlockReader`), which leaves the block out wherever it is: from the directive, with the rest of its line, to the first line that holds the terminator, with that whole line. What precedes the directive on its line is still read. Inside a MAP nothing changes from #919.
 

@@ -26,7 +26,7 @@ suite('scanSourceForDeclarations: an unconditional OMIT block (#921)', () => {
         assert.deepStrictEqual(found(['  PROGRAM', '  MAP', '  END', OMIT, 'This file is old', STARS, '  CODE']), []);
     });
 
-    for (const directive of ["OMIT('***')", "  omit('***')", "  OMIT( '***' )"]) {
+    for (const directive of ["OMIT('***')", "  omit('***')", "  oMiT('***')", "  OMIT( '***' )"]) {
         test(`the directive written ${directive.trim()}${directive.startsWith(' ') ? '' : ' at column 0'}`, () => {
             assert.deepStrictEqual(found(['  PROGRAM', directive, 'This file is old', STARS, ...REAL]), ['Real GROUP']);
         });

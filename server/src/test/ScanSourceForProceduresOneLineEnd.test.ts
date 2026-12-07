@@ -1327,6 +1327,25 @@ suite('scanSourceForProcedures: a prototype line that also closes its MAP or MOD
             ['  MAP', directive, ' The first line.', ' The second line.', '', ' The third.', STARS, PROTO, OTHER, LOCAL, END], ['Helper', 'Other', 'Local']);
     }
 
+    // #921 — an unconditional OMIT block inside a conditional block, whose omitted text holds
+    // the conditional block's terminator. Compiled on Clarion 10 (test-programs/
+    // OneLineEndTest, mapCompileOmitHoldsTerminator): with the condition true the COMPILE
+    // block ends at that omitted line, the OMIT block runs on to its `***`, and the
+    // prototypes after it are declared; a `+++` line after it is refused. With the condition
+    // false the source is refused. The scan does the same: it stops following the
+    // conditional block at the omitted line, so the lines after the OMIT block are lines of
+    // the MAP, where a prototype can be as little as `Bare.`.
+    readsMap("an OMIT block in a conditional block, its omitted text holding that block's terminator",
+        ['  MAP', "    COMPILE('+++',_Flag_)", OMIT, ' Prose with +++ in it, ending in a period.', STARS, PROTO, OTHER, LOCAL, END], ['Helper', 'Other', 'Local']);
+    test("after such an OMIT block the conditional block is over: Bare. closes the MAP", () => {
+        // Inside a conditional block `Bare.` is read as prose and closes nothing (the LIMIT
+        // below). Here it is a line of the MAP: the bodies after it are bodies. A prototype
+        // with no parameter list and no keyword is not indexed, as it never was.
+        const src = ['  PROGRAM', '  MAP', "    COMPILE('+++',_Flag_)", OMIT, ' Prose with +++ in it.', STARS, LOCAL, '      Bare.', ...CODE_AFTER];
+        assert.deepStrictEqual(scan(src).map(p => `${p.name}@${p.line}`), ['Local@6', 'Local@12', 'Holder.Run@16']);
+        assert.deepStrictEqual(scan(src, true).map(p => `${p.name}@${p.line}`), ['Local@12', 'Holder.Run@16']);
+    });
+
     for (const directive of ["    OMIT('***',_Flag_)", "    COMPILE('***',_Flag_)"]) {
         test(`${flat(directive)}: prose ending in a period, the MAP is read to its END`, () => {
             // The KNOWN LIMIT test of #919, with the values it said the scan should give.
@@ -1690,9 +1709,15 @@ suite('scanSourceForProcedures: an unconditional OMIT block outside a MAP (#921)
         assert.deepStrictEqual(found(src, true), ['First@1', 'Real@7']);
     });
 
+    test("the directive in mixed case opens a block: oMiT('***')", () => {
+        const src = [MEMBER, "  oMiT('***')", 'Old                 PROCEDURE()', STARS, 'Real                PROCEDURE()', '  CODE'];
+        assert.deepStrictEqual(found(src), ['Real@4']);
+        assert.deepStrictEqual(found(src, true), ['Real@4']);
+    });
+
     test('a block that is never ended runs to the end of the file', () => {
         // Not source that builds (OMIT not terminated): nothing after the directive is read.
-        const src = [MEMBER, 'First               PROCEDURE()', '  CODE', OMIT, 'Old                 PROCEDURE()', '  CODE'];
+        const src = [MEMBER,'First               PROCEDURE()', '  CODE', OMIT, 'Old                 PROCEDURE()', '  CODE'];
         assert.deepStrictEqual(found(src), ['First@1']);
         assert.deepStrictEqual(found(src, true), ['First@1']);
     });

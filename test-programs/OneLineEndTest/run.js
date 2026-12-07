@@ -395,7 +395,10 @@ const CASES = [
     ['omitAcrossProceduresOnlyOne', '... control: without the Helper after the block there is none', false, twoProcedures(['  Mine = 2'], { helperAfter: false })],
     ['omitUnterminatedData', 'a block in the data section that is never ended', false, program([OMIT, 'This file is old'])],
     ['omitUnterminatedAtEnd', 'a block after the last procedure that is never ended', false, [...program(), OMIT, 'This file is old']],
-    ['omitColumnZero', "the directive at column 0: OMIT('***')", true, program(["OMIT('***')", 'This file is old', STARS])],
+    ['mapCompileOmitHoldsTerminator', "an OMIT('***') block inside a COMPILE('+++',_Yes_) block in a MAP, its omitted text holding +++: the COMPILE block ends at that omitted line, the OMIT block runs on to its ***, and the prototype after it is declared", true, withYes(inMap(["    COMPILE('+++',_Yes_)", "    OMIT('***')", ' Prose with +++ in it, ending in a period.', '    ***', PROTO, LOCAL, END]))],
+    ['mapCompileOmitHoldsTerminatorStars', '... control: a +++ line after the OMIT block has no block to end, and is refused', false, withYes(inMap(["    COMPILE('+++',_Yes_)", "    OMIT('***')", ' Prose with +++ in it, ending in a period.', '    ***', PROTO, '    +++', LOCAL, END]))],
+    ['mapCompileOmitHoldsTerminatorFalse', '... control: with the condition false the OMIT directive is not read, and the *** after the omitted line is refused', false, inMap(["    COMPILE('+++',_NoSuchSwitch_)", "    OMIT('***')", ' Prose with +++ in it, ending in a period.', '    ***', PROTO, LOCAL, END])],
+    ['omitColumnZero',"the directive at column 0: OMIT('***')", true, program(["OMIT('***')", 'This file is old', STARS])],
     ['omitLabelled', "control: the directive after a label is refused: Skip OMIT('***')", false,program(["Skip     OMIT('***')", 'This file is old', STARS])],
 
     // #919 — a MODULE or a MAP that opens and closes on one line.
