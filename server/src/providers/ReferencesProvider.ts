@@ -621,8 +621,10 @@ export class ReferencesProvider {
         const symbolInfo = await this.mapDeclarationOfImplementation(foundSymbol, document, tokens);
 
         const searchWord = symbolInfo.token.value;
-        const filesToSearch = this.getFilesToSearch(symbolInfo, document, crossProjectDll);
-        this.trace({ route: 'plain-symbol', word, scope: symbolInfo.scope.type, files: filesToSearch.length });
+        // #923: files searched on reach alone; their hits are checked against the declaration.
+        const gainedFiles = new Set<string>();
+        const filesToSearch = this.getFilesToSearch(symbolInfo, document, crossProjectDll, gainedFiles);
+        this.trace({ route: 'plain-symbol', word, scope: symbolInfo.scope.type, files: filesToSearch.length, files_on_reach: gainedFiles.size });
 
         // Build OverloadFilter for procedure / method declarations to distinguish
         // overloads (fe254d6f). When the cursor is on an overloaded procedure decl,
@@ -676,7 +678,12 @@ export class ReferencesProvider {
         for (const fileUri of filesToSearch) {
             if (await this.yieldIfNeeded(ycPlain++, token)) return null;
             if (!refIdxPlain.mayContain(fileUri, searchWord)) continue;
-            const fileLocations = this.findReferencesInFile(fileUri, searchWord, symbolInfo, context.includeDeclaration, fieldPrefixes, isClassLabelDecl, overloadFilter, document);
+            let fileLocations: Location[] | null = this.findReferencesInFile(fileUri, searchWord, symbolInfo, context.includeDeclaration, fieldPrefixes, isClassLabelDecl, overloadFilter, document);
+            if (gainedFiles.has(ReferencesProvider.searchSetKey(fileUri))) {
+                fileLocations = await this.keepHitsOfDeclaration(fileLocations, fileUri, searchWord,
+                    { uri: symbolInfo.location.uri, line: symbolInfo.location.line }, document, token);
+                if (fileLocations === null) return null;
+            }
             locations.push(...fileLocations);
         }
 
@@ -3492,7 +3499,182 @@ export class ReferencesProvider {
         return added;
     }
 
-    private getFilesToSearch(symbolInfo: SymbolInfo, currentDocument: TextDocument, crossProjectDll: boolean = true): string[] {
+    /** The key a search-set file is compared by: one file has several URI spellings. */
+    private static searchSetKey(uri: string): string {
+        return decodeURIComponent(uri).replace(/\\/g, '/').toLowerCase();
+    }
+
+    private static projectSourceUris(project: { path: string; sourceFiles: { relativePath: string }[] }): string[] {
+        return (project.sourceFiles ?? []).filter(sf => sf?.relativePath).map(sf => {
+            const fullPath = path.isAbsolute(sf.relativePath) ? sf.relativePath : path.join(project.path, sf.relativePath);
+            return `file:///${fullPath.replace(/\\/g, '/')}`;
+        });
+    }
+
+    /**
+     * #602, #923 — a procedure declared at program level (its declaring file is not a MEMBER
+     * module) is callable from every module of every program that sees the declaration, so
+     * `files` (the declaring file, its MODULE targets, its includers) is widened to them:
+     *   - a solution: the project that owns the declaring file, else the project of EVERY
+     *     program that includes it (a library header two programs include);
+     *   - a solution, and nothing owns or includes the declaring file (the procedure index
+     *     answered for a header the file graph does not know): every project;
+     *   - no solution: the files connected to the request's document and the declaration.
+     * A file this adds beyond the first owning project is recorded in `gained`: the name was
+     * matched there on reach alone, so the caller keeps a hit only when it resolves to this
+     * declaration (keepHitsOfDeclaration). Returns what it widened to, for the log.
+     */
+    private widenToProgramCallers(symbolInfo: SymbolInfo, currentDocument: TextDocument, files: string[], gained?: Set<string>): string | null {
+        const solutionManager = SolutionManager.getInstance();
+        const graph = FileRelationshipGraph.getInstance();
+        const declUri = symbolInfo.location.uri;
+        const declPath = decodeURIComponent(declUri.replace(/^file:\/\/\//i, '')).replace(/\//g, '\\');
+        const have = new Set(files.map(ReferencesProvider.searchSetKey));
+        const add = (uri: string, unproven: boolean) => {
+            const key = ReferencesProvider.searchSetKey(uri);
+            if (have.has(key)) return;
+            have.add(key);
+            files.push(uri);
+            if (unproven) gained?.add(key);
+        };
+
+        // A header the graph has no node for gave no MODULE edge above: read the target off
+        // the declaration's own MODULE block, so the body is searched.
+        if (!graph.isBuilt || !graph.getForwardEdges(declPath.replace(/\\/g, '/').toLowerCase()).some(e => e.type === 'MODULE')) {
+            const moduleRef = this.getTokensForUri(declUri).find(t =>
+                t.line === symbolInfo.location.line &&
+                t.parent?.type === TokenType.Structure &&
+                t.parent.value.toUpperCase() === 'MODULE' &&
+                t.parent.referencedFile !== undefined)?.parent?.referencedFile;
+            if (moduleRef && !/\.(dll|lib)$/i.test(moduleRef)) {
+                const target = this.resolveModuleFile(moduleRef, declUri);
+                if (target) add(target, false);
+            }
+        }
+
+        const projects = solutionManager?.solution?.projects;
+        if (!solutionManager || !projects?.length) {
+            for (const uri of this.getNoSolutionConnectedFiles(new Set([currentDocument.uri, declUri]), currentDocument)) {
+                add(uri, true);
+            }
+            return 'the files connected to it (no solution)';
+        }
+
+        // #894: the full path, not the file name.
+        const owners: (typeof projects[number])[] = [];
+        const owner = solutionManager.findProjectForFile?.(declPath);
+        if (owner) {
+            owners.push(owner);
+        } else if (graph.isBuilt) {
+            // A MAP in an .inc the PROGRAM INCLUDEs is the PROGRAM's MAP too, but the .inc is
+            // rarely a project source file.
+            for (const programFile of graph.getIncludingProgramFiles(declPath)) {
+                const project = solutionManager.findProjectForFile?.(programFile.replace(/\//g, '\\'));
+                if (project && !owners.includes(project)) owners.push(project);
+            }
+        }
+        if (owners.length > 0) {
+            owners.forEach((project, i) => {
+                for (const uri of ReferencesProvider.projectSourceUris(project)) add(uri, i > 0);
+            });
+            return owners.map(p => `project "${p.name}"`).join(', ');
+        }
+        if (!graph.isBuilt || graph.getIncludingFiles(declPath).length > 0) return null; // included by modules only: theirs (#322)
+        for (const project of projects) {
+            for (const uri of ReferencesProvider.projectSourceUris(project)) add(uri, true);
+        }
+        return 'every project (nothing owns or includes the declaring file)';
+    }
+
+    /**
+     * #923 — the file the request came from is always searched: the occurrence under the
+     * cursor is a use of the symbol by construction. With `withProject`, and only when the
+     * document was missing, so are the other sources of its project. All of it is `gained`.
+     */
+    private addRequestDocument(files: string[], currentDocument: TextDocument, gained?: Set<string>, withProject: boolean = false): void {
+        const have = new Set(files.map(ReferencesProvider.searchSetKey));
+        const docKey = ReferencesProvider.searchSetKey(currentDocument.uri);
+        if (have.has(docKey)) return;
+        files.push(currentDocument.uri);
+        gained?.add(docKey);
+        if (!withProject) return;
+        const docPath = decodeURIComponent(currentDocument.uri.replace(/^file:\/\/\//i, '')).replace(/\//g, '\\');
+        const project = SolutionManager.getInstance()?.findProjectForFile?.(docPath);
+        if (!project) return;
+        have.add(docKey);
+        for (const uri of ReferencesProvider.projectSourceUris(project)) {
+            const key = ReferencesProvider.searchSetKey(uri);
+            if (have.has(key)) continue;
+            have.add(key);
+            files.push(uri);
+            gained?.add(key);
+        }
+    }
+
+    /**
+     * #923 — the hits of one file that widenToProgramCallers added on reach alone: keep a hit
+     * that resolves to the declaration searched for, or to nothing (rename must not miss a
+     * use); drop one that resolves elsewhere (a local or a field of that name, another
+     * project's procedure of that name: #483, #364). Null when the search is cancelled.
+     */
+    private async keepHitsOfDeclaration(
+        locations: Location[],
+        fileUri: string,
+        word: string,
+        target: { uri: string; line: number },
+        cursorDocument: TextDocument,
+        token?: CancellationToken
+    ): Promise<Location[] | null> {
+        if (locations.length === 0) return locations;
+        const targetKey = ReferencesProvider.searchSetKey(target.uri);
+        const isCursorFile = ReferencesProvider.searchSetKey(fileUri) === ReferencesProvider.searchSetKey(cursorDocument.uri);
+        const text = isCursorFile ? cursorDocument.getText() : this.tokenCache.getDocumentText(fileUri) ?? this.readFileTextForUri(fileUri);
+        if (text === null) return locations;
+        const doc = isCursorFile ? cursorDocument : TextDocument.create(fileUri, 'clarion', 1, text);
+        const tokens = this.tokenCache.getTokensByUri(doc.uri) ?? this.tokenCache.getTokens(doc);
+        const isTarget = (resolved: SymbolInfo | null) => !resolved ||
+            (ReferencesProvider.searchSetKey(resolved.location.uri) === targetKey && resolved.location.line === target.line);
+        const resolveAt = async (position: { line: number; character: number }): Promise<boolean> => {
+            try {
+                const found = await this.symbolFinder.findSymbol(word, doc, position);
+                return isTarget(found ? await this.mapDeclarationOfImplementation(found, doc, tokens) : null);
+            } catch {
+                return true;
+            }
+        };
+        // A plain name resolves the same way throughout a file once the enclosing routine and
+        // procedure hold no parameter or local of that name: those are looked up per hit, in
+        // the document, and the file's own answer once (twice: code inside a procedure and code
+        // outside any are different lookups). A name with a colon can also be shadowed late, by
+        // the word after its colon, so it is resolved once per enclosing scope instead.
+        const colon = word.includes(':');
+        const verdicts = new Map<Token | string, boolean>();
+        const kept: Location[] = [];
+        let steps = 0;
+        for (const loc of locations) {
+            const scope = TokenHelper.getInnermostScopeAtLine(tokens, loc.range.start.line);
+            if (!colon && scope) {
+                const shadow = (scope.subType === TokenType.Routine ? this.symbolFinder.findRoutineLocalVariable(word, tokens, scope, doc) : null)
+                    ?? this.symbolFinder.findParameter(word, doc, scope)
+                    ?? this.symbolFinder.findLocalVariable(word, tokens, scope, doc, undefined, loc.range.start.line);
+                if (shadow) {
+                    if (isTarget(shadow)) kept.push(loc);
+                    continue;
+                }
+            }
+            const memoKey = colon && scope ? scope : scope ? 'scoped' : 'unscoped';
+            let verdict = verdicts.get(memoKey);
+            if (verdict === undefined) {
+                if (await this.yieldIfNeeded(steps++, token)) return null;
+                verdict = await resolveAt(loc.range.start);
+                verdicts.set(memoKey, verdict);
+            }
+            if (verdict) kept.push(loc);
+        }
+        return kept;
+    }
+
+    private getFilesToSearch(symbolInfo: SymbolInfo, currentDocument: TextDocument, crossProjectDll: boolean = true, gained?: Set<string>): string[] {
         const scopeType = symbolInfo.scope.type;
         const solutionManager = SolutionManager.getInstance();
         const graph = FileRelationshipGraph.getInstance();
@@ -3575,6 +3757,7 @@ export class ReferencesProvider {
                     const word330 = symbolInfo.searchWord ?? symbolInfo.originalWord ?? symbolInfo.token.value;
                     const defining330 = this.resolveDllDefiningProject(symbolInfo.location.uri, symbolInfo.location.line);
                     if (defining330 && this.expandDllExportFamily(word330, defining330, implFiles)) {
+                        this.addRequestDocument(implFiles, currentDocument, gained);
                         logger.test(`[FAR] Scope="module" (MAP procedure) → #330 DLL-export family, ${implFiles.length} file(s)`);
                         return implFiles;
                     }
@@ -3596,31 +3779,15 @@ export class ReferencesProvider {
                 // including modules that project enumeration alone would miss, and the #330 family
                 // above still returns early on its own terms.
                 if (!this.isMemberFile(symbolInfo.location.uri)) {
-                    const declPath = decodeURIComponent(symbolInfo.location.uri.replace(/^file:\/\/\//i, '')).replace(/\//g, '\\');
-                    let program = solutionManager?.findProjectForFile?.(declPath); // #894: the full path, not the file name
-                    // A MAP in an .inc the PROGRAM INCLUDEs in its global data is the PROGRAM's MAP
-                    // too, but the .inc is rarely a project source file, so the lookup above misses
-                    // it and the search stayed at the .inc, its MODULE target and its includers.
-                    if (!program && graph.isBuilt) {
-                        for (const programFile of graph.getIncludingProgramFiles(declPath)) {
-                            program = solutionManager?.findProjectForFile?.(programFile.replace(/\//g, '\\'));
-                            if (program) break;
-                        }
-                    }
-                    if (program) {
-                        const have = new Set(implFiles.map(u => u.toLowerCase()));
-                        for (const sourceFile of program.sourceFiles) {
-                            const fullPath = path.isAbsolute(sourceFile.relativePath)
-                                ? sourceFile.relativePath
-                                : path.join(program.path, sourceFile.relativePath);
-                            const uri = `file:///${fullPath.replace(/\\/g, '/')}`;
-                            if (!have.has(uri.toLowerCase())) implFiles.push(uri);
-                        }
-                        logger.test(`[FAR] Scope="module" (MAP procedure) → declared in a PROGRAM module, widened to project "${program.name}", ${implFiles.length} file(s) (#602)`);
+                    const widened = this.widenToProgramCallers(symbolInfo, currentDocument, implFiles, gained);
+                    this.addRequestDocument(implFiles, currentDocument, gained, true);
+                    if (widened) {
+                        logger.test(`[FAR] Scope="module" (MAP procedure) → declared at program level, widened to ${widened}, ${implFiles.length} file(s) (#602, #923)`);
                         return implFiles;
                     }
                 }
 
+                this.addRequestDocument(implFiles, currentDocument, gained);
                 logger.test(`[FAR] Scope="module" (MAP procedure) → searching ${implFiles.length} file(s): declaring + MODULE targets + including modules`);
                 return implFiles;
             }
