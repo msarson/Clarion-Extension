@@ -3592,10 +3592,44 @@ export class ReferencesProvider {
             return owners.map(p => `project "${p.name}"`).join(', ');
         }
         if (!graph.isBuilt || graph.getIncludingFiles(declPath).length > 0) return null; // included by modules only: theirs (#322)
+        // #926: a PROGRAM no project owns. Its MAP is its own: another program reaches a
+        // procedure of that name only through its own declaration, which is another procedure.
+        const ownFiles = this.unownedProgramFiles(declUri);
+        if (ownFiles) {
+            for (const uri of ownFiles) add(uri, true);
+            return 'the files of its program (no project owns it)';
+        }
         for (const project of projects) {
             for (const uri of ReferencesProvider.projectSourceUris(project)) add(uri, true);
         }
         return 'every project (nothing owns or includes the declaring file)';
+    }
+
+    /**
+     * #926 — the files of a PROGRAM source that no project of the solution owns, or null when
+     * `declUri` is not a PROGRAM source: the file, the MODULE targets its own MAP names (the
+     * file graph is built from the projects' files and rarely knows this program), and what
+     * the graph does know of it (its MEMBER modules, its MODULE and INCLUDE targets).
+     */
+    private unownedProgramFiles(declUri: string): string[] | null {
+        const tokens = this.getTokensForUri(declUri);
+        if (!tokens.some(t => t.type === TokenType.ClarionDocument && t.value.toUpperCase() === 'PROGRAM')) return null;
+        const files = [declUri];
+        for (const t of tokens) {
+            if (t.type !== TokenType.Structure || t.value.toUpperCase() !== 'MODULE' || !t.referencedFile) continue;
+            if (/\.(dll|lib)$/i.test(t.referencedFile)) continue;
+            const target = this.resolveModuleFile(t.referencedFile, declUri);
+            if (target) files.push(target);
+        }
+        const graph = FileRelationshipGraph.getInstance();
+        if (graph.isBuilt) {
+            const declPath = decodeURIComponent(declUri.replace(/^file:\/\/\//i, '')).replace(/\//g, '\\');
+            for (const member of graph.getMemberFiles(declPath)) files.push(`file:///${member}`);
+            for (const edge of graph.getForwardEdges(declPath)) {
+                if (edge.type === 'MODULE' || edge.type === 'INCLUDE') files.push(`file:///${edge.toFile}`);
+            }
+        }
+        return files;
     }
 
     /**

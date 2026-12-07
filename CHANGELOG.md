@@ -45,6 +45,10 @@ All notable changes to the Clarion Extension are documented here.
 
 - **Introduce EQUATE sees a `|` continuation that is followed by a comment.** On a continuation line of a data declaration, the EQUATE went between the declaration's lines instead of before its first line when the line above ended `| ! note`. [#905](https://github.com/msarson/Clarion-Extension/issues/905)
 
+#### Performance
+
+- **Find All References on a procedure of a program outside the solution searches that program only.** For a PROGRAM file that no project of the loaded solution lists, the search read every project's files to find a list that never left the program. [#926](https://github.com/msarson/Clarion-Extension/issues/926)
+
 ---
 
 ### [1.0.11] - 2026-11-26
