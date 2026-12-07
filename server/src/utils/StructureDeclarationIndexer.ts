@@ -60,7 +60,8 @@ const perfLogger = LoggerManager.getLogger('StructureDeclarationIndexer.Perf', '
 // line, and the procedures before that line were missing from the cached `procs`.
 // v13 (#917): both scans count every terminator that ends a one-line structure (`END.`, `END END`, `. END`).
 // v14 (#918): both scans count the terminators that end a member line too (`X LONG END`, `Run PROCEDURE() END`).
-const DISK_CACHE_VERSION = 14;
+// v15 (#919): scanSourceForProcedures counts the terminators that end a line inside a MAP or MODULE (`Helper PROCEDURE() END`, `MODULE('x') END`).
+const DISK_CACHE_VERSION = 15;
 
 interface SdiDiskCacheEntry {
     mtimeMs: number;
@@ -578,13 +579,18 @@ export function scanSourceForProcedures(
 
         // --- MAP/MODULE structure tracking -------------------------------------
         // Close first so a MAP/MODULE that ends on the same conceptual line pops.
-        if (mapDepth > 0 && (END_PATTERN.test(t) || t === '.')) {
-            mapDepth--;
+        // #919 — the compiler closes one level for each terminator in the run that ends a
+        // line here, as it does for a structure (test-programs/OneLineEndTest): `END END`,
+        // `END.` and `..` on a line of their own close the MODULE and its MAP. A line that
+        // starts with END closes at least one, as it always did. Never below zero.
+        if (mapDepth > 0 && (END_PATTERN.test(t) || PERIODS_ONLY_PATTERN.test(t))) {
+            mapDepth = Math.max(0, mapDepth - Math.max(1, sameLineCloses(t)));
             continue;
         }
         // A MODULE('...') opens a prototype context (with or without an enclosing MAP).
+        // #919 — and may close on the same line: `MODULE('x') END`, `MODULE('x') END END`.
         if (MODULE_OPEN_PATTERN.test(t)) {
-            mapDepth++;
+            mapDepth = Math.max(0, mapDepth + 1 - sameLineCloses(t));
             continue;
         }
         // A MAP structure (bare `MAP` or `Label MAP`) opens a prototype context.
@@ -650,6 +656,16 @@ export function scanSourceForProcedures(
             let closes = sameLineCloses(t);
             while (closes-- > 0 && structureStack.length > 0) structureStack.pop();
         }
+        // #919 — the same for a line inside a MAP or MODULE: a prototype (or the last line
+        // of one continued with `|`) that ends in a run of terminators closes a level for
+        // each, after the line itself. `Helper PROCEDURE(LONG) END` as the last prototype of
+        // a MODULE closes the MODULE, `END END` the MODULE and the MAP. Left uncounted, the
+        // MAP stayed open until the next line of code starting with END: procedure bodies
+        // were dropped as prototypes, calls were read as prototypes, and a class after the
+        // MAP lost its END to the counter. `inMapOrModule` is the snapshot that classifies
+        // THIS line.
+        const inMapOrModule = mapDepth > 0;
+        if (inMapOrModule) mapDepth = Math.max(0, mapDepth - sameLineCloses(t));
 
         // --- Column-0 explicit form: `Name PROCEDURE/FUNCTION ...` --------------
         // Global implementations and `Class.Method` bodies live at column 0 — but
@@ -657,7 +673,7 @@ export function scanSourceForProcedures(
         // (unindented style), which must NOT be indexed as bare global names.
         // #909 — inside a MAP/MODULE the same form is a prototype, which an
         // implementations-only scan leaves out.
-        if (atColumnZero && !inClassOrInterface && !(options.implementationsOnly && mapDepth > 0)) {
+        if (atColumnZero && !inClassOrInterface && !(options.implementationsOnly && inMapOrModule)) {
             const m = (options.implementationsOnly ? IMPLEMENTATION_PATTERN : PROCEDURE_PATTERN).exec(t);
             if (m) {
                 const name = m[1];
@@ -683,7 +699,7 @@ export function scanSourceForProcedures(
         // Inside a prototype context, `Name(...)` (keyword-less) or an indented
         // `Name PROCEDURE/FUNCTION` is a declaration. Exclude directives/structure
         // keywords that also take a `(` (INCLUDE, MODULE, GROUP, …).
-        if (mapDepth > 0 && !options.implementationsOnly) {
+        if (inMapOrModule && !options.implementationsOnly) {
             const sh = SHORTHAND_PROTO_PATTERN.exec(t);
             if (sh && !PROC_CONTEXT_EXCLUDE.has(sh[1].toUpperCase())) {
                 results.push({

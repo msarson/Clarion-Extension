@@ -81,22 +81,22 @@ The same run of terminators after a prototype in a MAP or in a MODULE, and after
 
 `scanSourceForProcedures` tracks MAP and MODULE with a depth counter of its own, not with the structure stack. What it takes off that counter:
 
-| the line | compiler closes | scanner |
-|---|---|---|
-| `END` or `.` on a line of its own | 1 | 1 |
-| `END END`, `END.` on a line of their own | 2 | 1 |
-| `..` on a line of its own | 2 | 0 |
-| a prototype ending in `END`, `.` or `;END` | 1 | 0 |
-| a prototype ending in `END END` or `END.` | 2 | 0 |
-| a continuation line of a prototype ending in `END` | 1 | 0 |
-| a prototype ending in `! END` or `NAME('END')` | 0 | 0 |
-| `MODULE('x') END`, `MODULE('x').` (opens one) | 1 | 0 |
-| `MODULE('x') END END` (opens one) | 2 | 0 |
-| `MAP END`, `MAP.`, `MAP;Local();END` | opens one, closes it | not read as a MAP |
+| the line | compiler closes | scanner, before #919 | scanner, since #919 |
+|---|---|---|---|
+| `END` or `.` on a line of its own | 1 | 1 | 1 |
+| `END END`, `END.` on a line of their own | 2 | 1 | 2 |
+| `..` on a line of its own | 2 | 0 | 2 |
+| a prototype ending in `END`, `.` or `;END` | 1 | 0 | 1 |
+| a prototype ending in `END END` or `END.` | 2 | 0 | 2 |
+| a continuation line of a prototype ending in `END` | 1 | 0 | 1 |
+| a prototype ending in `! END` or `NAME('END')` | 0 | 0 | 0 |
+| `MODULE('x') END`, `MODULE('x').` (opens one) | 1 | 0 | 1 |
+| `MODULE('x') END END` (opens one) | 2 | 0 | 2 |
+| `MAP END`, `MAP.`, `MAP;Local();END` | opens one, closes it | not read as a MAP | not read as a MAP |
 
-The counter goes down only on a line that starts with END or is a single period. A MAP or MODULE closed by any other line stays open in the scanner until the next line of code that starts with END, the END of an IF, LOOP or CASE. Until then the implementations-only scan drops every procedure body as a prototype, the default scan reads each indented `Name(...)` statement as a prototype, and a class declared after the MAP loses its END to the counter and stays open.
+Before #919 the counter went down only on a line that starts with END or is a single period. A MAP or MODULE closed by any other line stayed open in the scanner until the next line of code that starts with END, the END of an IF, LOOP or CASE. Until then the implementations-only scan dropped every procedure body as a prototype, the default scan read each indented `Name(...)` statement as a prototype, and a class declared after the MAP lost its END to the counter and stayed open. A line read inside a MAP or MODULE now goes through `sameLineCloses`, as a header and a member line do.
 
-A MAP that opens and closes on one line is not read as a MAP (the scanner wants MAP alone on its line), so its depth is right either way; the prototype in `MAP;Local();END` is not indexed, nor the one in `MODULE('x');Helper(LONG);END`. `scanSourceForDeclarations` does not track MAP or MODULE: a MAP cannot be inside a structure it keeps on its stack, so that stack is empty there and a prototype line takes nothing off it.
+A MAP that opens and closes on one line was never read as a MAP (the scanner wants MAP alone on its line), so its depth is right either way; the prototype in `MAP;Local();END` is not indexed, nor the one in `MODULE('x');Helper(LONG);END`. `scanSourceForDeclarations` does not track MAP or MODULE: a MAP cannot be inside a structure it keeps on its stack, so that stack is empty there and a prototype line takes nothing off it.
 
 ## What the scanners count on a header line
 
