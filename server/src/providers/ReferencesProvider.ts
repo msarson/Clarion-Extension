@@ -616,7 +616,8 @@ export class ReferencesProvider {
         }
 
         // Plain symbol path
-        const foundSymbol = await this.symbolFinder.findSymbol(word, document, position)
+        const foundSymbol = await this.procedureWhereUsedAsOne(
+            await this.symbolFinder.findSymbol(word, document, position), word, document, tokens, position, token)
             ?? await this.findMapPrototype(word, document, tokens, token);
         if (!foundSymbol) {
             if (token?.isCancellationRequested) return null;
@@ -3820,7 +3821,8 @@ export class ReferencesProvider {
         };
         const resolveAt = async (position: { line: number; character: number }): Promise<boolean> => {
             try {
-                const found = await this.symbolFinder.findSymbol(word, doc, position)
+                const found = await this.procedureWhereUsedAsOne(
+                    await this.symbolFinder.findSymbol(word, doc, position), word, doc, tokens, position, token)
                     ?? await this.findMapPrototype(word, doc, tokens, token);
                 return judge(found ? await this.mapDeclarationOfImplementation(found, doc, tokens) : null);
             } catch {
@@ -3890,6 +3892,30 @@ export class ReferencesProvider {
             (t.subType === TokenType.GlobalProcedure || t.subType === TokenType.MethodImplementation));
         return tokens.some(t => TokenHelper.isProcedureOrFunction(t) && t.subType === TokenType.MapProcedure &&
             t.label?.toLowerCase() === wordLower && (!firstBody || t.line < firstBody.line));
+    }
+
+    /**
+     * #925 — what the symbol lookup found at `position`, or the procedure of that name when it
+     * found data there and the occurrence is the procedure's: used as only a procedure can be
+     * (usedAsProcedure), the label of a PROCEDURE or FUNCTION line, or the name on a prototype
+     * line written without the keyword. Beside module or global data of that name, a
+     * prototype written `Name(params)` has no label at column 0, and the lookup answers the
+     * data wherever the cursor is. A parameter stays the parameter (one declared with a
+     * prototype's name is called as `Name(...)`); so does the data when the MAP lookup
+     * places no procedure of that name.
+     */
+    private async procedureWhereUsedAsOne(found: SymbolInfo | null, word: string, document: TextDocument, tokens: Token[],
+        position: { line: number; character: number }, cancel?: CancellationToken): Promise<SymbolInfo | null> {
+        if (!found || found.type === 'PROCEDURE' || found.type === 'FUNCTION' || found.scope.type === 'parameter' || word.includes(':')) return found;
+        const range = TokenHelper.getWordRangeAtPosition(document, position);
+        if (!range) return found;
+        const after = document.getText({ start: range.end, end: { line: position.line + 1, character: 0 } });
+        const wordLower = word.toLowerCase();
+        const isProcedures = /^\s+(PROCEDURE|FUNCTION)\b/i.test(after) ||
+            tokens.some(t => t.line === position.line && t.type === TokenType.Function && t.value.toLowerCase() === wordLower) ||
+            // A word at column 0 is a label being declared, never a call.
+            (range.start.character > 0 && this.usedAsProcedure(document, Location.create(document.uri, range)));
+        return isProcedures ? (await this.findMapPrototype(word, document, tokens, cancel)) ?? found : found;
     }
 
     /**
