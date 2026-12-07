@@ -424,8 +424,8 @@ suite('ProjectContentsIndex: classes local to a procedure (#909)', () => {
         await new ProjectContentsIndex(cacheDir).getContentsForFiles('P', [file]);
         const cacheFile = path.join(cacheDir, fs.readdirSync(cacheDir)[0]);
         const cached = JSON.parse(fs.readFileSync(cacheFile, 'utf8'));
-        assert.strictEqual(cached.version, 7, 'every terminator that ends a one-line structure is counted (#917)');
-        fs.writeFileSync(cacheFile, JSON.stringify({ ...cached, version: 6 }));
+        assert.strictEqual(cached.version, 8, 'the terminators that end a member line are counted (#918)');
+        fs.writeFileSync(cacheFile, JSON.stringify({ ...cached, version: 7 }));
 
         const next = new ProjectContentsIndex(cacheDir);
         await next.getContentsForFiles('P', [file]);

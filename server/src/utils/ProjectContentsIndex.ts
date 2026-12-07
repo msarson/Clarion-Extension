@@ -38,7 +38,8 @@ const perfLogger = LoggerManager.getLogger('ProjectContentsIndex.Perf', 'perf');
 // or period line it hid the bodies after its class, and a local class declared in that
 // stretch was listed as module-level.
 // v7 (#917): the scan counts every terminator that ends a one-line structure (`END.`, `END END`, `. END`).
-const CACHE_VERSION = 7;
+// v8 (#918): the scan counts the terminators that end a member line too (`X LONG END`, `Run PROCEDURE() END`).
+const CACHE_VERSION = 8;
 /** The cache family: `%TEMP%\clarion-extension-projectcontents` (SourceText lists it as source-derived). */
 export const PROJECT_CONTENTS_CACHE_FAMILY = 'projectcontents';
 const BATCH_SIZE = 64;

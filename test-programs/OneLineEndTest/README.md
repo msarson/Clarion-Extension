@@ -36,19 +36,19 @@ The same run of terminators after a member, a field or a prototype, instead of a
 - **END in a comment or in a string closes nothing** on a member line either: after `X LONG ! END` or `X LONG,NAME('END')` the GROUP needs its own END.
 - **A header continued with `|` is closed by the terminators that end its last line.** `Inner GROUP(PointType), |` then `PRE(Inn) END` closes the GROUP, `PRE(Inn).` does the same, and `PRE(Inn) END.` closes the GROUP and the class. A continuation line with no terminator leaves the GROUP open. A field continued with `|` is the same: `X LONG, |` then `NAME('x') END` closes the GROUP.
 
-| the member or continuation line ends with | compiler closes | scanners, before #918 |
-|---|---|---|
-| `.` | 1 | 1 |
-| `END` | 1 | 0 |
-| `;END` | 1 | 0 |
-| `.;` | 1 | 0 |
-| `END.` | 2 | 1 |
-| `END END` | 2 | 0 |
-| `PRE(Inn) END` on a continuation line | 1 | 0 |
-| `PRE(Inn).` on a continuation line | 1 | 1 |
-| `PRE(Inn) END.` on a continuation line | 2 | 1 |
+| the member or continuation line ends with | compiler closes | scanners, before #918 | scanners, since #918 |
+|---|---|---|---|
+| `.` | 1 | 1 | 1 |
+| `END` | 1 | 0 | 1 |
+| `;END` | 1 | 0 | 1 |
+| `.;` | 1 | 0 | 1 |
+| `END.` | 2 | 1 | 2 |
+| `END END` | 2 | 0 | 2 |
+| `PRE(Inn) END` on a continuation line | 1 | 0 | 1 |
+| `PRE(Inn).` on a continuation line | 1 | 1 | 1 |
+| `PRE(Inn) END.` on a continuation line | 2 | 1 | 2 |
 
-A member line goes through `countTrailingTerminators`, which counts the periods that end the line and nothing else, and a continuation line is read as a member line. So the structure a member line closes with END stays open in both scanners.
+Before #918 a member line counted the periods that end it and nothing else, and a continuation line is read as a member line. So the structure a member line closed with END stayed open in both scanners. A member line now goes through `sameLineCloses` as a header does, and the one form read differently from the compiler is again `.END`: two closes to the scanners, refused by the compiler.
 
 ## What the scanners count on a header line
 

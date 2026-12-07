@@ -59,7 +59,8 @@ const perfLogger = LoggerManager.getLogger('StructureDeclarationIndexer.Perf', '
 // `Holder CLASS,TYPE END`). Left open, it kept its class open until the next END or period
 // line, and the procedures before that line were missing from the cached `procs`.
 // v13 (#917): both scans count every terminator that ends a one-line structure (`END.`, `END END`, `. END`).
-const DISK_CACHE_VERSION = 13;
+// v14 (#918): both scans count the terminators that end a member line too (`X LONG END`, `Run PROCEDURE() END`).
+const DISK_CACHE_VERSION = 14;
 
 interface SdiDiskCacheEntry {
     mtimeMs: number;
@@ -226,32 +227,27 @@ const EQUATE_PATTERN =
     /^([A-Za-z_][\w:]*)\s+EQUATE\b/i;
 const END_PATTERN =
     /^END\b/i;
-// A structure closes with a `.` terminator as often as with END — including a
-// TRAILING terminator on the last member line (`Field1 STRING(10).`) and
-// collapsed multi-closes (`. .` or `..` = two ENDs). One close per period.
-// Safe on comment-stripped lines: a period inside a string literal is always
-// followed by at least the closing quote, so it can never be line-trailing.
-// Since #917 countTrailingTerminators serves member lines only (a field, a prototype);
-// a structure header goes through sameLineCloses. A member line that ends in END or in
-// `.;` is not counted here. What the compiler does with those on a member line has not
-// been checked.
+// A structure closes with a `.` terminator as often as with END — on a line of its own
+// (`.`, or collapsed: `. .` or `..` = two ENDs; PERIODS_ONLY_PATTERN), or trailing its
+// header or its last member line (sameLineCloses).
 const PERIODS_ONLY_PATTERN = /^\.[.\s]*$/;
-const TRAILING_TERMINATORS_PATTERN = /(?:\s*\.)+\s*$/;
-function countTrailingTerminators(t: string): number {
-    const m = TRAILING_TERMINATORS_PATTERN.exec(t);
-    return m ? (m[0].match(/\./g) as RegExpMatchArray).length : 0;
-}
 /**
- * How many structures a structure header closes on its own line: `Rec GROUP,PRE(R).` or
- * `Settings GROUP(SomeType) END`. `remainder` is the header after its label and keyword, so
- * a label ending in END (`Backend GROUP`) is never read. Strings are blanked first. Shared by
- * both scanners: scanSourceForProcedures once counted only the period form, which left the
- * END form open.
+ * How many structures a line closes with the terminators that end it. After a structure
+ * header: `Rec GROUP,PRE(R).` or `Settings GROUP(SomeType) END`, where `remainder` is the
+ * header after its label and keyword, so a label ending in END (`Backend GROUP`) is never
+ * read. Strings are blanked first. Shared by both scanners: scanSourceForProcedures once
+ * counted only the period form, which left the END form open.
  *
  * #917 — one close for each terminator in the run that ends the line, as the compiler counts
  * them (test-programs/OneLineEndTest): a period or the word END, with spaces or semicolons
  * between and after. `END.`, `END END` and `. END` are two closes, `END END.` three. Nothing
  * before that run counts.
+ *
+ * #918 — the compiler counts the same run after a member (`X LONG END`, `Run PROCEDURE() END`,
+ * `X LONG END.`) and on the last line of a header continued with `|` (`PRE(Inn) END`), so a
+ * member line is passed whole. Its label cannot be the run: END must stand as a word, and a
+ * line that starts with END or is only periods is taken before this is asked. Member lines
+ * once counted their trailing periods only, which left the END forms open.
  */
 const TERMINATOR_RUN_PATTERN = /(?:(?:\.|\bEND\b)[\s;]*)+$/i;
 function sameLineCloses(remainder: string): number {
@@ -494,12 +490,13 @@ export function scanSourceForDeclarations(
             continue;
         }
 
-        // A trailing `.` on a member line closes its structure after that line.
+        // A terminator that ends a member line (`Field LONG.`, `Field LONG END`) closes its
+        // structure after that line (#918).
         if (structureStack.length > 0) {
             // A member line is body. Around an alternative header, the COMPILE/OMIT line is
             // excluded by name and the terminator line is never a column-0 label.
             if (/^[A-Za-z_]/.test(trimmed) && !/^(COMPILE|OMIT)\s*\(/i.test(t)) structureStack[structureStack.length - 1].sawBody = true;
-            let closes = countTrailingTerminators(t.replace(/'[^']*'/g, "''"));
+            let closes = sameLineCloses(t);
             while (closes-- > 0 && structureStack.length > 0) structureStack.pop();
         }
     }
@@ -634,17 +631,18 @@ export function scanSourceForProcedures(
         const inClassOrInterface = structureStack.some(
             k => k === 'CLASS' || k === 'INTERFACE'
         );
-        // A trailing `.` on a member line closes its structure AFTER the line
-        // itself — a `LastField LONG.` or `Done PROCEDURE().` line is still
+        // A terminator that ends a member line closes its structure AFTER the line
+        // itself — a `LastField LONG.` or `Done PROCEDURE() END` line is still
         // INSIDE the class it terminates, so `inClassOrInterface` above is
-        // deliberately the pre-pop snapshot used to classify THIS line.
+        // deliberately the pre-pop snapshot used to classify THIS line. #918 — END
+        // counts here as a period does, and so the last line of a `|` continuation.
         // #909 — a member prototype of the local class being read: one label per prototype.
         if (openLocalClass && atColumnZero && structureStack.length === 1) {
             const member = IMPLEMENTATION_PATTERN.exec(t);
             if (member) openLocalClass.methods.push(member[1]);
         }
         if (structureStack.length > 0) {
-            let closes = countTrailingTerminators(t);
+            let closes = sameLineCloses(t);
             while (closes-- > 0 && structureStack.length > 0) structureStack.pop();
         }
 
