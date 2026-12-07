@@ -163,6 +163,120 @@ suite('StructureDeclarationIndexer - member structures are not global types', ()
     });
 });
 
+// #917. The compiler counts every terminator in the run that ends a structure header line:
+// a period or the word END, with spaces or semicolons between (test-programs/OneLineEndTest).
+// The scan counted trailing periods, and END only as the last word, so `END.`, `END END` and
+// `. END` read as one close: as the last member of a class they left the class open, and a
+// type declared after it was taken for a member and not indexed.
+suite('StructureDeclarationIndexer - several terminators after a one-line structure (#917)', () => {
+
+    const afterType = ['AfterType     GROUP,TYPE', 'Value           LONG', '              END'];
+
+    // Each of these is two closes to the compiler.
+    const TWO_CLOSES = [
+        ' END.', ' END END', '. END', ' end.', ' End  eNd', ' END .', '.\tEND',
+        ' END;END', ' END;.', '.;END', '.;.', ' END ; END', ' END;;END',
+        ' END. ! closes the class too', ' END END !END', ",NAME('END') END.", ',PRE(MyEND) END END',
+    ];
+    for (const tail of TWO_CLOSES) {
+        test(`GROUP(SettingsType)${tail} as the last member closes the class`, () => {
+            const n = names([
+                'HolderClass   CLASS,TYPE',
+                'Run             PROCEDURE',
+                `Settings        GROUP(SettingsType)${tail}`,
+                ...afterType,
+            ].join('\n'));
+            assert.deepStrictEqual(n, ['HolderClass', 'AfterType']);
+        });
+    }
+
+    test('three terminators close three structures: END END.', () => {
+        const n = names([
+            'HolderClass   CLASS,TYPE',
+            'Run             PROCEDURE',
+            'Outer           GROUP',
+            'Settings          GROUP(SettingsType) END END.',
+            ...afterType,
+        ].join('\n'));
+        assert.deepStrictEqual(n, ['HolderClass', 'AfterType']);
+    });
+
+    test('two terminators inside a nested GROUP leave the class open for its own END', () => {
+        // Guard: Extra is still a member, so it is not indexed.
+        const n = names([
+            'HolderClass   CLASS,TYPE',
+            'Outer           GROUP',
+            'Settings          GROUP(SettingsType) END END',
+            'Extra           GROUP(ExtraType) END',
+            '              END',
+            ...afterType,
+        ].join('\n'));
+        assert.deepStrictEqual(n, ['HolderClass', 'AfterType']);
+    });
+
+    test('a semicolon after the terminator: END; and .; close once', () => {
+        const n = names([
+            'HolderClass   CLASS,TYPE',
+            'Settings        GROUP(SettingsType) END;',
+            'Limits          GROUP(LimitType).;',
+            'Corner          GROUP(LimitType) END ; ! note',
+            'Run             PROCEDURE',
+            '              END',
+            ...afterType,
+        ].join('\n'));
+        assert.deepStrictEqual(n, ['HolderClass', 'AfterType']);
+    });
+
+    // Guards: one close, and no more. Counted as two, the line would close the class and the
+    // member after it would be indexed as a global type.
+    const ONE_CLOSE = [
+        ',PRE(Inn) end', ';END', 'END', ' END ! one. END', ' END ! END END.',
+        ",NAME('END') END", ",NAME('END.') END", ",NAME('END END').", ',PRE(MyEND) END', ',PRE(MyEND).',
+    ];
+    for (const tail of ONE_CLOSE) {
+        test(`guard: GROUP(EndType)${tail} closes once`, () => {
+            const n = names([
+                'HolderClass   CLASS,TYPE',
+                `Settings        GROUP(EndType)${tail}`,
+                'Extra           GROUP(ExtraType) END',
+                'Run             PROCEDURE',
+                '              END',
+                ...afterType,
+            ].join('\n'));
+            assert.deepStrictEqual(n, ['HolderClass', 'AfterType']);
+        });
+    }
+
+    // Guards: no close at all. Each header is multi-line and its own END closes it. Read as a
+    // close, the header would let that END close the class, and Extra would be indexed.
+    const NO_CLOSE = [
+        'Backend         GROUP',
+        'Weekend         GROUP,PRE(MyEND)',
+        'Settings        GROUP(EndType)',
+        'Settings        GROUP(EndType),PRE(MyEND)',
+        "Settings        GROUP,NAME('END')",
+        "Settings        GROUP,NAME('END END.')",
+        "Settings        GROUP,NAME('x. END')",
+        'Settings        GROUP(SettingsType) ! END END.',
+        'Settings        GROUP(SettingsType),PRE(MyEND) ! END;END',
+    ];
+    for (const header of NO_CLOSE) {
+        test(`guard: ${header.replace(/\s+/g, ' ')} stays open`, () => {
+            const n = names([
+                'HolderClass   CLASS,TYPE',
+                header,
+                'Flags             LONG',
+                '                END',
+                'Extra           GROUP(ExtraType) END',
+                'Run             PROCEDURE',
+                '              END',
+                ...afterType,
+            ].join('\n'));
+            assert.deepStrictEqual(n, ['HolderClass', 'AfterType']);
+        });
+    }
+});
+
 suite('TokenHelper.findTypeDeclarationLabel', () => {
     const tokens = (src: string) => new ClarionTokenizer(src).tokenize();
 
