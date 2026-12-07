@@ -113,6 +113,18 @@ suite('scanSourceForDeclarations: an unconditional OMIT block (#921)', () => {
         assert.deepStrictEqual(found(src), ['Omitted GROUP', 'OmitFlag EQUATE', 'Real GROUP']);
     });
 
+    test('LIMIT: prose in a conditional block is still read as code', () => {
+        // Should be nothing when _Flag_ is not zero, which the scan cannot know.
+        assert.deepStrictEqual(found(['  PROGRAM', "  OMIT('***',_Flag_)", 'This file is old', STARS, ...REAL]), ['This FILE', 'Real GROUP']);
+    });
+
+    test('LIMIT: an OMIT directive inside a conditional block is taken as read', () => {
+        // When the compiler leaves the COMPILE block out it never reads the directive, and
+        // needs no terminator for it: the scan skips to the end of the file.
+        const src = ['  PROGRAM', "  COMPILE('+++',_Flag_)", OMIT, 'Old                 GROUP', END, '  +++', ...REAL];
+        assert.deepStrictEqual(found(src), []);
+    });
+
     test("guard: OMIT('***') ! *** is a block of that line alone", () => {
         assert.deepStrictEqual(found(['  PROGRAM', OMIT + ' ! ***', ...REAL]), ['Real GROUP']);
     });

@@ -40,7 +40,8 @@ const perfLogger = LoggerManager.getLogger('ProjectContentsIndex.Perf', 'perf');
 // v7 (#917): the scan counts every terminator that ends a one-line structure (`END.`, `END END`, `. END`).
 // v8 (#918): the scan counts the terminators that end a member line too (`X LONG END`, `Run PROCEDURE() END`).
 // v9 (#919): the scan counts the terminators that end a line inside a MAP or MODULE (`Helper PROCEDURE() END`); the bodies after such a MAP were dropped as prototypes.
-const CACHE_VERSION = 9;
+// v10 (#921): the scan leaves an unconditional OMIT block out wherever it is; a procedure body in one was listed.
+const CACHE_VERSION = 10;
 /** The cache family: `%TEMP%\clarion-extension-projectcontents` (SourceText lists it as source-derived). */
 export const PROJECT_CONTENTS_CACHE_FAMILY = 'projectcontents';
 const BATCH_SIZE = 64;

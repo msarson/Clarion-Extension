@@ -104,7 +104,7 @@ Before #919 the counter went down only on a line that starts with END or is a si
 - **A prototype before the directive on its line is declared**, and the block is omitted: `Helper(LONG);OMIT('***')`.
 - **The conditional forms depend on a value the scanner does not have.** `OMIT('***',_NoSuchSwitch_)` omits nothing, and `COMPILE('***',_NoSuchSwitch_)` leaves its block out. The scanner reads both as lines of the MAP, as it always did: a block of prototypes is indexed whichever way its condition goes. What it counts on those lines is below (#920).
 
-Outside a MAP the scanner reads an OMIT block as code, as it always did.
+Outside a MAP the scanner read an OMIT block as code until #921 (below).
 
 A MAP that opens and closes on one line was never read as a MAP (the scanner wants MAP alone on its line), so its depth is right either way; the prototype in `MAP;Local();END` is not indexed, nor the one in `MODULE('x');Helper(LONG);END`. `scanSourceForDeclarations` does not track MAP or MODULE: a MAP cannot be inside a structure it keeps on its stack, so that stack is empty there and a prototype line takes nothing off it.
 
@@ -176,6 +176,23 @@ Asked before making both scanners leave such a block out wherever it is. The blo
 - **The line rules are the same as inside a MAP.** The rest of the directive's own line is omitted (`OMIT('***');NoSuchVar = 1` builds); a statement before the directive on its line is compiled (`Count = 5;OMIT('***')`); the whole terminator line is omitted (`NoSuchVar = 1 ! ***`); `OMIT('***') ! ***` is a block of that line alone. `omit('***')` in lower case is the same directive.
 - **A block that is never ended is refused** (`OMIT not terminated: ***`), in the data section and after the last procedure.
 - **The directive may start at column 0. After a label it is refused** (`Skip OMIT('***')`: `OMIT misplaced`).
+
+**What the scanners do.** Until #921 `scanSourceForDeclarations` read every line of such a block, and `scanSourceForProcedures` every line of one outside a MAP. Both now read their lines through one reader (`omitBlockReader`), which leaves the block out wherever it is: from the directive, with the rest of its line, to the first line that holds the terminator, with that whole line. What precedes the directive on its line is still read. Inside a MAP nothing changes from #919.
+
+| in an `OMIT('***')` block outside a MAP | compiler | scanners, before #921 | scanners, since #921 |
+|---|---|---|---|
+| `This file is old` | not read | a FILE named This | not read |
+| `Ghost GROUP`, `Ghost CLASS,TYPE` (a header with no END) | opens nothing | open until the next END: what follows is read as its members, and after a CLASS the procedures are not indexed | opens nothing |
+| `END`, `Old LONG.`, prose ending in a period, inside a class body | closes nothing | closes the class: the prototypes after it are indexed as procedures, a GROUP member as a global type | closes nothing |
+| `Old PROCEDURE()` at column 0 | starts no procedure | indexed, by the default scan and the implementations-only scan | not indexed |
+| `Old EQUATE(1)`, `Colors ITEMIZE,PRE(Clr)` | not declared | indexed; the ITEMIZE prefix goes on to the EQUATEs after the block | not indexed |
+| a prototype or a class in a local class or a data section | not declared | a method of the local class, a local class | not read |
+
+**Limits**, each from reading the file without its conditions:
+
+- The conditional forms are read as code, as they always were: `OMIT('***',_Flag_)` and `COMPILE('***',_Flag_)` depend on a value the scanners do not have. Prose in one is still read (`This file is old` there is still a FILE named This). `COMPILE('***')` with no condition is always compiled.
+- An `OMIT('***')` directive inside a conditional block the compiler leaves out is taken as read: the scanners skip to its terminator, or to the end of the file when there is none.
+- A block that is never ended runs to the end of the file. The compiler refuses such a source.
 
 ## What the scanners count on a header line
 

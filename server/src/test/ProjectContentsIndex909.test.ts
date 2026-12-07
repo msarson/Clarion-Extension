@@ -424,8 +424,8 @@ suite('ProjectContentsIndex: classes local to a procedure (#909)', () => {
         await new ProjectContentsIndex(cacheDir).getContentsForFiles('P', [file]);
         const cacheFile = path.join(cacheDir, fs.readdirSync(cacheDir)[0]);
         const cached = JSON.parse(fs.readFileSync(cacheFile, 'utf8'));
-        assert.strictEqual(cached.version, 9, 'the terminators that end a line in a MAP or MODULE are counted (#919)');
-        fs.writeFileSync(cacheFile, JSON.stringify({ ...cached, version: 8 }));
+        assert.strictEqual(cached.version, 10, 'an unconditional OMIT block is left out wherever it is (#921)');
+        fs.writeFileSync(cacheFile, JSON.stringify({ ...cached, version: 9 }));
 
         const next = new ProjectContentsIndex(cacheDir);
         await next.getContentsForFiles('P', [file]);
