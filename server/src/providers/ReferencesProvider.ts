@@ -4408,6 +4408,11 @@ export class ReferencesProvider {
                     // column 0 and, indented, the name and then the `:` welded to it. The call
                     // `  Name:` is the name ending at the token before, plus this colon. A name
                     // ending in two colons is rejoined by the branch above.
+                    // The name must end at this colon: `Name:Field`, a longer name with the
+                    // same first two tokens, is a prefixed variable and no call.
+                    const after = tokens[i + 1];
+                    if (after && after.line === token.line && after.start === token.start + 1 &&
+                        /^[A-Za-z0-9_:]/.test(after.value)) continue;
                     const prefixed = resolvePrefixedName(tokens, i - 1);
                     if ((prefixed.name + ':').toLowerCase() !== searchWordLower) continue;
                     matchStart = prefixed.start;
