@@ -722,7 +722,10 @@ export class ReferencesProvider {
                     else if (!listing.includes(project)) listing.push(project);
                 }
             }
-            const owners = new Set(reachFiles.filter(f => f.ownsProcedure).flatMap(f => projectsOf.get(f.key) ?? []));
+            // A project declares the name on the evidence of a file it alone lists: a file
+            // several projects list shows that one of them declares it, not which.
+            const owners = new Set(reachFiles.filter(f => f.ownsProcedure)
+                .map(f => projectsOf.get(f.key) ?? []).filter(listing => listing.length === 1).map(listing => listing[0]));
             const notThis = new Set<Location>();
             for (const f of reachFiles) {
                 const listing = projectsOf.get(f.key);
