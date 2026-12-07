@@ -64,7 +64,9 @@ const perfLogger = LoggerManager.getLogger('StructureDeclarationIndexer.Perf', '
 // v15 (#919): scanSourceForProcedures counts the terminators that end a line inside a MAP or MODULE (`Helper PROCEDURE() END`, `MODULE('x') END`).
 // v16 (#921): both scans leave an unconditional OMIT block out wherever it is. What was read
 // from one (`This file is old` as a FILE named This, an omitted procedure) is in every cache.
-const DISK_CACHE_VERSION = 16;
+// v17 (#912): scanSourceForProcedures finds a procedure or method body whose label holds a
+// colon (`Fn:Co PROCEDURE`, `Glo:Class.Method PROCEDURE`). No cached `procs` has one.
+const DISK_CACHE_VERSION = 17;
 
 interface SdiDiskCacheEntry {
     mtimeMs: number;
@@ -268,13 +270,13 @@ function sameLineCloses(remainder: string): number {
 // (bare or dotted `Class.Method`), the keyword, and the trailing signature.
 // PROCEDURE and FUNCTION are equivalent in modern Clarion (both return values),
 // so both are procedure declarations.
+// #912 — a colon is legal in a label (help: Declaration and Statement Labels), on either side
+// of the dot: `Fn:Co`, `Glo:Class.Method`, `Holder.Pre:Run`, `Glo:Class.I:Work.Do:Work` all
+// build on Clarion 10. Without it here the default scan found none of those bodies, while
+// the implementations-only scan (#909) read them through a pattern of its own. Both scans
+// use this one now; what the default scan finds is cached by the declaration index, so a
+// change here needs a DISK_CACHE_VERSION bump.
 const PROCEDURE_PATTERN =
-    /^([A-Za-z_][\w.]*)\s+(?:PROCEDURE|FUNCTION)\b(.*)$/i;
-// #909 — the same, with a colon allowed in the label (`Fn:Co PROCEDURE`), which is legal
-// (help: Declaration and Statement Labels; compiled in test-programs/LocalClassTest). Used by
-// the implementations-only scan alone: the default scan's output is cached by the declaration
-// index, so widening PROCEDURE_PATTERN itself needs a DISK_CACHE_VERSION bump.
-const IMPLEMENTATION_PATTERN =
     /^([A-Za-z_][\w:.]*)\s+(?:PROCEDURE|FUNCTION)\b(.*)$/i;
 // #909 — each interface a CLASS declaration names: `IMPLEMENTS(IName)`.
 const IMPLEMENTS_PATTERN = /\bIMPLEMENTS\s*\(\s*([A-Za-z_][\w:]*)\s*\)/gi;
@@ -802,7 +804,7 @@ export function scanSourceForProcedures(
         // counts here as a period does, and so the last line of a `|` continuation.
         // #909 — a member prototype of the local class being read: one label per prototype.
         if (openLocalClass && atColumnZero && structureStack.length === 1) {
-            const member = IMPLEMENTATION_PATTERN.exec(t);
+            const member = PROCEDURE_PATTERN.exec(t);
             if (member) openLocalClass.methods.push(member[1]);
         }
         if (structureStack.length > 0) {
@@ -828,7 +830,7 @@ export function scanSourceForProcedures(
         // #909 — inside a MAP/MODULE the same form is a prototype, which an
         // implementations-only scan leaves out.
         if (atColumnZero && !inClassOrInterface && !(options.implementationsOnly && inMapOrModule)) {
-            const m = (options.implementationsOnly ? IMPLEMENTATION_PATTERN : PROCEDURE_PATTERN).exec(t);
+            const m = PROCEDURE_PATTERN.exec(t);
             if (m) {
                 const name = m[1];
                 const found: ProcedureDeclarationInfo = {

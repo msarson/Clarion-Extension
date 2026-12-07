@@ -354,8 +354,11 @@ suite('scanSourceForImplementations: a colon in a procedure label (#909)', () =>
         ]);
     });
 
-    test('the default scan is unchanged: the MAP prototype and neither body (the declaration index caches it)', () => {
-        assert.deepStrictEqual(scanSourceForProcedures(src, 'C:\\x\\m.clw').map(p => [p.name, p.line]), [['Fn:Co', 2]]);
+    // #912 — until then the default scan, which the declaration index caches, found the MAP
+    // prototype and neither body, and this test pinned that.
+    test('the default scan finds the MAP prototype and both bodies (#912)', () => {
+        assert.deepStrictEqual(scanSourceForProcedures(src, 'C:\\x\\m.clw').map(p => [p.name, p.line]),
+            [['Fn:Co', 2], ['Fn:Co', 4], ['Glo:Worker.Run', 6]]);
     });
 });
 
