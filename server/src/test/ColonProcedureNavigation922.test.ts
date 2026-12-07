@@ -314,12 +314,13 @@ suite('A procedure whose name holds a colon, through the five navigation feature
 });
 
 /**
- * Rename is whole or refused. With no solution loaded, the reference search for a procedure
- * declared in an include that nothing includes covers the declaring file alone, so a rename
- * started from a call would edit the declaration and leave the call. Before the procedure
- * index answered for a colon name the rename was refused there; it stays refused.
+ * Parity where the reference search does not reach the call. With no solution loaded, the
+ * search for a procedure declared in an include that nothing includes covers the declaring
+ * file alone, whatever the name: references and rename from a call give the declaration
+ * without the call. That gap of the search set is #923, not this change; here the colon name
+ * gives what the plain name beside it gives, and nothing is refused.
  */
-suite('Rename of a colon-named procedure whose call the reference search does not reach (#922)', () => {
+suite('A colon-named procedure whose call the reference search does not reach answers as a plain name (#922)', () => {
     let dir: string;
     let savedLibsrc: string[] = [];
     const indexer = StructureDeclarationIndexer.getInstance();
@@ -363,10 +364,8 @@ suite('Rename of a colon-named procedure whose call the reference search does no
         }
     }
 
-    test('the colon name is refused rather than renamed without the call', async () => {
-        const result = await rename('Fn:Co');
-        assert.ok(typeof result === 'string' && /^refused: /.test(result), `edits ${JSON.stringify(result)}`);
-        assert.ok(/Fn:Co/.test(result as string), `the message names the word: ${result}`);
+    test('rename of the colon name gives what the plain name gives: the declaration (#923)', async () => {
+        assert.deepStrictEqual(await rename('Fn:Co'), ['lib.inc:0']);
     });
 
     test('guard: Go to Definition still opens the body', async () => {
@@ -375,8 +374,8 @@ suite('Rename of a colon-named procedure whose call the reference search does no
     });
 
     test('guard: the plain name beside it keeps the answer it has today', async () => {
-        // The declaration alone, without the call: a gap of the search set for any name,
-        // outside this change. Pinned so that this change is seen not to move it.
+        // The declaration alone, without the call: the search-set gap of #923, for any name.
+        // Pinned so that this change is seen not to move it.
         assert.deepStrictEqual(await rename('FnPlain'), ['lib.inc:2']);
     });
 });
@@ -393,10 +392,10 @@ suite('References to a colon-named procedure with no solution loaded keep every 
     const indexer = StructureDeclarationIndexer.getInstance();
 
     const SOURCES: Record<string, string[]> = {
-        'lib.inc': ["  MODULE('libmod.clw')", 'Lib:C PROCEDURE()', '  END'],
-        'libmod.clw': ["  MEMBER('host.clw')", '  MAP', '  END', 'Lib:C PROCEDURE()', '  CODE'],
-        'host.clw': ['  PROGRAM', '  MAP', "    INCLUDE('lib.inc'),ONCE", "    MODULE('caller.clw')", 'Caller PROCEDURE', '    END', '  END', '  CODE', '  Lib:C()'],
-        'caller.clw': ["  MEMBER('host.clw')", '  MAP', '  END', 'Caller PROCEDURE', '  CODE', '  Lib:C()'],
+        'lib.inc': ["  MODULE('libmod.clw')", 'Lib:C PROCEDURE()', 'LibP PROCEDURE()', '  END'],
+        'libmod.clw': ["  MEMBER('host.clw')", '  MAP', '  END', 'Lib:C PROCEDURE()', '  CODE', 'LibP PROCEDURE()', '  CODE'],
+        'host.clw': ['  PROGRAM', '  MAP', "    INCLUDE('lib.inc'),ONCE", "    MODULE('caller.clw')", 'Caller PROCEDURE', '    END', '  END', '  CODE', '  Lib:C()', '  LibP()'],
+        'caller.clw': ["  MEMBER('host.clw')", '  MAP', '  END', 'Caller PROCEDURE', '  CODE', '  Lib:C()', '  LibP()'],
     };
     const WHOLE = ['caller.clw:5', 'host.clw:8', 'lib.inc:1', 'libmod.clw:3'];
     const open = (file: string) => TextDocument.create('file:///' + path.join(dir, file).replace(/\\/g, '/'), 'clarion', 1, SOURCES[file].join('\r\n'));
@@ -436,19 +435,20 @@ suite('References to a colon-named procedure with no solution loaded keep every 
         assert.deepStrictEqual(edits.sort(), WHOLE);
     });
 
-    test('rename from the MEMBER module\'s call edits all four or is refused', async () => {
-        const position = { line: SOURCES['caller.clw'].indexOf('  Lib:C()'), character: 3 };
-        let edits: string[] | 'refused' = [];
-        try {
+    test('rename from the MEMBER module\'s call gives what the plain name gives (#923)', async () => {
+        // The search set of a prototype in an include holds the include, its MODULE target
+        // and the program that includes it, not the MEMBER module the rename started from:
+        // the gap of #923, for any name. The colon name is not refused and not different.
+        const edited = async (name: string) => {
+            const position = { line: SOURCES['caller.clw'].indexOf(`  ${name}()`), character: 3 };
             const edit = await new RenameProvider().provideRename(open('caller.clw'), position, 'Renamed');
+            const edits: string[] = [];
             for (const change of (edit?.documentChanges ?? []) as any[]) {
-                for (const e of change.edits ?? []) (edits as string[]).push(show(change.textDocument.uri, e.range.start.line));
+                for (const e of change.edits ?? []) edits.push(show(change.textDocument.uri, e.range.start.line));
             }
-            (edits as string[]).sort();
-        } catch {
-            edits = 'refused';
-        }
-        // Nothing at all (no edit) is what it did before; a part of the four is the defect.
-        assert.ok(edits === 'refused' || edits.length === 0 || JSON.stringify(edits) === JSON.stringify(WHOLE), JSON.stringify(edits));
+            return edits.sort();
+        };
+        assert.deepStrictEqual(await edited('LibP'), ['host.clw:9', 'lib.inc:2', 'libmod.clw:5'], 'the plain name, as today');
+        assert.deepStrictEqual(await edited('Lib:C'), ['host.clw:8', 'lib.inc:1', 'libmod.clw:3']);
     });
 });
