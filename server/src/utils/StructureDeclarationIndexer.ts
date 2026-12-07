@@ -66,7 +66,11 @@ const perfLogger = LoggerManager.getLogger('StructureDeclarationIndexer.Perf', '
 // from one (`This file is old` as a FILE named This, an omitted procedure) is in every cache.
 // v17 (#912): scanSourceForProcedures finds a procedure or method body whose label holds a
 // colon (`Fn:Co PROCEDURE`, `Glo:Class.Method PROCEDURE`). No cached `procs` has one.
-const DISK_CACHE_VERSION = 17;
+// v18 (#927): scanSourceForProcedures reads a line that continues the one before (`|`) as part
+// of it. A class header's `MODULE('x.clw')` attribute on a continuation line opened a MODULE:
+// the members of that class, and the attributes on a prototype's continuation line, are in
+// the cached `procs`, and the procedures after such a class are missing from them.
+const DISK_CACHE_VERSION = 18;
 
 interface SdiDiskCacheEntry {
     mtimeMs: number;
@@ -674,6 +678,8 @@ export function scanSourceForProcedures(
     // was one that counts and goes on with `|`.
     let conditionalTerminator: string | null = null;
     let conditionalLineContinues = false;
+    // #927 — whether the line read before this one ended in `|`.
+    let previousLineContinues = false;
 
     for (let i = 0; i < lines.length; i++) {
         const rawLine = lines[i];
@@ -707,6 +713,13 @@ export function scanSourceForProcedures(
         // it on its line is read (omitBlockReader).
         t = omitBlocks.read(rawLine, t).trim();
         if (!t) continue;
+        // #927 — a line that goes on from the one before (which ended in `|`, comment
+        // stripped) is the rest of that statement: it declares nothing and opens no MAP or
+        // MODULE. A class header continued with its MODULE attribute first on the next line
+        // (`MODULE('x.clw'), |`) was read as a MODULE opening, and the member prototypes of
+        // the class as MODULE procedures.
+        const continuesLine = previousLineContinues;
+        previousLineContinues = t.endsWith('|');
         // #920 — a conditional OMIT('terminator',expression) or COMPILE('terminator',expression)
         // inside a MAP or MODULE. The scan cannot evaluate the condition, so the lines of the
         // block may be prototypes, or prose the compiler never reads: `These were moved.`
@@ -744,12 +757,12 @@ export function scanSourceForProcedures(
         }
         // A MODULE('...') opens a prototype context (with or without an enclosing MAP).
         // #919 — and may close on the same line: `MODULE('x') END`, `MODULE('x') END END`.
-        if (MODULE_OPEN_PATTERN.test(t)) {
+        if (!continuesLine && MODULE_OPEN_PATTERN.test(t)) {
             mapDepth = Math.max(0, mapDepth + 1 - sameLineCloses(t));
             continue;
         }
         // A MAP structure (bare `MAP` or `Label MAP`) opens a prototype context.
-        if (MAP_OPEN_PATTERN.test(t)) {
+        if (!continuesLine && MAP_OPEN_PATTERN.test(t)) {
             mapDepth++;
             continue;
         }
@@ -829,7 +842,7 @@ export function scanSourceForProcedures(
         // (unindented style), which must NOT be indexed as bare global names.
         // #909 — inside a MAP/MODULE the same form is a prototype, which an
         // implementations-only scan leaves out.
-        if (atColumnZero && !inClassOrInterface && !(options.implementationsOnly && inMapOrModule)) {
+        if (atColumnZero && !continuesLine && !inClassOrInterface && !(options.implementationsOnly && inMapOrModule)) {
             const m = PROCEDURE_PATTERN.exec(t);
             if (m) {
                 const name = m[1];
@@ -855,7 +868,7 @@ export function scanSourceForProcedures(
         // Inside a prototype context, `Name(...)` (keyword-less) or an indented
         // `Name PROCEDURE/FUNCTION` is a declaration. Exclude directives/structure
         // keywords that also take a `(` (INCLUDE, MODULE, GROUP, …).
-        if (inMapOrModule && !options.implementationsOnly) {
+        if (inMapOrModule && !continuesLine && !options.implementationsOnly) {
             const sh = SHORTHAND_PROTO_PATTERN.exec(t);
             if (sh && !PROC_CONTEXT_EXCLUDE.has(sh[1].toUpperCase())) {
                 results.push({

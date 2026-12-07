@@ -150,6 +150,41 @@ suite('#927 - a bare call to a built-in name is not a library class method', () 
             assert.deepStrictEqual(names, ['First', 'Second']);
         });
 
+        test('a | in a comment or in a string does not continue the line', () => {
+            const src = [
+                '  MAP',
+                'First   PROCEDURE(LONG a) ! was first | second |',
+                '    MODULE(\'Other.clw\')',
+                'Second  PROCEDURE(),NAME(\'a|\')',
+                'Third   PROCEDURE(STRING s), NAME(\'|\')  ! ends in a string |',
+                'Fourth  PROCEDURE()',
+                '    END',
+                '  END',
+            ];
+            const names = scanSourceForProcedures(src.join('\r\n'), 'x.inc').map(p => p.name);
+            assert.deepStrictEqual(names, ['First', 'Second', 'Third', 'Fourth']);
+        });
+
+        test('a | followed by a comment continues the line', () => {
+            const src = [
+                'Odd     CLASS,TYPE, | ! the header goes on',
+                '          MODULE(\'Odd.clw\'), |   ! and on',
+                '          LINK(\'Odd.clw\')        ! to here |',
+                'Close     PROCEDURE()',
+                '        END',
+                '  MAP',
+                '    MODULE(\'Odd.clw\')            ! first on its own line: opens',
+                'Fifth   PROCEDURE(LONG a), | ! note',
+                '          NAME(\'fifth\')',
+                'Sixth   PROCEDURE()',
+                '    END',
+                '  END',
+                'After   PROCEDURE()',
+            ];
+            const names = scanSourceForProcedures(src.join('\r\n'), 'x.inc').map(p => p.name);
+            assert.deepStrictEqual(names, ['Fifth', 'Sixth', 'After']);
+        });
+
         test('a class header that ends its continuation with the MODULE attribute, then a member', () => {
             const src = [
                 'Odd     CLASS,TYPE, |',
