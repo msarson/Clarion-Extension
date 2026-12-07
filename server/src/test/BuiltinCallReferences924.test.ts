@@ -59,6 +59,17 @@ const INCLUDED: Sources = {
     'member.clw': MEMBER('  Disable(2)'),
 };
 
+/**
+ * A file the program MAP includes prototypes Disable without the keyword, as library map
+ * files are written; its body is in a module of its own.
+ */
+const INCLUDED_KEYWORDLESS: Sources = {
+    'host.clw': ['  PROGRAM', '  MAP', "    INCLUDE('libmap.clw'),ONCE", "    MODULE('member.clw')", 'Helper PROCEDURE()', '    END', '  END', '  CODE', '  Disable(1)'],
+    'libmap.clw': ["  MODULE('impl.clw')", '    Disable(LONG)', '  END'],
+    'impl.clw': ["  MEMBER('host.clw')", 'Disable PROCEDURE(LONG pWhat)', '  CODE'],
+    'member.clw': MEMBER('  Disable(2)'),
+};
+
 /** A class has a method named Disable. */
 const METHOD: Sources = {
     'host.clw': [
@@ -153,6 +164,10 @@ for (const solution of [true, false]) {
             ['in a file the program MAP includes', INCLUDED, ['host.clw', 'member.clw'],
                 [['the call in the program', 'host.clw', '  Disable'], ['the call in a MEMBER module', 'member.clw', '  Disable'], ['the prototype', 'libmap.clw', 'Disable']],
                 ['host.clw:8', 'libmap.clw:1', 'member.clw:5']],
+            ['without the keyword, in a file the program MAP includes', INCLUDED_KEYWORDLESS, ['host.clw', 'member.clw', 'impl.clw'],
+                [['the call in the program', 'host.clw', '  Disable'], ['the call in a MEMBER module', 'member.clw', '  Disable'],
+                    ['the prototype', 'libmap.clw', '    Disable'], ['the body', 'impl.clw', 'Disable']],
+                ['host.clw:8', 'impl.clw:1', 'libmap.clw:1', 'member.clw:5']],
             ["in a procedure's own MAP", LOCAL, ['host.clw'],
                 [['the call', 'host.clw', '  Disable']],
                 ['host.clw:10', 'host.clw:11', 'host.clw:7']],
