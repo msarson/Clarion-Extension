@@ -198,6 +198,15 @@ for (const header of ['libmap.clw', 'libmap.inc']) {
                         });
                         continue;
                     }
+                    if (name === 'LibC' && file === header) {
+                        // Not Clarion: the compiler reads `Name(params)` at column 0 as a label and
+                        // rejects the MAP. On that line the word is data to the references search
+                        // (#925), so nothing is listed from it; the calls still find the line.
+                        test(`not compilable: ${written}, from ${where}: nothing listed`, async () => {
+                            assert.deepStrictEqual(await ask(fx, sources, file, start), { refs: [], rename: [] });
+                        });
+                        continue;
+                    }
                     test(`${written}, from ${where}: the prototype and both calls`, async () => {
                         const got = await ask(fx, sources, file, start);
                         assert.deepStrictEqual(got.refs, want, 'Find All References');
