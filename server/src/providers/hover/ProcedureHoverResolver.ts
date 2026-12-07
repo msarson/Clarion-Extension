@@ -16,6 +16,7 @@ import { CallSiteArgumentClassifier } from '../../utils/CallSiteArgumentClassifi
 import { MethodOverloadResolver } from '../../utils/MethodOverloadResolver';
 import { ArgumentTypeResolver } from '../../utils/ArgumentTypeResolver';
 import { readSourceText } from '../../utils/SourceText'; // #879
+import { findBodyOnlyProcedure } from '../../utils/BodyOnlyProcedure';
 
 /** #881 — which of a procedure's overloaded prototypes a call picks; see chooseOverload. */
 type Prototype = { line: number; text: string };
@@ -201,6 +202,18 @@ export class ProcedureHoverResolver {
         } finally {
             emit();
         }
+    }
+
+    /**
+     * #929 — a call to a procedure whose only declaration is its body: no prototype was found
+     * for it, and Go to Definition opens the body. The card is built from the body's own
+     * signature. HoverProvider asks this last, once every other tier has declined, so it adds
+     * a card where there was none and takes none from a tier that reads the prototype.
+     */
+    async resolveBodyOnlyProcedure(word: string, document: TextDocument, position: Position, wordRange: any): Promise<Hover | null> {
+        if (!ProcedureCallDetector.isProcedureCallOrReference(document, position, wordRange).isProcedure) return null;
+        const body = await findBodyOnlyProcedure(word, document, position);
+        return body ? this.formatter.formatProcedure(word, null, body, document, position, true) : null;
     }
 
     /**

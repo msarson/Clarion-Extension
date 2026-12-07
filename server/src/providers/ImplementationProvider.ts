@@ -29,6 +29,7 @@ import { TokenHelper } from '../utils/TokenHelper';
 import { findEnclosingClassToken } from '../utils/EnclosingClassResolver';
 import LoggerManager from '../logger';
 import { ProcedureCallDetector } from './utils/ProcedureCallDetector';
+import { findBodyOnlyProcedure } from '../utils/BodyOnlyProcedure';
 import { CrossFileCache } from './hover/CrossFileCache';
 import { countParametersInCall } from '../utils/ClassMemberScan';
 import { ChainedPropertyResolver } from '../utils/ChainedPropertyResolver';
@@ -347,6 +348,15 @@ export class ImplementationProvider {
                 logger.info(`✅ Found implementation via MAP-include MODULE declaration: ${word}`);
                 return { location: viaMapInclude };
             }
+        }
+
+        // #929 — no prototype anywhere: a procedure whose only declaration is its body, which
+        // is where Go to Definition goes. Not from the body's own line.
+        const bodyOnly = await findBodyOnlyProcedure(word, document, position);
+        if (bodyOnly) {
+            const onBody = bodyOnly.uri.toLowerCase() === document.uri.toLowerCase() && bodyOnly.range.start.line === position.line;
+            logger.info('Found the body of a procedure nothing prototypes: ' + word);
+            return { location: onBody ? null : bodyOnly };
         }
 
         return null;

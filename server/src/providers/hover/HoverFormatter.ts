@@ -470,7 +470,9 @@ export class HoverFormatter {
         mapDecl: Location | null,
         procImpl: Location | null,
         currentDocument: TextDocument,
-        currentPosition?: { line: number; character: number }
+        currentPosition?: { line: number; character: number },
+        /** #929 — with no MAP declaration, show the signature the implementation line carries. */
+        signatureFromImplementation = false
     ): Promise<Hover | null> {
         logger.info(`formatProcedure: procName="${procName}", hasMapDecl=${!!mapDecl}, hasProcImpl=${!!procImpl}`);
         
@@ -587,6 +589,26 @@ export class HoverFormatter {
                 }
             } catch (error) {
                 logger.error(`Error reading MAP declaration: ${error}`);
+            }
+        }
+
+        // #929 — a procedure nothing prototypes: its body's own line is the signature there is.
+        if (!mapDecl && procImpl && signatureFromImplementation && !isAtImplementation && !procImpl.uri.startsWith('test://')) {
+            try {
+                const implLines = (procImpl.uri === currentDocument.uri
+                    ? currentDocument.getText()
+                    : readSourceText(decodeURIComponent(procImpl.uri.replace('file:///', '')))).split('\n');
+                const first = procImpl.range.start.line;
+                if (implLines[first]) {
+                    // A signature continued with `|` shows every line, as written (#775).
+                    const shown = [implLines[first].replace(/\s+$/, '')];
+                    for (let l = first; l + 1 < implLines.length && ClarionTokenizer.endsWithContinuation(implLines[l]); l++) {
+                        shown.push(implLines[l + 1].replace(/\s+$/, ''));
+                    }
+                    parts.push(`\`\`\`clarion\n${shown.join('\n')}\n\`\`\``);
+                }
+            } catch (error) {
+                logger.error(`Error reading PROCEDURE implementation line: ${error}`);
             }
         }
 

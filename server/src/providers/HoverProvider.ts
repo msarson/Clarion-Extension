@@ -360,6 +360,11 @@ export class HoverProvider {
                 mark('argumentReference(noScope)');
                 if (argRefHover) return argRefHover;
 
+                // #929 — a procedure whose only declaration is its body.
+                const bodyOnlyHover = await this.procedureResolver.resolveBodyOnlyProcedure(word, document, position, wordRange);
+                mark('bodyOnlyProcedure(noScope)');
+                if (bodyOnlyHover) return bodyOnlyHover;
+
                 // Last: nothing declares this name, so it may be a built-in variable.
                 const builtinVarHover = this.builtinVariableHover(word);
                 if (builtinVarHover) return builtinVarHover;
@@ -487,6 +492,11 @@ export class HoverProvider {
                 logger.info(`✅ HOVER-RETURN: Found procedure-reference hover for argument ${word}`);
                 return argRefHover;
             }
+
+            // #929 — a procedure whose only declaration is its body.
+            const bodyOnlyHover = await this.procedureResolver.resolveBodyOnlyProcedure(word, document, position, wordRange);
+            mark('bodyOnlyProcedure');
+            if (bodyOnlyHover) return bodyOnlyHover;
 
             // Last: nothing declares this name, so it may be a built-in variable.
             const builtinVarHover = this.builtinVariableHover(word);
