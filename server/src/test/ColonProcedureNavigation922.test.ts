@@ -452,3 +452,95 @@ suite('References to a colon-named procedure with no solution loaded keep every 
         assert.deepStrictEqual(await edited('Lib:C'), ['host.clw:8', 'lib.inc:1', 'libmod.clw:3']);
     });
 });
+
+/**
+ * Guard. The symbol lookup retries a colon word without its prefix (`Fn:Co` as `Co`) before
+ * the procedure index is asked. Where the calling procedure has a local, a parameter or a
+ * routine-local named `Co`, the call `Fn:Co()` must still be the procedure in every feature.
+ *
+ * Go to Definition, hover, references and rename answered this way before the change; only
+ * Go to Implementation differs, which opened nothing for any colon name.
+ */
+suite('guard: a call to Fn:Co where the caller declares a Co (#922)', () => {
+    const SOURCE = [
+        '  PROGRAM',                              // 0
+        '  MAP',                                  // 1
+        'Fn:Co PROCEDURE()',                      // 2  prototype
+        'WithLocal PROCEDURE()',                  // 3
+        'WithParam PROCEDURE(LONG Co)',           // 4
+        'WithRoutine PROCEDURE()',                // 5
+        '  END',                                  // 6
+        '  CODE',                                 // 7
+        '',                                       // 8
+        'Fn:Co PROCEDURE()',                      // 9  body
+        '  CODE',                                 // 10
+        '',                                       // 11
+        'WithLocal PROCEDURE()',                  // 12
+        'Co  LONG',                               // 13
+        '  CODE',                                 // 14
+        '  Fn:Co()',                              // 15
+        '',                                       // 16
+        'WithParam PROCEDURE(LONG Co)',           // 17
+        '  CODE',                                 // 18
+        '  Fn:Co()',                              // 19
+        '',                                       // 20
+        'WithRoutine PROCEDURE()',                // 21
+        '  CODE',                                 // 22
+        '  DO Work',                              // 23
+        'Work ROUTINE',                           // 24
+        '  DATA',                                 // 25
+        'Co  LONG',                               // 26
+        '  CODE',                                 // 27
+        '  Fn:Co()',                              // 28
+    ];
+    const PROCEDURE = { f12: [2], hover: [2, 9], impl: [9], refs: [2, 9, 15, 19, 28], rename: [2, 9, 15, 19, 28] };
+    let fx: DiskSolution;
+    let doc: TextDocument;
+
+    suiteSetup(async () => {
+        setServerInitialized(true);
+        fx = createDiskSolution({ 'prog.clw': SOURCE });
+        await StructureDeclarationIndexer.getInstance().buildIndex(fx.root);
+        doc = fx.open('prog.clw');
+    });
+    suiteTeardown(async () => {
+        await (StructureDeclarationIndexer.getInstance() as unknown as { runDeferredValidations(): Promise<void> }).runDeferredValidations();
+        fx.dispose();
+        setServerInitialized(false);
+    });
+
+    async function five(line: number, character: number) {
+        const position = { line, character };
+        const def = await new DefinitionProvider().provideDefinition(doc, position);
+        const hover = await new HoverProvider().provideHover(doc, position);
+        const impl = await new ImplementationProvider().provideImplementation(doc, position);
+        const refs = await new ReferencesProvider().provideReferences(doc, position, { includeDeclaration: true });
+        let rename: number[] | 'refused';
+        try {
+            const renamer = new RenameProvider();
+            await renamer.prepareRename(doc, position);
+            const edit = await renamer.provideRename(doc, position, 'Renamed');
+            rename = [];
+            for (const change of (edit?.documentChanges ?? []) as any[]) for (const e of change.edits ?? []) rename.push(e.range.start.line);
+            rename.sort((a, b) => a - b);
+        } catch {
+            rename = 'refused';
+        }
+        return {
+            f12: definitionLocations(def).map(l => l.line),
+            hover: hover ? hoverLocations(hover).map(l => l.line) : null,
+            impl: definitionLocations(impl).map(l => l.line),
+            refs: (refs ?? []).map(l => l.range.start.line).sort((a, b) => a - b),
+            rename,
+        };
+    }
+
+    for (const [where, line] of [['a local Co', 15], ['a parameter Co', 19], ['a routine-local Co', 28]] as Array<[string, number]>) {
+        test(`${where}, cursor before the colon`, async () => {
+            assert.deepStrictEqual(await five(line, 3), PROCEDURE);
+        });
+        test(`${where}, cursor after the colon`, async () => {
+            assert.deepStrictEqual(await five(line, 6), PROCEDURE);
+        });
+    }
+});
