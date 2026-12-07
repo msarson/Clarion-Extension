@@ -709,16 +709,24 @@ export class ReferencesProvider {
         // A project that declares a procedure of that name for itself: a call in one of its
         // modules that sees neither prototype is taken as its own (#364), not as a use of this.
         // The owning project is read off the project file lists, and only when one is found.
+        // #928: a file may be listed by several projects. Its hits are dropped only when every
+        // project that lists it declares the name: in the build of one that does not, the
+        // call is a use of this procedure.
         if (reachFiles.some(f => f.ownsProcedure)) {
-            const projectOf = new Map<string, object>();
+            const projectsOf = new Map<string, object[]>();
             for (const project of SolutionManager.getInstance()?.solution?.projects ?? []) {
-                for (const uri of ReferencesProvider.projectSourceUris(project)) projectOf.set(ReferencesProvider.searchSetKey(uri), project);
+                for (const uri of ReferencesProvider.projectSourceUris(project)) {
+                    const key = ReferencesProvider.searchSetKey(uri);
+                    const listing = projectsOf.get(key);
+                    if (!listing) projectsOf.set(key, [project]);
+                    else if (!listing.includes(project)) listing.push(project);
+                }
             }
-            const owners = new Set(reachFiles.filter(f => f.ownsProcedure).map(f => projectOf.get(f.key)).filter(p => p !== undefined));
+            const owners = new Set(reachFiles.filter(f => f.ownsProcedure).flatMap(f => projectsOf.get(f.key) ?? []));
             const notThis = new Set<Location>();
             for (const f of reachFiles) {
-                const project = projectOf.get(f.key);
-                if (project && owners.has(project)) f.kept.forEach(loc => notThis.add(loc));
+                const listing = projectsOf.get(f.key);
+                if (listing && listing.every(project => owners.has(project))) f.kept.forEach(loc => notThis.add(loc));
             }
             if (notThis.size > 0) locations.splice(0, locations.length, ...locations.filter(loc => !notThis.has(loc)));
         }
