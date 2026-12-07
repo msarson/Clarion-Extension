@@ -5,6 +5,7 @@
  * two source scanners in server/src/utils/StructureDeclarationIndexer.ts count how many
  * structures such a line closes (sameLineCloses); this asks the compiler what it counts.
  * #917 — the run of terminators that ends such a line: three of them, a semicolon between.
+ * #918 — the same run after a member (a field, a prototype) and on a `|` continuation line.
  *
  * Builds one small program per case with MSBuild and the Clarion targets, one at a time, and
  * prints what built against what this file expects. Exit 0 when every case matches.
@@ -44,6 +45,8 @@ const topLevel = (declarations, bodies = []) => [
     '  PROGRAM', '  MAP', 'Helper PROCEDURE()', '  END', ...types, ...declarations,
     '  CODE', '  Helper()', '', ...bodies, ...helper()];
 const inner = rest => `Inner      GROUP${rest}`;
+const FIELD = 'X            LONG';                 // a field of the GROUP `inner('')` opens
+const CONTINUED = '             PRE(Inn)';          // the second line of a header continued with `|`
 const base = ['Base     CLASS,TYPE', 'Go         PROCEDURE(),VIRTUAL', END];
 const baseGo = ['Base.Go PROCEDURE()', '  CODE', ''];
 
@@ -105,6 +108,45 @@ const CASES = [
     ['dotThenSemicolon', 'GROUP(PointType).; then a method and the class END', true, inClass([inner('(PointType).;'), RUN])],
     ['endSemiSemiEndIsClassEnd', 'GROUP(PointType) END;;END as the last member, no class END (an empty statement between)', true, inClass([RUN, inner('(PointType) END;;END')], { classEnd: false })],
 
+    // #918 — a MEMBER line (a field, a prototype) that also closes: the same run, after a member.
+    ['fieldDot', 'reference: X LONG. as the last field of a GROUP in a class, then a method and the class END', true, inClass([inner(''), FIELD + '.', RUN])],
+    ['fieldEnd', 'X LONG END as the last field of a GROUP in a class, then a method and the class END', true, inClass([inner(''), FIELD + ' END', RUN])],
+    ['fieldEndNoClassEnd', '... without the class END: END closed the GROUP only', false, inClass([inner(''), FIELD + ' END', RUN], { classEnd: false })],
+    ['fieldEndExtraEnd', '... with the GROUP\'s own END after it: one END too many', false, inClass([inner(''), FIELD + ' END', '           END', RUN])],
+    ['fieldEndLowerCase', 'X LONG end ! note', true, inClass([inner(''), FIELD + ' end ! note', RUN])],
+    ['fieldCommentEnd', 'X LONG ! END closes nothing: the GROUP needs its own END', true, inClass([inner(''), FIELD + ' ! END', '           END', RUN])],
+    ['fieldCommentEndNoOwnEnd', '... without its own END', false, inClass([inner(''), FIELD + ' ! END', RUN])],
+    ['fieldNameEnd', "X LONG,NAME('END') closes nothing: the GROUP needs its own END", true, inClass([inner(''), FIELD + ",NAME('END')", '           END', RUN])],
+    ['fieldNameEndNoOwnEnd', '... without its own END', false, inClass([inner(''), FIELD + ",NAME('END')", RUN])],
+    ['protoEnd', 'Run PROCEDURE() END as the last prototype of a class, no class END', true, inClass(['Z          LONG', RUN + ' END'], { classEnd: false })],
+    ['protoEndThenClassEnd', '... followed by the class END: one END too many', false, inClass(['Z          LONG', RUN + ' END'])],
+    ['protoAttributeEnd', 'Run PROCEDURE(),VIRTUAL END as the last prototype, no class END', true, inClass(['Z          LONG', RUN + ',VIRTUAL END'], { classEnd: false })],
+    ['protoDot', 'reference: Run PROCEDURE(). as the last prototype, no class END', true, inClass(['Z          LONG', RUN + '.'], { classEnd: false })],
+    ['classFieldEnd', 'Z LONG END as the last field of a class, no class END', true, inClass([RUN, 'Z          LONG END'], { classEnd: false })],
+    ['fieldSemiEnd', 'X LONG;END then a method and the class END', true, inClass([inner(''), FIELD + ';END', RUN])],
+    ['fieldSemiEndNoClassEnd', '... without the class END', false, inClass([inner(''), FIELD + ';END', RUN], { classEnd: false })],
+    ['fieldDotSemi', 'X LONG.; then a method and the class END', true, inClass([inner(''), FIELD + '.;', RUN])],
+    ['fieldDotSemiNoClassEnd', '... without the class END', false, inClass([inner(''), FIELD + '.;', RUN], { classEnd: false })],
+    ['fieldEndDotIsClassEnd', 'X LONG END. as the last field of a GROUP, the last member, no class END (two closes)', true, inClass([RUN, inner(''), FIELD + ' END.'], { classEnd: false })],
+    ['fieldEndDotThenClassEnd', '... followed by a method and the class END', false, inClass([inner(''), FIELD + ' END.', RUN])],
+    ['fieldEndEndIsClassEnd', 'X LONG END END as the last field of a GROUP, the last member, no class END (two closes)', true, inClass([RUN, inner(''), FIELD + ' END END'], { classEnd: false })],
+    ['fieldEndEndThenClassEnd', '... followed by a method and the class END', false, inClass([inner(''), FIELD + ' END END', RUN])],
+    ['fieldDotEndNoSpace', 'X LONG.END with no space: refused, as after a header', false, inClass([RUN, inner(''), FIELD + '.END'], { classEnd: false })],
+    ['interfaceProtoEnd', 'Work PROCEDURE() END as the last prototype of an INTERFACE, then a class that implements it', true, topLevel(['IRunner  INTERFACE', 'Work       PROCEDURE() END', 'Worker   CLASS,IMPLEMENTS(IRunner)', END], ['Worker.IRunner.Work PROCEDURE()', '  CODE', ''])],
+    ['interfaceProtoEndExtraEnd', '... followed by one END too many', false, topLevel(['IRunner  INTERFACE', 'Work       PROCEDURE() END', END])],
+    ['topGroupFieldEnd', 'Y LONG;END as the last field of a top-level GROUP, then a variable', true, topLevel(['Rec      GROUP', 'Y          LONG;END', 'Count    LONG'])],
+    ['topGroupFieldEndExtraEnd', '... followed by one END too many', false, topLevel(['Rec      GROUP', 'Y          LONG;END', END, 'Count    LONG'])],
+
+    // #918 — a header continued with `|`: the terminator on the continuation line.
+    ['continuedEnd', 'GROUP(PointType), | then PRE(Inn) END, a method and the class END', true, inClass([inner('(PointType), |'), CONTINUED + ' END', RUN])],
+    ['continuedEndNoClassEnd', '... without the class END', false, inClass([inner('(PointType), |'), CONTINUED + ' END', RUN], { classEnd: false })],
+    ['continuedDot', 'GROUP(PointType), | then PRE(Inn). and a method and the class END', true, inClass([inner('(PointType), |'), CONTINUED + '.', RUN])],
+    ['continuedDotNoClassEnd', '... without the class END', false, inClass([inner('(PointType), |'), CONTINUED + '.', RUN], { classEnd: false })],
+    ['continuedEndDotIsClassEnd', 'GROUP(PointType), | then PRE(Inn) END. as the last member, no class END (two closes)', true, inClass([RUN, inner('(PointType), |'), CONTINUED + ' END.'], { classEnd: false })],
+    ['continuedOpen', 'control: GROUP(PointType), | then PRE(Inn) closes nothing: the GROUP needs its own END', false, inClass([inner('(PointType), |'), CONTINUED, RUN])],
+    ['continuedFieldEnd', 'a field continued with | whose continuation line ends in END', true, inClass([inner(''), FIELD + ', |', "               NAME('x') END", RUN])],
+    ['continuedFieldEndNoClassEnd', '... without the class END', false, inClass([inner(''), FIELD + ', |', "               NAME('x') END", RUN], { classEnd: false })],
+
     // One-line CLASS and INTERFACE.
     ['classTypeEnd', 'Holder CLASS,TYPE END, then an instance of it', true, topLevel(['Holder   CLASS,TYPE END', 'Obj      Holder'])],
     ['classParentTypeEnd', 'Holder CLASS(Base),TYPE END', true, topLevel([...base, 'Holder   CLASS(Base),TYPE END', 'Obj      Holder'], baseGo)],
@@ -136,7 +178,8 @@ const cwproj = name => `<?xml version="1.0" encoding="utf-8"?>
 
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'onelineend916-'));
 let wrong = 0;
-for (const [name, asks, expected, lines] of CASES) {
+const only = arg('only') && new RegExp(arg('only'), 'i');       // --only=<regex on the case name>
+for (const [name, asks, expected, lines] of CASES.filter(c => !only || only.test(c[0]))) {
     // One directory per case: a reused project returns stale object files.
     const dir = path.join(root, name);
     fs.mkdirSync(dir);

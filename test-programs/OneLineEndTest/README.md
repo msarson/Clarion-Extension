@@ -1,6 +1,6 @@
 # OneLineEndTest — a structure that opens and closes on one line
 
-Issues #916 and #917, following #915. The two source scanners in `server/src/utils/StructureDeclarationIndexer.ts` (`scanSourceForProcedures`, `scanSourceForDeclarations`) count how many structures a structure header closes on its own line (`sameLineCloses`): one for each terminator, a period or the word END, in the run that ends the line. This project asks the compiler what it counts for the same lines.
+Issues #916, #917 and #918, following #915. The two source scanners in `server/src/utils/StructureDeclarationIndexer.ts` (`scanSourceForProcedures`, `scanSourceForDeclarations`) count how many structures a structure header closes on its own line (`sameLineCloses`): one for each terminator, a period or the word END, in the run that ends the line. This project asks the compiler what it counts for the same lines.
 
 `run.js` builds one small program per case with MSBuild and the Clarion targets, one at a time, and prints what built against what it expects (exit 0 when every case matches):
 
@@ -8,7 +8,7 @@ Issues #916 and #917, following #915. The two source scanners in `server/src/uti
 node test-programs/OneLineEndTest/run.js --clarion=<Clarion install root>
 ```
 
-Fifty-one builds, about two and a half minutes. Run on Clarion 10 (10.0.12567) and the Clarion 12 beta (12.0.14204): every case gives the same result on both.
+Eighty-six builds, about four minutes (`--only=<regex>` runs the cases whose name matches). Run on Clarion 10 (10.0.12567) and the Clarion 12 beta (12.0.14204): every case gives the same result on both.
 
 Each case puts a method and a procedure after the line it asks about, so a structure left open, or closed too early, breaks the build. Most cases come with a twin that must fail (the class END left out, or one END too many), which is what shows how many structures the line closed.
 
@@ -24,7 +24,33 @@ Each case puts a method and a procedure after the line it asks about, so a struc
 - **`.END` with no space is not two terminators.** `Inner GROUP(PointType).END` is refused on its own line (`Expected: <ID> <LINEBREAK> , ;`). `END.` and `. END` are fine.
 - **A QUEUE is not a legal member of a CLASS**, on one line or several (`Not valid inside structure`). `Items QUEUE(ItemType) END` is fine in a procedure's data section.
 
-## What the scanners count
+## A member line that also closes (#918)
+
+The same run of terminators after a member, a field or a prototype, instead of after a header. The compiler counts it the same way: one close for each terminator.
+
+- **`X LONG END` as the last field of a GROUP inside a class closes the GROUP and only the GROUP.** The method after it is still a member and the class needs its own END; without it the build fails, and with the GROUP's own END after the line there is one END too many. `X LONG end ! note` does the same.
+- **`Run PROCEDURE() END` as the last prototype of a class closes the class**, and so does `Run PROCEDURE(),VIRTUAL END`, as `Run PROCEDURE().` does. A class END after it is refused. `Z LONG END` as the last field of a class closes it too, `Work PROCEDURE() END` closes an INTERFACE, and `Y LONG;END` closes a GROUP at the top level; one more END after either is refused.
+- **`X LONG;END` and `X LONG.;` close one.**
+- **`X LONG END.` and `X LONG END END` close two**: the GROUP and the class around it. Each builds as the last line of a class that has no END of its own and is refused when a method and the class END follow.
+- **`X LONG.END` with no space is refused**, as it is after a header (`Expected: <ID> <LINEBREAK> ( , ;`).
+- **END in a comment or in a string closes nothing** on a member line either: after `X LONG ! END` or `X LONG,NAME('END')` the GROUP needs its own END.
+- **A header continued with `|` is closed by the terminators that end its last line.** `Inner GROUP(PointType), |` then `PRE(Inn) END` closes the GROUP, `PRE(Inn).` does the same, and `PRE(Inn) END.` closes the GROUP and the class. A continuation line with no terminator leaves the GROUP open. A field continued with `|` is the same: `X LONG, |` then `NAME('x') END` closes the GROUP.
+
+| the member or continuation line ends with | compiler closes | scanners, before #918 |
+|---|---|---|
+| `.` | 1 | 1 |
+| `END` | 1 | 0 |
+| `;END` | 1 | 0 |
+| `.;` | 1 | 0 |
+| `END.` | 2 | 1 |
+| `END END` | 2 | 0 |
+| `PRE(Inn) END` on a continuation line | 1 | 0 |
+| `PRE(Inn).` on a continuation line | 1 | 1 |
+| `PRE(Inn) END.` on a continuation line | 2 | 1 |
+
+A member line goes through `countTrailingTerminators`, which counts the periods that end the line and nothing else, and a continuation line is read as a member line. So the structure a member line closes with END stays open in both scanners.
+
+## What the scanners count on a header line
 
 | the line ends with | compiler closes | scanners, before #917 | scanners, since #917 |
 |---|---|---|---|
