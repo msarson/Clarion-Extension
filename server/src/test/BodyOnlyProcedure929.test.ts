@@ -101,4 +101,61 @@ suite('#929 - a procedure whose only declaration is its body', () => {
     test('guard: on the body\'s own line Go to Implementation goes nowhere', async () => {
         assert.deepStrictEqual(lines(await new ImplementationProvider().provideImplementation(doc, at(14, 'Solo'))), []);
     });
+
+    test('a cancelled request is not looked up', async () => {
+        const cancelled = { isCancellationRequested: true, onCancellationRequested: () => ({ dispose() { /* nothing */ } }) };
+        assert.deepStrictEqual(lines(await new ImplementationProvider().provideImplementation(doc, at(8, 'Solo'), cancelled)), []);
+    });
+});
+
+/**
+ * A method spelled like a body-only procedure: `Obj.Solo()` and `SELF.Solo()` are the method,
+ * in the card and in Go to Implementation, never the procedure's body.
+ */
+suite('#929 - a method call is not the body-only procedure of the same name', () => {
+    const MEMBER_LINES = [
+        '  MEMBER()',                                   // 0
+        '  MAP',                                        // 1
+        '  END',                                        // 2
+        'Thing     CLASS,TYPE',                         // 3
+        'Solo        PROCEDURE(LONG n)',                // 4
+        'Other       PROCEDURE()',                      // 5
+        '          END',                                // 6
+        'Obj       Thing',                              // 7
+        '',                                             // 8
+        'Caller    PROCEDURE()',                        // 9
+        '  CODE',                                       // 10
+        '  Obj.Solo(1)',                                // 11
+        '  Solo(2)',                                    // 12
+        '',                                             // 13
+        'Thing.Other PROCEDURE()',                      // 14
+        '  CODE',                                       // 15
+        '  SELF.Solo(3)',                               // 16
+        '',                                             // 17
+        'Thing.Solo PROCEDURE(LONG n)',                 // 18
+        '  CODE',                                       // 19
+        '',                                             // 20
+        'Solo      PROCEDURE(LONG pValue)',             // 21  a body nothing prototypes
+        '  CODE',                                       // 22
+    ];
+    let doc: TextDocument;
+
+    setup(() => {
+        setServerInitialized(true);
+        TokenCache.getInstance().clearAllTokens();
+        doc = TextDocument.create('file:///c:/test929/MethodTwin.clw', 'clarion', 1, MEMBER_LINES.join('\r\n'));
+    });
+
+    const at = (line: number) => ({ line, character: MEMBER_LINES[line].indexOf('Solo') + 1 });
+    const lines = (answer: any) => definitionLocations(answer).map(l => l.line);
+
+    for (const [shape, line] of [['Obj.Solo()', 11], ['SELF.Solo()', 16]] as Array<[string, number]>) {
+        test(`${shape}: the card and Go to Implementation are the method's`, async () => {
+            const hover = await new HoverProvider().provideHover(doc, at(line));
+            assert.deepStrictEqual(lines(await new DefinitionProvider().provideDefinition(doc, at(line))), [4]);
+            assert.ok(hoverLocations(hover).some(l => l.line === 4), JSON.stringify(hoverLocations(hover)));
+            assert.ok(!hoverLocations(hover).some(l => l.line === 21), 'the card does not link the procedure body');
+            assert.deepStrictEqual(lines(await new ImplementationProvider().provideImplementation(doc, at(line))), [18]);
+        });
+    }
 });

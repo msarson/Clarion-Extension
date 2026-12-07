@@ -118,7 +118,7 @@ export class ImplementationProvider {
             if (detection.isProcedure) {
                 logger.info(`Detected procedure ${ProcedureCallDetector.getDetectionMessage(word, detection.isStartCall)}`);
                 const procedureTarget = await this.resolveProcedureReferenceImplementation(
-                    word, document, position, line, tokens, detection.isArgumentReference);
+                    word, document, position, line, tokens, detection.isArgumentReference, token);
                 if (procedureTarget) {
                     return procedureTarget.location;
                 }
@@ -210,7 +210,8 @@ export class ImplementationProvider {
         position: Position,
         line: string,
         tokens: Token[],
-        isArgumentReference: boolean
+        isArgumentReference: boolean,
+        token?: CancellationToken
     ): Promise<{ location: Location | null } | null> {
         // Find the MAP declaration first
         const mapDecl = this.mapResolver.findMapDeclaration(word, tokens, document, line);
@@ -352,7 +353,7 @@ export class ImplementationProvider {
 
         // #929 — no prototype anywhere: a procedure whose only declaration is its body, which
         // is where Go to Definition goes. Not from the body's own line.
-        const bodyOnly = await findBodyOnlyProcedure(word, document, position);
+        const bodyOnly = await findBodyOnlyProcedure(word, document, position, token);
         if (bodyOnly) {
             const onBody = bodyOnly.uri.toLowerCase() === document.uri.toLowerCase() && bodyOnly.range.start.line === position.line;
             logger.info('Found the body of a procedure nothing prototypes: ' + word);

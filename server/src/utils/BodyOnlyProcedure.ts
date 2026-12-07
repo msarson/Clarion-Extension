@@ -12,7 +12,7 @@
  * with its CODE.
  */
 import * as fs from 'fs';
-import { Location, Position } from 'vscode-languageserver-protocol';
+import { CancellationToken, Location, Position } from 'vscode-languageserver-protocol';
 import { TextDocument } from 'vscode-languageserver-textdocument';
 import { Token, TokenType } from '../ClarionTokenizer';
 import { TokenCache } from '../TokenCache';
@@ -54,7 +54,8 @@ function tokensOf(uri: string, document: TextDocument): Token[] | null {
 export async function findBodyOnlyProcedure(
     word: string,
     document: TextDocument,
-    position: Position
+    position: Position,
+    token?: CancellationToken
 ): Promise<Location | null> {
     if (!word || word.includes('.')) return null;
     const nameLower = word.toLowerCase();
@@ -64,7 +65,9 @@ export async function findBodyOnlyProcedure(
         return null;
     }
 
-    const definition = await new DefinitionProvider().provideDefinition(document, position);
+    if (token?.isCancellationRequested) return null;
+    const definition = await new DefinitionProvider().provideDefinition(document, position, token);
+    if (token?.isCancellationRequested) return null;
     const first = (Array.isArray(definition) ? definition[0] : definition) as any;
     const uri: string | undefined = first?.uri ?? first?.targetUri;
     const range = first?.range ?? first?.targetSelectionRange ?? first?.targetRange;
