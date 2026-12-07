@@ -631,6 +631,13 @@ export function scanSourceForProcedures(
         // compiled block includes it (mapCompileTrueTerminatorLineEnd). A block inside this
         // one is not followed: left out, this one does not read it, and compiled, the lines
         // of the inner one are in this one too.
+        // The block is followed only while the MAP it was opened in is open. Once that MAP
+        // has closed, inside the block (its END there) or not, a MAP opened later is outside
+        // the block as far as the scan can know, and every line of it counts.
+        if (mapDepth === 0) {
+            conditionalTerminator = null;
+            conditionalLineContinues = false;
+        }
         const inConditionalBlock = conditionalTerminator !== null;
         if (conditionalTerminator !== null && terminatorOnLine(rawLine, conditionalTerminator, true)) conditionalTerminator = null;
         // #919 — the lines of that block are not read: the compiler does not read them either.

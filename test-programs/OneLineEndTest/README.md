@@ -8,7 +8,7 @@ Issues #916, #917, #918, #919 and #920, following #915. The two source scanners 
 node test-programs/OneLineEndTest/run.js --clarion=<Clarion install root>
 ```
 
-Two hundred and twenty-seven builds, about twelve minutes (`--only=<regex>` runs the cases whose name matches). Run on Clarion 10 (10.0.12567) and the Clarion 12 beta (12.0.14204): every case gives the same result on both.
+Two hundred and thirty-six builds, about twelve minutes (`--only=<regex>` runs the cases whose name matches). Run on Clarion 10 (10.0.12567) and the Clarion 12 beta (12.0.14204): every case gives the same result on both.
 
 Each case puts a method and a procedure after the line it asks about, so a structure left open, or closed too early, breaks the build. Most cases come with a twin that must fail (the class END left out, or one END too many), which is what shows how many structures the line closed.
 
@@ -125,6 +125,8 @@ Asked before changing what the scanner counts on text a conditional block may le
 - **A prototype needs no parameter list.** `Bare` alone on an indented line declares a procedure, and so do `Bare,LONG` and, at column 0, `Bare PROCEDURE`. Each closes the MAP with a terminator after it: `Bare END`, `Bare.`, `Bare,LONG END` and `Bare PROCEDURE END` build as the last line of a MAP with no END, and a MAP END after one is refused.
 - **A return type needs no comma before it.** `Helper(LONG) LONG`, `Helper PROCEDURE(LONG pValue) LONG` and `Bare LONG` build, and `Helper(LONG) LONG END` closes the MAP.
 - **What follows the name or the list must be a type or an attribute.** `Bare Thing` and `Helper(LONG) Thing` are refused (`Illegal return type or attribute`).
+- **A return type is a name, `*Name`, `?` or `*?`.** `Ref(LONG),*STRING`, `Any1(LONG),?` and `Any2(LONG),*?` build; `Ref(LONG),&STRING` is refused (`Expected: <ID> *`).
+- **The attributes a prototype of a MAP ends with are names, some with an argument:** `,LONG,PROC,C,RAW,NAME('x'),DLL(1)`, `,PASCAL,DLL(_Yes_)`, `,TYPE` and `,PRIVATE` build. `,VIRTUAL` and `,DERIVED` are refused there (`Prototype illegal outside of CLASS structure`).
 
 So a line of prose has the shape of a prototype more often than it looks: `Moved.` is shaped like `Bare.`, and `Notes (old) moved.` like `Helper(LONG) LONG.`. Only the words tell them apart, and a return type can be a type the program declares.
 
@@ -136,7 +138,7 @@ So a line of prose has the shape of a prototype more often than it looks: `Moved
 
 A MODULE header, an INCLUDE and a directive are written the same way, and a line that starts with END or is only periods closes as it always did. Outside a conditional block nothing changes: every line of a MAP counts, `Bare.` and `Helper(LONG) LONG END` included, because there the compiler reads each line.
 
-The block is followed from its directive to the first line that holds its terminator, anywhere on that line and in the same case; that line is still a line of the block. A block inside it is not followed separately: if the outer one is left out the compiler does not read the inner directive, and if it is compiled the inner lines are lines of the outer block too. A directive that names the terminator of the block it is in ends that block, as it does for the compiler when the block is left out, and opens its own. A conditional block opened before the MAP is not followed, and neither is `COMPILE('***')` with no condition, which is always compiled.
+The block is followed from its directive to the first line that holds its terminator, anywhere on that line and in the same case; that line is still a line of the block. A block inside it is not followed separately: if the outer one is left out the compiler does not read the inner directive, and if it is compiled the inner lines are lines of the outer block too. A directive that names the terminator of the block it is in ends that block, as it does for the compiler when the block is left out, and opens its own. The block is followed only while the MAP it was opened in is open: when that MAP closes inside the block and the terminator comes later, a MAP opened after it is read as outside the block. A conditional block opened before the MAP is not followed, and neither is `COMPILE('***')` with no condition, which is always compiled.
 
 | a line inside a conditional block in a MAP | compiler, when the block is compiled | scanner, #919 | scanner, since #920 |
 |---|---|---|---|
@@ -151,11 +153,15 @@ The block is followed from its directive to the first line that holds its termin
 | `Helper(LONG) LONG END`, `Helper PROCEDURE(LONG pValue) LONG.` | 1 | 1 | 0 (limit) |
 | `Notes (old), moved.`, `Old procedure, removed.`, `Gone(see the notes).` | refused | 1 | 1 (limit) |
 | `END of the old notes` | refused | 1 | 1 (limit) |
+| `...` (prose that is only periods) | refused | 3 | 3 (limit) |
+| `Helper PROCEDURE(LONG pValue),DLL(Mode(Sub(Deep(1)))) END` | 1 | 1 | 0 (limit) |
 
 **Limits, inside a conditional block only**, each pinned by a test:
 
 - A prototype with no parameter list and no PROCEDURE keyword (`Bare.`, `Bare,LONG END`), or with no comma before its return type (`Helper(LONG) LONG END`), is read as prose: its terminator closes nothing, and the MAP stays open in the scanner.
+- A prototype whose attribute has an argument nested three or more levels deep (`,DLL(Mode(Sub(Deep(1))))`) is read as prose too. Two levels (`,DLL(Mode(1))`) are read.
 - Prose written as a prototype is (`Notes (old), moved.`), or starting with the word END, still closes the MAP early. A line starting with END closed a level before #919 too.
+- Prose that is only periods (`...`) closes one level for each period. A period alone on its line in a block that is compiled must close, so such a line is counted as it is outside a block.
 - Prose shaped like a prototype is indexed as one by the default scan (`Notes (old) moved.` gives a procedure `Notes`), as it always was.
 
 ## What the scanners count on a header line
