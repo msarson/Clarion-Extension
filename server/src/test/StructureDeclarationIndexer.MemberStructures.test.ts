@@ -585,6 +585,7 @@ suite('StructureDeclarationIndexer - END glued to a name, JOIN, and a stale stac
         '  Total = Loc:End',
         '  Total = Rec.Sub.End',
         '  x = SELF.End ! END',
+        // Guards: these two end in `)`, so no run starts and they passed on the old pattern too.
         'Finish          LIKE(Rec.End),PRE(Fin:End)',
         'Last            LONG,OVER(Loc:End)',
     ];

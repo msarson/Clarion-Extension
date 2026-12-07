@@ -8,7 +8,7 @@ Issues #916, #917 and #918, following #915. The two source scanners in `server/s
 node test-programs/OneLineEndTest/run.js --clarion=<Clarion install root>
 ```
 
-One hundred and fourteen builds, about six minutes (`--only=<regex>` runs the cases whose name matches). Run on Clarion 10 (10.0.12567) and the Clarion 12 beta (12.0.14204): every case gives the same result on both.
+One hundred and nineteen builds, about six minutes (`--only=<regex>` runs the cases whose name matches). Run on Clarion 10 (10.0.12567) and the Clarion 12 beta (12.0.14204): every case gives the same result on both.
 
 Each case puts a method and a procedure after the line it asks about, so a structure left open, or closed too early, breaks the build. Most cases come with a twin that must fail (the class END left out, or one END too many), which is what shows how many structures the line closed.
 
@@ -59,9 +59,9 @@ A JOIN has no label, and it is a structure of its own.
 - **A JOIN's END closes the JOIN and not the VIEW**, on the JOIN line or on a later one. `JOIN(CUS:CUSKey, ORD:CusID) END`, `JOIN(...).`, `JOIN(...),INNER END` and `JOIN(...);PROJECT(CUS:Name);END` each need the VIEW END after them, and one more END is refused. A JOIN with no END of its own takes the VIEW's (`Expected: JOIN`, `Expected a PROJECT statement` on the line after).
 - **The run counts as everywhere else.** `JOIN(...) END END` and `JOIN(...) END.` close the JOIN and the VIEW. Inside a JOIN, `PROJECT(CUS:Name) END` closes the JOIN; in a VIEW with no JOIN, `PROJECT(ORD:CusID) END` closes the VIEW.
 - **JOINs nest, one END each.** A nested `JOIN(REG:REGKey, CUS:RegionID) END` closes the inner JOIN only, `END END` both JOINs, `END END.` both and the VIEW.
-- **A VIEW is not a legal member of a CLASS or a GROUP** (`Not valid inside structure`), so a VIEW is always the outermost structure.
+- **A VIEW is refused inside every structure the scanners keep on their stack.** Tried, and refused on both compilers: a VIEW declared inside a CLASS, a GROUP, a QUEUE and a FILE's RECORD (`Not valid inside structure`), an INTERFACE (`Fields are not allowed in INTERFACE declaration`), a FILE before its RECORD (`Expected: <ID> RECORD`) and another VIEW (`Expected: JOIN`). Those seven are all the scanners push (CLASS, INTERFACE, QUEUE, GROUP, RECORD, FILE, VIEW), so for them a VIEW is always the outermost structure. No other container was tried.
 
-The scanners do not put a JOIN on their stack, so a JOIN's END takes the VIEW off it, and the VIEW's own END then finds nothing to take. Since a VIEW is never inside another structure, the stack is empty once the VIEW is done either way, and what follows the VIEW is read the same. The tests pin that for each of the shapes above.
+The scanners do not put a JOIN on their stack, so a JOIN's END takes the VIEW off it, and the VIEW's own END then finds nothing to take. Since a VIEW is never inside another structure on that stack, the stack is empty once the VIEW is done either way, and what follows the VIEW is read the same. The tests pin that for each of the shapes above.
 
 ## What the scanners count on a header line
 

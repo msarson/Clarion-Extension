@@ -872,6 +872,7 @@ suite('scanSourceForProcedures: END glued to a name is not a terminator (#918)',
         '  Total = Loc:End',
         '  Total = Rec.Sub.End',
         '  x = SELF.End ! END',
+        // Guards: these two end in `)`, so no run starts and they passed on the old pattern too.
         'Finish                LIKE(Rec.End),PRE(Fin:End)',
         'Last                  LONG,OVER(Loc:End)',
     ];

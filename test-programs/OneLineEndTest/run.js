@@ -59,6 +59,7 @@ const withFiles = declarations => [
     ...declarations, 'Count    LONG', '  CODE', '  Helper()', '', ...helper()];
 const inView = (body, { viewEnd = true } = {}) => withFiles(
     ['OrdView  VIEW(Orders)', '           PROJECT(ORD:ID)', ...body, ...(viewEnd ? [END] : [])]);
+const VIEW_MEMBER = ['OrdView    VIEW(Orders)', '             PROJECT(ORD:ID)', '           END'];
 const JOIN = '           JOIN(CUS:CUSKey, ORD:CusID)';
 const INNER_JOIN = '             JOIN(REG:REGKey, CUS:RegionID)';
 const base = ['Base     CLASS,TYPE', 'Go         PROCEDURE(),VIRTUAL', END];
@@ -190,6 +191,11 @@ const CASES = [
     ['viewAtTopLevel', 'reference: a VIEW with only a PROJECT, at the top level', true, withFiles(['OrdView  VIEW(Orders)', '           PROJECT(ORD:ID)', END])],
     ['viewInClass', 'a VIEW is not a legal member of a class', false, withFiles(['Holder   CLASS', 'OrdView    VIEW(Orders)', '             PROJECT(ORD:ID)', '           END', END])],
     ['viewInGroup', '... nor of a GROUP', false, withFiles(['Rec      GROUP', 'OrdView    VIEW(Orders)', '             PROJECT(ORD:ID)', '           END', END])],
+    ['viewInQueue', '... nor of a QUEUE', false, withFiles(['Items    QUEUE', ...VIEW_MEMBER, END])],
+    ['viewInInterface', '... nor of an INTERFACE', false, withFiles(['IRunner  INTERFACE', ...VIEW_MEMBER, END])],
+    ['viewInRecord', '... nor of a FILE\'s RECORD', false, withFiles(["Extra    FILE,DRIVER('TOPSPEED'),PRE(EXT),CREATE", 'Record     RECORD,PRE()', 'ID           LONG', ...VIEW_MEMBER, END, END])],
+    ['viewInFile', '... nor of a FILE, before its RECORD', false, withFiles(["Extra    FILE,DRIVER('TOPSPEED'),PRE(EXT),CREATE", ...VIEW_MEMBER, 'Record     RECORD,PRE()', 'ID           LONG', END, END])],
+    ['viewInView', '... nor of another VIEW', false, withFiles(['Outer    VIEW(Customer)', '           PROJECT(CUS:ID)', ...VIEW_MEMBER, END])],
 
     // One-line CLASS and INTERFACE.
     ['classTypeEnd', 'Holder CLASS,TYPE END, then an instance of it', true, topLevel(['Holder   CLASS,TYPE END', 'Obj      Holder'])],
