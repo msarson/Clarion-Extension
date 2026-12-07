@@ -8,7 +8,7 @@ Issues #916, #917, #918 and #919, following #915. The two source scanners in `se
 node test-programs/OneLineEndTest/run.js --clarion=<Clarion install root>
 ```
 
-One hundred and eighty-two builds, about nine minutes (`--only=<regex>` runs the cases whose name matches). Run on Clarion 10 (10.0.12567) and the Clarion 12 beta (12.0.14204): every case gives the same result on both.
+One hundred and ninety-two builds, about ten minutes (`--only=<regex>` runs the cases whose name matches). Run on Clarion 10 (10.0.12567) and the Clarion 12 beta (12.0.14204): every case gives the same result on both.
 
 Each case puts a method and a procedure after the line it asks about, so a structure left open, or closed too early, breaks the build. Most cases come with a twin that must fail (the class END left out, or one END too many), which is what shows how many structures the line closed.
 
@@ -96,7 +96,15 @@ The same run of terminators after a prototype in a MAP or in a MODULE, and after
 
 Before #919 the counter went down only on a line that starts with END or is a single period. A MAP or MODULE closed by any other line stayed open in the scanner until the next line of code that starts with END, the END of an IF, LOOP or CASE. Until then the implementations-only scan dropped every procedure body as a prototype, the default scan read each indented `Name(...)` statement as a prototype, and a class declared after the MAP lost its END to the counter and stayed open. A line read inside a MAP or MODULE now goes through `sameLineCloses`, as a header and a member line do.
 
-**Known limit: omitted text.** An OMIT block inside a MAP is skipped by the compiler: with a line of prose ending in a period between `OMIT('***')` and `***`, the MAP builds and still needs its own END. The scanner does not skip OMIT blocks. It reads the omitted line as a line of the MAP and, since #919, takes that period as a terminator, so the MAP is closed early: a prototype with no PROCEDURE keyword after the block is not indexed, and the implementations-only scan lists the column-0 prototypes after it as bodies. Before #919 the same line closed nothing. A test pins what the scanner does today.
+**An OMIT block inside a MAP.** The compiler does not read the lines of an unconditional `OMIT('***')` block: with a line of prose ending in a period between the directive and `***`, the MAP builds and still needs its own END. Counting the terminators that end a line in a MAP made such a line matter, so the scanner now leaves the block out too, while a MAP or MODULE is open. How the block ends, from the help (OMIT, Language Reference, Compiler Directives: "ends with the line that contains the same string constant as the terminator. The entire terminating line is included in the OMIT block") and compiled here:
+
+- **The terminator counts anywhere on a line**, inside a word too (`xx***yy`), and **in its own case**: `OMIT('EndOmit')` is not ended by `ENDOMIT` or `endomit`. A doubled quote in the directive is one quote in the terminator (`OMIT('end''s here')`).
+- **The whole terminator line is omitted**, whatever else it holds.
+- **The rest of the directive's own line is omitted**: after `OMIT('***');Helper(LONG)` Helper is not declared. With the terminator on that line (`OMIT('***') ! ***`) the block is that line alone.
+- **A prototype before the directive on its line is declared**, and the block is omitted: `Helper(LONG);OMIT('***')`.
+- **The conditional forms depend on a value the scanner does not have.** `OMIT('***',_NoSuchSwitch_)` omits nothing, and `COMPILE('***',_NoSuchSwitch_)` leaves its block out. The scanner reads both as lines of the MAP, as it always did: a block of prototypes is indexed whichever way its condition goes.
+
+**Known limit: text left out by a conditional block.** Prose ending in a period (or in END) inside a `COMPILE('***',_Flag_)` or `OMIT('***',_Flag_)` block in a MAP is read as a line of the MAP and, since #919, closes it early: a prototype with no PROCEDURE keyword after the block is not indexed, and the implementations-only scan lists the column-0 prototypes after it as bodies. Before #919 such a line closed nothing unless it started with END. A test pins what the scanner does today. Outside a MAP the scanner reads an OMIT block as code, as it always did.
 
 A MAP that opens and closes on one line was never read as a MAP (the scanner wants MAP alone on its line), so its depth is right either way; the prototype in `MAP;Local();END` is not indexed, nor the one in `MODULE('x');Helper(LONG);END`. `scanSourceForDeclarations` does not track MAP or MODULE: a MAP cannot be inside a structure it keeps on its stack, so that stack is empty there and a prototype line takes nothing off it.
 

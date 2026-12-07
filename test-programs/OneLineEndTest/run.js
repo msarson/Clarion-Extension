@@ -272,6 +272,7 @@ const CASES = [
     ['mapOmitSameLineTerminator', "OMIT('***') ! *** ends on its own line: the prototype on the next line is declared", true, inMap(["    OMIT('***') ! ***", PROTO, LOCAL, END])],
     ['mapOmitThenCode', "control: OMIT('***');Helper(LONG) on one line: the rest of the directive's line is omitted, Helper is not declared", false, inMap(["    OMIT('***');Helper(LONG)", ' Prose.', '    ***', LOCAL, END])],
     ['mapCodeThenOmit', "Helper(LONG);OMIT('***') on one line: the prototype before the directive is declared and the block is omitted", true, inMap(["      Helper(LONG);OMIT('***')", ' Prose.', '    ***', LOCAL, END])],
+    ['mapOmitQuotedTerminator', "OMIT('end''s here') ends at the line that holds end's here", true, inMap(["    OMIT('end''s here')", ' Prose.', " The end's here", PROTO, LOCAL, END])],
     ['mapOmitConditionalFalse', "OMIT('***',_NoSuchSwitch_) omits nothing: the prototype inside the block is declared", true, inMap(["    OMIT('***',_NoSuchSwitch_)", PROTO, '    ***', LOCAL, END])],
     ['mapCompileConditionalFalse', "COMPILE('***',_NoSuchSwitch_) omits its block: prose ending in a period closes nothing", true, inMap(["    COMPILE('***',_NoSuchSwitch_)", ' Prose that ends in a period.', '    ***', PROTO, LOCAL, END])],
     ['mapCompileConditionalFalseNoMapEnd', '... without the MAP END', false, inMap(["    COMPILE('***',_NoSuchSwitch_)", ' Prose that ends in a period.', '    ***', PROTO, LOCAL])],
