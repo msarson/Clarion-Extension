@@ -278,3 +278,89 @@ suite('A bare statement call to a procedure whose name ends in a colon (#929)', 
         assert.deepStrictEqual(await ask('caller.clw', '  No:', 'No:'), { f12: [], hover: null, impl: [], refs: [] });
     });
 });
+
+/**
+ * #929 - what follows the colon. `LongPrefix:Field` is a prefixed variable even when a
+ * procedure is named `LongPrefix:`; indented, both start with the tokens `LongPrefix` and `:`.
+ * And two overloads of a name ending in a colon: each call is listed with its own.
+ */
+suite('A name ending in a colon is not the prefix of a longer name (#929)', () => {
+    const PROG = [
+        '  PROGRAM',                                    // 0
+        '  MAP',                                        // 1
+        'LongPrefix: PROCEDURE()',                      // 2
+        'Over: PROCEDURE()',                            // 3
+        'Over: PROCEDURE(LONG pValue)',                 // 4
+        'Caller PROCEDURE()',                           // 5
+        '  END',                                        // 6
+        'LongPrefix:Field LONG',                        // 7
+        'X         LONG',                               // 8
+        '  CODE',                                       // 9
+        '  Caller()',                                   // 10
+        '',                                             // 11
+        'Caller PROCEDURE()',                           // 12
+        '  CODE',                                       // 13
+        '  LongPrefix:',                                // 14
+        '  LongPrefix:()',                              // 15
+        '  LongPrefix: ; Caller()',                     // 16
+        '  LongPrefix:Field = 1',                       // 17
+        '  X = LongPrefix:Field',                       // 18
+        '  Over:()',                                    // 19
+        '  Over:(X)',                                   // 20
+        '',                                             // 21
+        'LongPrefix: PROCEDURE()',                      // 22
+        '  CODE',                                       // 23
+        'Over: PROCEDURE()',                            // 24
+        '  CODE',                                       // 25
+        'Over: PROCEDURE(LONG pValue)',                 // 26
+        '  CODE',                                       // 27
+    ];
+    let fx: DiskSolution;
+    let doc: TextDocument;
+
+    suiteSetup(async () => {
+        setServerInitialized(true);
+        fx = createDiskSolution({ 'prog.clw': PROG });
+        await StructureDeclarationIndexer.getInstance().buildIndex(fx.root);
+        doc = fx.open('prog.clw');
+    });
+    suiteTeardown(async () => {
+        await (StructureDeclarationIndexer.getInstance() as unknown as { runDeferredValidations(): Promise<void> }).runDeferredValidations();
+        fx.dispose();
+        setServerInitialized(false);
+    });
+
+    const refsAt = async (line: number, character = 3) =>
+        ((await new ReferencesProvider().provideReferences(doc, { line, character }, { includeDeclaration: true })) ?? [])
+            .map(l => l.range.start.line).sort((a, b) => a - b);
+    const renameAt = async (line: number, character = 3) => {
+        const renamer = new RenameProvider();
+        await renamer.prepareRename(doc, { line, character });
+        const edit = await renamer.provideRename(doc, { line, character }, 'Renamed');
+        const lines: number[] = [];
+        for (const list of Object.values(edit?.changes ?? {})) for (const e of list) lines.push(e.range.start.line);
+        for (const change of (edit?.documentChanges ?? []) as any[]) for (const e of change.edits ?? []) lines.push(e.range.start.line);
+        return lines.sort((a, b) => a - b);
+    };
+
+    test('the procedure: its calls, with parentheses and before a semicolon, and no prefixed variable', async () => {
+        const want = [2, 14, 15, 16, 22];
+        for (const line of [14, 15, 16]) assert.deepStrictEqual(await refsAt(line), want, `from line ${line}`);
+        assert.deepStrictEqual(await refsAt(2, 1), want, 'from the prototype');
+        assert.deepStrictEqual(await renameAt(14), want, 'rename');
+    });
+
+    test('guard: the prefixed variable keeps its own list', async () => {
+        const want = [7, 17, 18];
+        assert.deepStrictEqual(await refsAt(17, 14), want);
+        assert.deepStrictEqual(await refsAt(18, 18), want);
+        assert.deepStrictEqual(await renameAt(17, 14), want, 'rename');
+    });
+
+    test('two overloads of a name ending in a colon: the arguments after the colon are counted', async () => {
+        // The overload filter counts a call's arguments from the token it matched, here the
+        // colon: `Over:(X)` has one and is left out of the list of the overload that takes none.
+        assert.deepStrictEqual(await refsAt(19), [3, 19, 24], 'from the call with no arguments');
+        assert.deepStrictEqual(await refsAt(3, 1), [3, 19, 24], 'from its prototype');
+    });
+});
