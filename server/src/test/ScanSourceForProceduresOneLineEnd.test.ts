@@ -1170,6 +1170,9 @@ suite('scanSourceForProcedures: a prototype line that also closes its MAP or MOD
         'Helper              PROCEDURE(LONG pValue) ! closes nothing.', 'Append              PROCEDURE(LONG pValue)',
         'Loc:End             PROCEDURE(LONG pValue)', '      Send(LONG),LONG', '      Helper(LONG pEnd)',
         "      Helper(LONG),LONG,NAME('END')", '      Helper(LONG) ! END',
+        // Review: an INCLUDE, a real-number default, attributes that end the line, a comment line.
+        "    INCLUDE('x.inc'),ONCE", 'Calc                PROCEDURE(REAL r=1.5)', 'Helper              PROCEDURE(LONG pValue),RAW',
+        'Helper              PROCEDURE(LONG pValue),PASCAL', '      Helper(LONG),LONG,RAW,PASCAL', '    ! the last one. END',
     ];
     for (const line of NO_CLOSE) {
         readsOnAfter(`guard: ${flat(line)} closes nothing, in a MODULE`, ['  MAP', MODULE, line, '    END', LOCAL, END]);
@@ -1180,6 +1183,10 @@ suite('scanSourceForProcedures: a prototype line that also closes its MAP or MOD
         ['  MAP', MODULE, PROTO + ', |', '                      LONG,PROC', '    END', LOCAL, END]);
     readsOnAfter('guard: two MODULEs, each closed by END on its own line',
         ['  MAP', MODULE, PROTO, '    END', "    MODULE('more.clw')", '      Other(LONG),LONG', '    END', LOCAL, END]);
+    readsOnAfter("guard: a MODULE whose name holds a period, MODULE('a.dll'), closed by END on its own line",
+        ['  MAP', "    MODULE('a.dll')", PROTO, '    END', LOCAL, END]);
+    readsOnAfter('guard: a comment line between two prototypes of a MODULE',
+        ['  MAP', MODULE, PROTO, '    ! Helper is the last one. END', '      Other(LONG),LONG', '    END', LOCAL, END]);
     readsOnAfter('guard: a MODULE and its MAP closed by a period each', ['  MAP', LOCAL, MODULE, PROTO, '    .', '  .']);
     readsOnAfter('guard: MAP END on one line', ['  MAP END']);
     readsOnAfter('guard: MAP. on one line', ['  MAP.']);
@@ -1207,6 +1214,31 @@ suite('scanSourceForProcedures: a prototype line that also closes its MAP or MOD
         ];
         assert.deepStrictEqual(scan(src).map(p => `${p.name}@${p.line}`), ['Holder.Run@4', 'Inner@6', 'Inner@11', 'Later@15']);
         assert.deepStrictEqual(scan(src, true).map(p => `${p.name}@${p.line}`), ['Holder.Run@4', 'Inner@11', 'Later@15']);
+    });
+
+    test('KNOWN LIMIT: omitted text in a MAP that ends in a period closes the MAP early', () => {
+        // The scanner does not skip OMIT blocks. The compiler does: this MAP builds, and it
+        // needs its END (test-programs/OneLineEndTest, mapOmitProse). The scanner reads the
+        // omitted line as a line of the MAP and takes its period as a terminator, so the MAP
+        // is closed three lines early. Until #919 that line closed nothing, and this source
+        // was read correctly: Other was indexed and the implementations-only scan left the
+        // two prototypes out. Pinned as it is, not as it should be; not fixed here.
+        const src = [
+            '  PROGRAM',
+            '  MAP',
+            "    OMIT('***')",
+            ' This text is prose, and it ends in a period.',
+            '    ***',
+            PROTO,
+            '      Other(LONG),LONG',
+            LOCAL,
+            END,
+            ...CODE_AFTER,
+        ];
+        // Should be Helper@5, Other@6, Local@7, Local@13, Holder.Run@17.
+        assert.deepStrictEqual(scan(src).map(p => `${p.name}@${p.line}`), ['Helper@5', 'Local@7', 'Local@13', 'Holder.Run@17']);
+        // Should be Local@13, Holder.Run@17.
+        assert.deepStrictEqual(scan(src, true).map(p => `${p.name}@${p.line}`), ['Helper@5', 'Local@7', 'Local@13', 'Holder.Run@17']);
     });
 
     test('guard: more terminators than there is to close leave the depth at zero', () => {

@@ -264,6 +264,9 @@ const CASES = [
     ['mapProtoNameEndNoOwnEnd', '... without its own END', false, inMap([LOCAL, PROTO + ",NAME('END')"])],
     ['mapProtoNameEndThenEnd', "Helper PROCEDURE(LONG pValue),NAME('END') END closes the MAP once", true, inMap([LOCAL, PROTO + ",NAME('END') END"])],
 
+    ['mapOmitProse', 'an OMIT block in a MAP whose omitted text is prose ending in a period, then two prototypes and the MAP END', true, inMap(["    OMIT('***')", ' This text is prose, and it ends in a period.', '    ***', PROTO, LOCAL, END])],
+    ['mapOmitProseNoMapEnd', '... without the MAP END: the omitted period closed nothing', false, inMap(["    OMIT('***')", ' This text is prose, and it ends in a period.', '    ***', PROTO, LOCAL])],
+
     // #919 — a MODULE or a MAP that opens and closes on one line.
     ['moduleOneLineEnd', "MODULE('helpers.clw') END, then a prototype of the MAP and the MAP END", true, inMap([MODULE + ' END', LOCAL, END], { helper: null })],
     ['moduleOneLineEndNoMapEnd', '... without the MAP END: END closed the MODULE only', false, inMap([MODULE + ' END', LOCAL], { helper: null })],

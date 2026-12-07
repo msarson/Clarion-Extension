@@ -8,7 +8,7 @@ Issues #916, #917, #918 and #919, following #915. The two source scanners in `se
 node test-programs/OneLineEndTest/run.js --clarion=<Clarion install root>
 ```
 
-One hundred and eighty builds, about nine minutes (`--only=<regex>` runs the cases whose name matches). Run on Clarion 10 (10.0.12567) and the Clarion 12 beta (12.0.14204): every case gives the same result on both.
+One hundred and eighty-two builds, about nine minutes (`--only=<regex>` runs the cases whose name matches). Run on Clarion 10 (10.0.12567) and the Clarion 12 beta (12.0.14204): every case gives the same result on both.
 
 Each case puts a method and a procedure after the line it asks about, so a structure left open, or closed too early, breaks the build. Most cases come with a twin that must fail (the class END left out, or one END too many), which is what shows how many structures the line closed.
 
@@ -95,6 +95,8 @@ The same run of terminators after a prototype in a MAP or in a MODULE, and after
 | `MAP END`, `MAP.`, `MAP;Local();END` | opens one, closes it | not read as a MAP | not read as a MAP |
 
 Before #919 the counter went down only on a line that starts with END or is a single period. A MAP or MODULE closed by any other line stayed open in the scanner until the next line of code that starts with END, the END of an IF, LOOP or CASE. Until then the implementations-only scan dropped every procedure body as a prototype, the default scan read each indented `Name(...)` statement as a prototype, and a class declared after the MAP lost its END to the counter and stayed open. A line read inside a MAP or MODULE now goes through `sameLineCloses`, as a header and a member line do.
+
+**Known limit: omitted text.** An OMIT block inside a MAP is skipped by the compiler: with a line of prose ending in a period between `OMIT('***')` and `***`, the MAP builds and still needs its own END. The scanner does not skip OMIT blocks. It reads the omitted line as a line of the MAP and, since #919, takes that period as a terminator, so the MAP is closed early: a prototype with no PROCEDURE keyword after the block is not indexed, and the implementations-only scan lists the column-0 prototypes after it as bodies. Before #919 the same line closed nothing. A test pins what the scanner does today.
 
 A MAP that opens and closes on one line was never read as a MAP (the scanner wants MAP alone on its line), so its depth is right either way; the prototype in `MAP;Local();END` is not indexed, nor the one in `MODULE('x');Helper(LONG);END`. `scanSourceForDeclarations` does not track MAP or MODULE: a MAP cannot be inside a structure it keeps on its stack, so that stack is empty there and a prototype line takes nothing off it.
 
