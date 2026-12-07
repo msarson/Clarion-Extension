@@ -369,3 +369,75 @@ suite('Rename of a colon-named procedure whose call the reference search does no
         assert.deepStrictEqual(await rename('FnPlain'), ['lib.inc:2']);
     });
 });
+
+/**
+ * No solution loaded, and code that builds: the program's MAP includes the prototypes, a MEMBER
+ * module calls the procedure too. Before the procedure index answered for a colon name, Find
+ * All References from the program's call listed the prototype, the body and both calls. The
+ * index answer must not narrow that to the files the declaration alone leads to.
+ */
+suite('References to a colon-named procedure with no solution loaded keep every call (#922)', () => {
+    let dir: string;
+    let savedLibsrc: string[] = [];
+    const indexer = StructureDeclarationIndexer.getInstance();
+
+    const SOURCES: Record<string, string[]> = {
+        'lib.inc': ["  MODULE('libmod.clw')", 'Lib:C PROCEDURE()', '  END'],
+        'libmod.clw': ["  MEMBER('host.clw')", '  MAP', '  END', 'Lib:C PROCEDURE()', '  CODE'],
+        'host.clw': ['  PROGRAM', '  MAP', "    INCLUDE('lib.inc'),ONCE", "    MODULE('caller.clw')", 'Caller PROCEDURE', '    END', '  END', '  CODE', '  Lib:C()'],
+        'caller.clw': ["  MEMBER('host.clw')", '  MAP', '  END', 'Caller PROCEDURE', '  CODE', '  Lib:C()'],
+    };
+    const WHOLE = ['caller.clw:5', 'host.clw:8', 'lib.inc:1', 'libmod.clw:3'];
+    const open = (file: string) => TextDocument.create('file:///' + path.join(dir, file).replace(/\\/g, '/'), 'clarion', 1, SOURCES[file].join('\r\n'));
+    const show = (uri: string, line: number) => `${path.basename(decodeURIComponent(uri)).toLowerCase()}:${line}`;
+
+    suiteSetup(async () => {
+        setServerInitialized(true);
+        dir = fs.mkdtempSync(path.join(os.tmpdir(), 'colon-refs-922-'));
+        for (const [name, lines] of Object.entries(SOURCES)) fs.writeFileSync(path.join(dir, name), lines.join('\r\n'));
+        savedLibsrc = serverSettings.libsrcPaths;
+        serverSettings.libsrcPaths = [dir];
+        indexer.clearCache();
+        await indexer.buildIndex(dir);
+    });
+    suiteTeardown(async () => {
+        await (indexer as unknown as { runDeferredValidations(): Promise<void> }).runDeferredValidations();
+        serverSettings.libsrcPaths = savedLibsrc;
+        indexer.clearCache();
+        TokenCache.getInstance().clearAllTokens();
+        setServerInitialized(false);
+        try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* best effort */ }
+    });
+
+    test('from the program\'s call: the prototype, the body and both calls', async () => {
+        const position = { line: SOURCES['host.clw'].indexOf('  Lib:C()'), character: 3 };
+        const refs = await new ReferencesProvider().provideReferences(open('host.clw'), position, { includeDeclaration: true });
+        assert.deepStrictEqual((refs ?? []).map(l => show(l.uri, l.range.start.line)).sort(), WHOLE);
+    });
+
+    test('rename from the program\'s call edits all four', async () => {
+        const position = { line: SOURCES['host.clw'].indexOf('  Lib:C()'), character: 3 };
+        const edit = await new RenameProvider().provideRename(open('host.clw'), position, 'Renamed');
+        const edits: string[] = [];
+        for (const change of (edit?.documentChanges ?? []) as any[]) {
+            for (const e of change.edits ?? []) edits.push(show(change.textDocument.uri, e.range.start.line));
+        }
+        assert.deepStrictEqual(edits.sort(), WHOLE);
+    });
+
+    test('rename from the MEMBER module\'s call edits all four or is refused', async () => {
+        const position = { line: SOURCES['caller.clw'].indexOf('  Lib:C()'), character: 3 };
+        let edits: string[] | 'refused' = [];
+        try {
+            const edit = await new RenameProvider().provideRename(open('caller.clw'), position, 'Renamed');
+            for (const change of (edit?.documentChanges ?? []) as any[]) {
+                for (const e of change.edits ?? []) (edits as string[]).push(show(change.textDocument.uri, e.range.start.line));
+            }
+            (edits as string[]).sort();
+        } catch {
+            edits = 'refused';
+        }
+        // Nothing at all (no edit) is what it did before; a part of the four is the defect.
+        assert.ok(edits === 'refused' || edits.length === 0 || JSON.stringify(edits) === JSON.stringify(WHOLE), JSON.stringify(edits));
+    });
+});
