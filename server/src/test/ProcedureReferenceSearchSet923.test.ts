@@ -523,6 +523,103 @@ suite('A file searched on reach alone lists only what resolves to the declaratio
     });
 });
 
+// ── A project that declares the name for itself ─────────────────────────────────────────────
+
+const GHOST_LIB: Sources = {
+    'lib/ghost.inc': ["  MODULE('ghostmod.clw')", 'GhostP PROCEDURE()', '  END'],
+    'lib/ghostmod.clw': ['  MEMBER()', '  MAP', '  END', 'GhostP PROCEDURE()', '  CODE'],
+    'A/a.clw': ['  PROGRAM', '  MAP', '  END', '  CODE', '  GhostP()'],
+};
+/** Program C with its own GhostP, declared with `keyword`, and a module that sees no prototype. */
+const ownerC = (keyword: string): Sources => ({
+    'C/c.clw': ['  PROGRAM', '  MAP', "    INCLUDE('c_map.inc'),ONCE", '  END', '  CODE', '  GhostP()'],
+    'C/c_map.inc': ["    MODULE('c_gmod.clw')", `GhostP ${keyword}()`, '    END'],
+    'C/c_gmod.clw': ["  MEMBER('c.clw')", '  MAP', '  END', `GhostP ${keyword}()`, '  CODE'],
+    'C/c_bare.clw': ['  MEMBER()', '  MAP', '  END', 'Bare PROCEDURE()', '  CODE', '  GhostP()'],
+});
+/** The library procedure's uses in program A, its prototype and its body. */
+const GHOST_OF_A = ['a.clw:4', 'ghost.inc:1', 'ghostmod.clw:3'];
+
+suite('A project that declares a procedure of that name for itself (#923)', () => {
+    let fx: Fixture | undefined;
+    setup(() => setServerInitialized(true));
+    teardown(async () => {
+        await fx?.dispose();
+        fx = undefined;
+        setServerInitialized(false);
+    });
+
+    for (const keyword of ['PROCEDURE', 'FUNCTION']) {
+        test(`declared with ${keyword}: a module of it that sees no prototype is not listed with the library procedure`, async () => {
+            const sources = { ...GHOST_LIB, ...ownerC(keyword) };
+            fx = await createFixture(sources, { A: ['A/a.clw'], C: ['C/c.clw', 'C/c_gmod.clw', 'C/c_bare.clw'] });
+            const got = await fromCall(fx, sources, 'A/a.clw', 'GhostP');
+            assert.deepStrictEqual(got.refs, GHOST_OF_A, 'Find All References');
+            assert.deepStrictEqual(got.rename, GHOST_OF_A, 'Rename');
+        });
+    }
+
+    for (const keyword of ['PROCEDURE', 'FUNCTION']) {
+        test(`declared with ${keyword} in the program's own MAP, the body in the program file: the same`, async () => {
+            const sources: Sources = {
+                ...GHOST_LIB,
+                'C/c.clw': ['  PROGRAM', '  MAP', `GhostP ${keyword}()`, '  END', '  CODE', '  GhostP()', '', `GhostP ${keyword}()`, '  CODE'],
+                'C/c_bare.clw': ['  MEMBER()', '  MAP', '  END', 'Bare PROCEDURE()', '  CODE', '  GhostP()'],
+            };
+            fx = await createFixture(sources, { A: ['A/a.clw'], C: ['C/c.clw', 'C/c_bare.clw'] });
+            const got = await fromCall(fx, sources, 'A/a.clw', 'GhostP');
+            assert.deepStrictEqual(got.refs, GHOST_OF_A, 'Find All References');
+            assert.deepStrictEqual(got.rename, GHOST_OF_A, 'Rename');
+        });
+    }
+
+    test('the order of the project\'s files does not matter: the module that sees no prototype listed first', async () => {
+        const sources = { ...GHOST_LIB, ...ownerC('PROCEDURE') };
+        fx = await createFixture(sources, { A: ['A/a.clw'], C: ['C/c_bare.clw', 'C/c.clw', 'C/c_gmod.clw'] });
+        const got = await fromCall(fx, sources, 'A/a.clw', 'GhostP');
+        assert.deepStrictEqual(got.refs, GHOST_OF_A, 'Find All References');
+        assert.deepStrictEqual(got.rename, GHOST_OF_A, 'Rename');
+    });
+
+    test('asked from that module itself: its own call stays, with the library procedure\'s uses', async () => {
+        // The request's file is exempt: the lookup at the cursor answered the library
+        // procedure, so its occurrence is listed; program C's own GhostP is not.
+        const sources = { ...GHOST_LIB, ...ownerC('PROCEDURE') };
+        fx = await createFixture(sources, { A: ['A/a.clw'], C: ['C/c.clw', 'C/c_gmod.clw', 'C/c_bare.clw'] });
+        const want = [...GHOST_OF_A, 'c_bare.clw:5'].sort();
+        const got = await fromCall(fx, sources, 'C/c_bare.clw', 'GhostP');
+        assert.deepStrictEqual(got.refs, want, 'Find All References');
+        assert.deepStrictEqual(got.rename, want, 'Rename');
+    });
+
+    test('known limit: a program that includes the header, with one module that redeclares the name in its own MAP', async () => {
+        // Programs A and E both include the header, so E's calls in e.clw and e_m.clw are real
+        // uses, and they are listed. E's module e_own.clw declares a SharedP of its own in its
+        // module MAP; the lookup answers the header's prototype before a file's own MAP, so
+        // that module's prototype, call and body (lines 2, 6, 8) read as the library procedure
+        // and are listed with it. This pins today's answer; those three are not the answer
+        // wanted. E's project is not taken as declaring the name for itself.
+        const sources: Sources = {
+            'lib/shared.inc': ["  MODULE('sharedmod.clw')", 'SharedP PROCEDURE()', '  END'],
+            'lib/sharedmod.clw': ['  MEMBER()', '  MAP', '  END', 'SharedP PROCEDURE()', '  CODE'],
+            'A/a.clw': ['  PROGRAM', '  MAP', "    INCLUDE('shared.inc'),ONCE", '  END', '  CODE', '  SharedP()'],
+            'E/e.clw': [
+                '  PROGRAM', '  MAP', "    INCLUDE('shared.inc'),ONCE",
+                "    MODULE('e_m.clw')", 'EM PROCEDURE()', '    END',
+                "    MODULE('e_own.clw')", 'EO PROCEDURE()', '    END',
+                '  END', '  CODE', '  SharedP()',
+            ],
+            'E/e_m.clw': ["  MEMBER('e.clw')", '  MAP', '  END', 'EM PROCEDURE()', '  CODE', '  SharedP()'],
+            'E/e_own.clw': ["  MEMBER('e.clw')", '  MAP', 'SharedP PROCEDURE()', '  END', 'EO PROCEDURE()', '  CODE', '  SharedP()', '', 'SharedP PROCEDURE()', '  CODE'],
+        };
+        fx = await createFixture(sources, { E: ['E/e.clw', 'E/e_m.clw', 'E/e_own.clw'], A: ['A/a.clw'] });
+        const fromA = await fromCall(fx, sources, 'A/a.clw', 'SharedP');
+        const limited = ['a.clw:5', 'e.clw:11', 'e_m.clw:5', 'e_own.clw:2', 'e_own.clw:6', 'e_own.clw:8', 'shared.inc:1', 'sharedmod.clw:3'];
+        assert.deepStrictEqual(fromA.refs, limited, 'Find All References from A');
+        assert.deepStrictEqual(fromA.rename, limited, 'Rename from A');
+    });
+});
+
 // ── A module-callout include (#322), asked from a module no project owns ────────────────────
 
 const CALLOUT_NAMES = ['ApIt', 'Ap:It'];
