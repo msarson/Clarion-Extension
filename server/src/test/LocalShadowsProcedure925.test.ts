@@ -13,8 +13,10 @@
  *     with no such procedure fails with "Unknown procedure label");
  *   - anywhere else (`Name = 1`, `X = Name`) it is the data (with no data of that name,
  *     both fail with "Unknown identifier").
- * Not decided here: a procedure passed by name (`START(Name)`) beside data of that name is
- * read as the data. Not asked here either: the list of the module data itself, and a call in a
+ * The argument of `START(Name)` beside data of that name is the procedure too (it compiles
+ * there, and fails with no such procedure). Known limit: any other pass by name beside data
+ * of that name is read as the data (`ADDRESS(Name)` there is "ADDRESS parameter ambiguous").
+ * Not asked here either: the list of the module data itself, and a call in a
  * procedure whose ROUTINE declares data of that name (the lookup at the cursor answers the
  * routine's data there).
  */
@@ -138,7 +140,7 @@ function usesOfTally(sources: Sources): string[] {
     const found: string[] = [];
     for (const [file, lines] of Object.entries(sources)) {
         lines.forEach((text, i) => {
-            if (text === '  Tally()' || text === '  Tally' || text === 'Tally PROCEDURE()') found.push(`${file}:${i}`);
+            if (text === '  Tally()' || text === '  Tally' || text === '  START(Tally)' || text === 'Tally PROCEDURE()') found.push(`${file}:${i}`);
         });
     }
     return found.sort();
@@ -181,7 +183,7 @@ const SHADOWED: Sources = {
     // A parameter.
     'param.clw': ["  MEMBER('prog.clw')", 'Param PROCEDURE(LONG Tally)', '  CODE', '  Tally = 1'],
     // The data and calls of the procedure side by side: the calls are the procedure's.
-    'both.clw': ["  MEMBER('prog.clw')", 'Both PROCEDURE()', 'Tally LONG', '  CODE', '  Tally = 2', '  Tally()', '  Tally'],
+    'both.clw': ["  MEMBER('prog.clw')", 'Both PROCEDURE()', 'Tally LONG', '  CODE', '  Tally = 2', '  Tally()', '  Tally', '  START(Tally)'],
 };
 const ALL = Object.keys(SHADOWED);
 
@@ -198,7 +200,7 @@ suite('A procedure and data of the same name, with a solution loaded (#925)', ()
     });
 
     test('the fixture holds what the tests rely on', () => {
-        assert.deepStrictEqual(want, ['both.clw:5', 'both.clw:6', 'prog.clw:18', 'prog.clw:21', 'prog.clw:23', 'rtn.clw:3', 'shadow.clw:8']);
+        assert.deepStrictEqual(want, ['both.clw:5', 'both.clw:6', 'both.clw:7', 'prog.clw:18', 'prog.clw:21', 'prog.clw:23', 'rtn.clw:3', 'shadow.clw:8']);
     });
 
     const FROM: Array<[string, string, string]> = [

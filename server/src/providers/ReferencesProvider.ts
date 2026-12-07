@@ -676,6 +676,8 @@ export class ReferencesProvider {
         await refIdxPlain.verifyFilesFresh(filesToSearch);
         let ycPlain = 0;
         const reachFiles: { key: string; kept: Location[]; ownsProcedure: boolean }[] = [];
+        // #925: data spelled like the procedure is not a use of it.
+        const isProcedureSearch = symbolInfo.type === 'PROCEDURE' || symbolInfo.type === 'FUNCTION';
         for (const fileUri of filesToSearch) {
             if (await this.yieldIfNeeded(ycPlain++, token)) return null;
             if (!refIdxPlain.mayContain(fileUri, searchWord)) continue;
@@ -690,6 +692,8 @@ export class ReferencesProvider {
                 if (fileKey !== ReferencesProvider.searchSetKey(document.uri) && (checked.ownsProcedure || checked.kept.length > 0)) {
                     reachFiles.push({ key: fileKey, kept: checked.kept, ownsProcedure: checked.ownsProcedure });
                 }
+            } else if (isProcedureSearch) {
+                fileLocations = this.dropDataOfThatName(fileLocations, fileUri, searchWord, document);
             }
             locations.push(...fileLocations);
         }
@@ -3739,6 +3743,54 @@ export class ReferencesProvider {
             if (verdict) kept.push(loc);
         }
         return { kept, ownsProcedure };
+    }
+
+    /**
+     * #925 — the hits of one file for a procedure, without the data of that name. Data and a
+     * procedure of one name coexist (compiled, Clarion 10): where a parameter, a local, a
+     * routine's local or the file's own module data declares the name, an occurrence is that
+     * data unless it is used as only a procedure can be: `Name(...)`, `Name` alone as a
+     * statement, the argument of `START(`, or the label of a PROCEDURE line. The scope is read
+     * with the lookups findSymbol uses, once per scope. Known limit: any other pass by name
+     * beside such data reads as the data, and global data seen from another module is not looked up.
+     */
+    private dropDataOfThatName(locations: Location[], fileUri: string, word: string, cursorDocument: TextDocument): Location[] {
+        if (locations.length === 0 || word.includes(':')) return locations;
+        const isCursorFile = ReferencesProvider.searchSetKey(fileUri) === ReferencesProvider.searchSetKey(cursorDocument.uri);
+        const text = isCursorFile ? cursorDocument.getText() : this.tokenCache.getDocumentText(fileUri) ?? this.readFileTextForUri(fileUri);
+        if (text === null) return locations;
+        const doc = isCursorFile ? cursorDocument : TextDocument.create(fileUri, 'clarion', 1, text);
+        const tokens = this.tokenCache.getTokensByUri(doc.uri) ?? this.tokenCache.getTokens(doc);
+        const isData = (found: SymbolInfo | null): boolean => !!found && found.type !== 'PROCEDURE' && found.type !== 'FUNCTION' &&
+            (found.scope.type === 'parameter' || !this.isProcedureDeclaration(doc.uri, found.location.line));
+        let moduleData: boolean | undefined;
+        const dataInScope = new Map<Token, boolean>();
+        const declaresData = (line: number): boolean => {
+            const scope = TokenHelper.getInnermostScopeAtLine(tokens, line);
+            if (scope) {
+                let local = dataInScope.get(scope);
+                if (local === undefined) {
+                    local = isData((scope.subType === TokenType.Routine ? this.symbolFinder.findRoutineLocalVariable(word, tokens, scope, doc) : null)
+                        ?? this.symbolFinder.findParameter(word, doc, scope)
+                        ?? this.symbolFinder.findLocalVariable(word, tokens, scope, doc, undefined, line));
+                    dataInScope.set(scope, local);
+                }
+                if (local) return true;
+            }
+            moduleData ??= isData(this.symbolFinder.findModuleVariable(word, tokens, doc));
+            return moduleData;
+        };
+        const usedAsProcedure = (loc: Location): boolean => {
+            const line = loc.range.start.line;
+            const lineText = doc.getText({ start: { line, character: 0 }, end: { line: line + 1, character: 0 } }).replace(/\r?\n$/, '');
+            const before = lineText.slice(0, loc.range.start.character);
+            const after = lineText.slice(loc.range.end.character);
+            if (/^\s*\(/.test(after)) return true;                                  // Name(...)
+            if (before.length > 0 && /^\s*$/.test(before) && /^\s*(!.*)?$/.test(after)) return true; // Name alone
+            if (/\bSTART\s*\(\s*$/i.test(before)) return true;                      // START(Name
+            return before.length === 0 && this.isProcedureDeclaration(doc.uri, line);
+        };
+        return locations.filter(loc => !declaresData(loc.range.start.line) || usedAsProcedure(loc));
     }
 
     private getFilesToSearch(symbolInfo: SymbolInfo, currentDocument: TextDocument, crossProjectDll: boolean = true, gained?: Set<string>): string[] {
