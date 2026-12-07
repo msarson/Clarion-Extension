@@ -8,7 +8,7 @@ Issues #916, #917 and #918, following #915. The two source scanners in `server/s
 node test-programs/OneLineEndTest/run.js --clarion=<Clarion install root>
 ```
 
-Eighty-six builds, about four minutes (`--only=<regex>` runs the cases whose name matches). Run on Clarion 10 (10.0.12567) and the Clarion 12 beta (12.0.14204): every case gives the same result on both.
+One hundred and fourteen builds, about six minutes (`--only=<regex>` runs the cases whose name matches). Run on Clarion 10 (10.0.12567) and the Clarion 12 beta (12.0.14204): every case gives the same result on both.
 
 Each case puts a method and a procedure after the line it asks about, so a structure left open, or closed too early, breaks the build. Most cases come with a twin that must fail (the class END left out, or one END too many), which is what shows how many structures the line closed.
 
@@ -49,6 +49,17 @@ The same run of terminators after a member, a field or a prototype, instead of a
 | `PRE(Inn) END.` on a continuation line | 2 | 1 | 2 |
 
 Before #918 a member line counted the periods that end it and nothing else, and a continuation line is read as a member line. So the structure a member line closed with END stayed open in both scanners. A member line now goes through `sameLineCloses` as a header does, and the one form read differently from the compiler is again `.END`: two closes to the scanners, refused by the compiler.
+
+## A JOIN in a VIEW (#918)
+
+A JOIN has no label, and it is a structure of its own.
+
+- **A JOIN's END closes the JOIN and not the VIEW**, on the JOIN line or on a later one. `JOIN(CUS:CUSKey, ORD:CusID) END`, `JOIN(...).`, `JOIN(...),INNER END` and `JOIN(...);PROJECT(CUS:Name);END` each need the VIEW END after them, and one more END is refused. A JOIN with no END of its own takes the VIEW's (`Expected: JOIN`, `Expected a PROJECT statement` on the line after).
+- **The run counts as everywhere else.** `JOIN(...) END END` and `JOIN(...) END.` close the JOIN and the VIEW. Inside a JOIN, `PROJECT(CUS:Name) END` closes the JOIN; in a VIEW with no JOIN, `PROJECT(ORD:CusID) END` closes the VIEW.
+- **JOINs nest, one END each.** A nested `JOIN(REG:REGKey, CUS:RegionID) END` closes the inner JOIN only, `END END` both JOINs, `END END.` both and the VIEW.
+- **A VIEW is not a legal member of a CLASS or a GROUP** (`Not valid inside structure`), so a VIEW is always the outermost structure.
+
+The scanners do not put a JOIN on their stack, so a JOIN's END takes the VIEW off it, and the VIEW's own END then finds nothing to take. Since a VIEW is never inside another structure, the stack is empty once the VIEW is done either way, and what follows the VIEW is read the same. The tests pin that for each of the shapes above.
 
 ## What the scanners count on a header line
 

@@ -568,6 +568,108 @@ suite('StructureDeclarationIndexer - a member line that also closes a structure 
     });
 });
 
+// #918 review. END glued to a period, a colon or a word character is the end of a name, not
+// a terminator; a JOIN's END; and what a code line does to a stale stack. The reasons are
+// with the same suites in ScanSourceForProceduresOneLineEnd.test.ts.
+suite('StructureDeclarationIndexer - END glued to a name, JOIN, and a stale stack (#918)', () => {
+
+    const afterType = ['AfterType     GROUP,TYPE', 'Value           LONG', '              END'];
+
+    // Read as a close, the line would end the class, and Extra would be indexed.
+    const NAMES_ENDING_IN_END = [
+        '  x = SELF.End',
+        '  RETURN Rec.End',
+        '  Total = Loc:End',
+        '  Total = Rec.Sub.End',
+        '  x = SELF.End ! END',
+        'Finish          LIKE(Rec.End),PRE(Fin:End)',
+        'Last            LONG,OVER(Loc:End)',
+    ];
+    for (const line of NAMES_ENDING_IN_END) {
+        test(`${line.trim().replace(/\s+/g, ' ')} closes nothing`, () => {
+            const n = names([
+                'HolderClass   CLASS,TYPE',
+                'Run             PROCEDURE',
+                line,
+                'Extra           GROUP(ExtraType) END',
+                '              END',
+                ...afterType,
+            ].join('\n'));
+            assert.deepStrictEqual(n, ['HolderClass', 'AfterType']);
+        });
+    }
+
+    const STILL_CLOSES = [
+        'Flags           LONG. END',
+        'Flags           LONG END.',
+        'Flags           LONG;END',
+        'Flags           LONG(1)END',
+        "Flags           LONG,NAME('z')END",
+        'Flags           LONG .;END',
+    ];
+    for (const line of STILL_CLOSES) {
+        test(`guard: ${line.replace(/\s+/g, ' ')} still closes the class`, () => {
+            const n = names(['HolderClass   CLASS,TYPE', 'Run             PROCEDURE', line, ...afterType].join('\n'));
+            assert.deepStrictEqual(n, ['HolderClass', 'AfterType']);
+        });
+    }
+
+    const JOIN = '                  JOIN(CUS:CusKey, ORD:CusID)';
+    const INNER = '                    JOIN(REG:RegKey, CUS:RegionID)';
+    const JOINS: [string, string[]][] = [
+        ['a one-line JOIN END', [JOIN + ' END']],
+        ['a one-line JOIN closed by a period', [JOIN + '.']],
+        ['a one-line JOIN with a PROJECT', [JOIN + ';PROJECT(CUS:Name);END']],
+        ['a multi-line JOIN', [JOIN, '                    PROJECT(CUS:Name)', '                  END']],
+        ['a JOIN whose last PROJECT ends in END', [JOIN, '                    PROJECT(CUS:Name) END']],
+        ['a nested JOIN', [JOIN, INNER, '                    END', '                  END']],
+        ['a nested one-line JOIN END', [JOIN, INNER + ' END', '                  END']],
+        ['a nested JOIN END END', [JOIN, INNER + ' END END']],
+        ['two one-line JOINs', [JOIN + ' END', JOIN + ' END']],
+    ];
+    for (const [title, join] of JOINS) {
+        test(`${title}: the types after the VIEW are indexed, and a member is not`, () => {
+            const n = names([
+                'OrdView       VIEW(Orders)',
+                '                PROJECT(ORD:ID)',
+                ...join,
+                '              END',
+                'HolderClass   CLASS,TYPE',
+                'Extra           GROUP(ExtraType) END',
+                '              END',
+                ...afterType,
+            ].join('\n'));
+            assert.deepStrictEqual(n, ['OrdView', 'HolderClass', 'AfterType']);
+        });
+    }
+
+    // Not a compiler-checked rule: the stack is already wrong when a code line is read with
+    // a structure on it, and a terminator that ends the line takes an entry off. Recovery,
+    // as a period ending such a line always was. AfterType is indexed once every entry is gone.
+    const POPS: [string[], number][] = [
+        [['  IF a THEN b END'], 1],
+        [['  LOOP WHILE x; y END'], 1],
+        [['  IF a THEN b.'], 1],
+        [['  CASE x; OF 1; y; END END'], 2],
+        [['  IF a THEN b END', '  LOOP WHILE x; y END'], 2],
+        [['  x = y + 1', '  RETURN'], 0],
+    ];
+    for (const [code, pops] of POPS) {
+        test(`stale stack: ${code.map(l => l.trim()).join(' / ')} takes ${pops} off it`, () => {
+            for (const depth of [1, 2]) {
+                const n = names([
+                    'HolderClass   CLASS,TYPE',
+                    ...(depth === 2 ? ['Settings        GROUP'] : []),
+                    'Flags             LONG',
+                    ...code,
+                    ...afterType,
+                ].join('\n'));
+                assert.deepStrictEqual(n, pops >= depth ? ['HolderClass', 'AfterType'] : ['HolderClass'], `with ${depth} left open`);
+            }
+        });
+    }
+});
+
 suite('TokenHelper.findTypeDeclarationLabel', () => {
     const tokens = (src: string) => new ClarionTokenizer(src).tokenize();
 

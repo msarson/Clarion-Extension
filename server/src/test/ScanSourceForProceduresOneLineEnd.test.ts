@@ -848,3 +848,176 @@ suite('scanSourceForProcedures: a member line that also closes a structure (#918
         assert.ok(found.has('Holder.Run'), 'method implementation after the class');
     });
 });
+
+/**
+ * #918 review. END is a terminator only as a word of its own. Glued to a period, a colon or
+ * a word character it is the end of a name: `SELF.End`, `Loc:End`, `Rec.End`. A member line
+ * does not end that way, but a code line does, and it reaches the member count whenever a
+ * structure is still on the stack. (The compiler refuses `.END` with no space after a header
+ * or a field: test-programs/OneLineEndTest.)
+ */
+suite('scanSourceForProcedures: END glued to a name is not a terminator (#918)', () => {
+
+    const names = (src: string[]) =>
+        new Set(scanSourceForProcedures(src.join('\n'), 'C:\\x\\holder.clw').map(p => p.name));
+    const after = ['', 'Helper              PROCEDURE(LONG pValue)', '  CODE', '  RETURN'];
+
+    // Each line is read with the class open. Read as a close, it would end the class, and
+    // Stop after it would read as a global procedure.
+    const NAMES_ENDING_IN_END = [
+        '  x = SELF.End',
+        '  RETURN Rec.End',
+        '  Total = Loc:End',
+        '  Total = Rec.Sub.End',
+        '  x = SELF.End ! END',
+        'Finish                LIKE(Rec.End),PRE(Fin:End)',
+        'Last                  LONG,OVER(Loc:End)',
+    ];
+    for (const line of NAMES_ENDING_IN_END) {
+        test(`${line.trim().replace(/\s+/g, ' ')} closes nothing`, () => {
+            const found = names([
+                'Holder              CLASS,TYPE',
+                'Run                   PROCEDURE()',
+                line,
+                'Stop                  PROCEDURE()',
+                '                    END',
+                ...after
+            ]);
+            assert.ok(!found.has('Stop'), 'Stop is still inside the class');
+            assert.ok(found.has('Helper'), 'global procedure after the class');
+        });
+    }
+
+    // Guards: END as a word of its own still closes, whatever stands before it.
+    const STILL_CLOSES = [
+        'Z                     LONG. END',
+        'Z                     LONG END.',
+        'Z                     LONG;END',
+        'Z                     LONG(1)END',
+        'Z                     LONG,NAME(\'z\')END',
+        'Z                     LONG .;END',
+    ];
+    for (const line of STILL_CLOSES) {
+        test(`guard: ${line.replace(/\s+/g, ' ')} still closes the class`, () => {
+            const found = names(['Holder              CLASS,TYPE', 'Run                   PROCEDURE()', line, ...after]);
+            assert.ok(found.has('Helper'), 'global procedure after the class');
+            assert.ok(!found.has('Run'), 'Run is a member prototype');
+        });
+    }
+});
+
+/**
+ * #918 review. A JOIN in a VIEW is a structure of its own with no label: its END, on the
+ * JOIN line or later, closes the JOIN and not the VIEW (test-programs/OneLineEndTest). The
+ * scanners do not put a JOIN on their stack, so a JOIN's END pops the VIEW and the VIEW's own
+ * END finds nothing to pop. A VIEW is never inside another structure (the compiler refuses
+ * one in a CLASS or a GROUP), so the stack is empty either way once the VIEW is done: what
+ * follows the VIEW is read the same. These pin that.
+ */
+suite('scanSourceForProcedures: a VIEW with a JOIN (#918)', () => {
+
+    const JOIN = '                        JOIN(CUS:CusKey, ORD:CusID)';
+    const INNER = '                          JOIN(REG:RegKey, CUS:RegionID)';
+    const JOINS: [string, string[]][] = [
+        ['a one-line JOIN END', [JOIN + ' END']],
+        ['a one-line JOIN closed by a period', [JOIN + '.']],
+        ['a one-line JOIN with a PROJECT', [JOIN + ';PROJECT(CUS:Name);END']],
+        ['a multi-line JOIN', [JOIN, '                          PROJECT(CUS:Name)', '                        END']],
+        ['a JOIN whose last PROJECT ends in END', [JOIN, '                          PROJECT(CUS:Name) END']],
+        ['a nested JOIN', [JOIN, INNER, '                          END', '                        END']],
+        ['a nested one-line JOIN END', [JOIN, INNER + ' END', '                        END']],
+        ['a nested JOIN END END', [JOIN, INNER + ' END END']],
+        ['two one-line JOINs', [JOIN + ' END', JOIN + ' END']],
+    ];
+
+    for (const [title, join] of JOINS) {
+        test(`${title}: a class after the VIEW in a data section is still local`, () => {
+            const classLine = 4 + join.length;
+            const src = [
+                'First               PROCEDURE()',              // line 0
+                'OrdView               VIEW(Orders)',
+                '                        PROJECT(ORD:ID)',
+                ...join,
+                '                      END',
+                'Loc                   CLASS',                  // classLine: local to First
+                'Run                     PROCEDURE()',
+                '                      END',
+                '  CODE',
+                '',
+                'Loc.Run             PROCEDURE()',              // classLine + 5
+                '  CODE',
+                '',
+                'Second              PROCEDURE()',              // classLine + 8
+                '  CODE',
+            ].join('\n');
+            assert.deepStrictEqual(scanSourceForImplementations(src), [
+                { name: 'First', line: 0 },
+                { name: 'Run', line: classLine + 5, className: 'Loc', localTo: 0, classLine },
+                { name: 'Second', line: classLine + 8 },
+            ]);
+        });
+
+        test(`${title}: a class and a procedure after the VIEW at module level`, () => {
+            const found = new Set(scanSourceForProcedures([
+                'OrdView             VIEW(Orders)',
+                '                      PROJECT(ORD:ID)',
+                ...join,
+                '                    END',
+                'Holder              CLASS,TYPE',
+                'Run                   PROCEDURE()',
+                '                    END',
+                '',
+                'Helper              PROCEDURE(LONG pValue)',
+                '  CODE',
+                '',
+                'Holder.Run          PROCEDURE()',
+                '  CODE',
+            ].join('\n'), 'C:\\x\\holder.clw').map(p => p.name));
+            assert.ok(!found.has('Run'), 'Run is a member prototype');
+            assert.ok(found.has('Helper'), 'global procedure after the class');
+            assert.ok(found.has('Holder.Run'), 'method implementation after the class');
+        });
+    }
+});
+
+/**
+ * #918 review. What a code line does when a structure is still on the stack. This is not a
+ * compiler-checked rule: source that builds never has a structure open in a code section,
+ * so the stack is already wrong when these lines are reached, and a terminator that ends
+ * one of them takes an entry off it. That is recovery, as a period ending such a line always
+ * was. Pinned so a change to it is seen.
+ */
+suite('scanSourceForProcedures: code lines met with a stale structure stack (#918)', () => {
+
+    // A class that is never closed, alone (one entry left on the stack) or with a GROUP in
+    // it that is not closed either (two). Later is found once every entry is gone.
+    const names = (code: string[], depth: number) => new Set(scanSourceForProcedures([
+        'Holder              CLASS,TYPE',
+        ...(depth === 2 ? ['Inner                 GROUP'] : []),
+        'X                       LONG',
+        'Helper              PROCEDURE()',
+        '  CODE',
+        ...code,
+        '',
+        'Later               PROCEDURE()',
+        '  CODE',
+    ].join('\n'), 'C:\\x\\holder.clw').map(p => p.name));
+
+    const POPS: [string[], number][] = [
+        [['  IF a THEN b END'], 1],
+        [['  LOOP WHILE x; y END'], 1],
+        [['  IF a THEN b.'], 1],
+        [['  CASE x; OF 1; y; END END'], 2],
+        [['  IF a THEN b END', '  LOOP WHILE x; y END'], 2],
+        [['  x = y + 1', '  RETURN'], 0],
+    ];
+    for (const [code, pops] of POPS) {
+        test(`${code.map(l => l.trim()).join(' / ')} takes ${pops} off the stack`, () => {
+            for (const depth of [1, 2]) {
+                const found = names(code, depth);
+                assert.ok(!found.has('Helper'), 'Helper is read as a member: the class was open');
+                assert.strictEqual(found.has('Later'), pops >= depth, `Later, with ${depth} left open`);
+            }
+        });
+    }
+});

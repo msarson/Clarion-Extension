@@ -47,6 +47,20 @@ const topLevel = (declarations, bodies = []) => [
 const inner = rest => `Inner      GROUP${rest}`;
 const FIELD = 'X            LONG';                 // a field of the GROUP `inner('')` opens
 const CONTINUED = '             PRE(Inn)';          // the second line of a header continued with `|`
+// #918 — a PROGRAM with three files and a VIEW over Orders whose body is `body`, then a
+// variable and the CODE. A VIEW left open, or closed too early, breaks what follows it.
+const file = (name, pre, fields) => [`${name} FILE,DRIVER('TOPSPEED'),PRE(${pre}),CREATE`,
+    `${pre}Key   KEY(${pre}:ID),NOCASE,OPT`, 'Record   RECORD,PRE()', 'ID         LONG', ...fields, END, END];
+const withFiles = declarations => [
+    '  PROGRAM', "  PRAGMA('link(ClaTPS.lib)')", '  MAP', 'Helper PROCEDURE()', '  END',
+    ...file('Region', 'REG', ['Title      STRING(20)']),
+    ...file('Customer', 'CUS', ['RegionID   LONG', 'Name       STRING(30)']),
+    ...file('Orders', 'ORD', ['CusID      LONG']),
+    ...declarations, 'Count    LONG', '  CODE', '  Helper()', '', ...helper()];
+const inView = (body, { viewEnd = true } = {}) => withFiles(
+    ['OrdView  VIEW(Orders)', '           PROJECT(ORD:ID)', ...body, ...(viewEnd ? [END] : [])]);
+const JOIN = '           JOIN(CUS:CUSKey, ORD:CusID)';
+const INNER_JOIN = '             JOIN(REG:REGKey, CUS:RegionID)';
 const base = ['Base     CLASS,TYPE', 'Go         PROCEDURE(),VIRTUAL', END];
 const baseGo = ['Base.Go PROCEDURE()', '  CODE', ''];
 
@@ -146,6 +160,36 @@ const CASES = [
     ['continuedOpen', 'control: GROUP(PointType), | then PRE(Inn) closes nothing: the GROUP needs its own END', false, inClass([inner('(PointType), |'), CONTINUED, RUN])],
     ['continuedFieldEnd', 'a field continued with | whose continuation line ends in END', true, inClass([inner(''), FIELD + ', |', "               NAME('x') END", RUN])],
     ['continuedFieldEndNoClassEnd', '... without the class END', false, inClass([inner(''), FIELD + ', |', "               NAME('x') END", RUN], { classEnd: false })],
+
+    // #918 — a JOIN in a VIEW: a structure of its own, with no label. What does its END close?
+    ['joinMultiLine', 'reference: a JOIN closed by END on its own line, then the VIEW END', true, inView([JOIN, '             PROJECT(CUS:Name)', '           END'])],
+    ['joinMultiLineNoViewEnd', '... without the VIEW END: the JOIN\'s END did not close the VIEW', false, inView([JOIN, '             PROJECT(CUS:Name)', '           END'], { viewEnd: false })],
+    ['joinNoOwnEnd', 'control: a JOIN with no END of its own, then the VIEW END', false, inView([JOIN, '             PROJECT(CUS:Name)'])],
+    ['joinEnd', 'JOIN(...) END on one line, then the VIEW END', true, inView([JOIN + ' END'])],
+    ['joinEndNoViewEnd', '... without the VIEW END: END closed the JOIN only', false, inView([JOIN + ' END'], { viewEnd: false })],
+    ['joinEndExtraEnd', '... with one END too many', false, inView([JOIN + ' END', '           END'])],
+    ['joinDot', 'JOIN(...). on one line, then the VIEW END', true, inView([JOIN + '.'])],
+    ['joinDotNoViewEnd', '... without the VIEW END', false, inView([JOIN + '.'], { viewEnd: false })],
+    ['joinAttributeEnd', 'JOIN(...),INNER END on one line, then the VIEW END', true, inView([JOIN + ',INNER END'])],
+    ['joinProjectEnd', 'JOIN(...);PROJECT(CUS:Name);END on one line, then the VIEW END', true, inView([JOIN + ';PROJECT(CUS:Name);END'])],
+    ['joinEndEndIsViewEnd', 'JOIN(...) END END as the last line, no VIEW END (two closes)', true, inView([JOIN + ' END END'], { viewEnd: false })],
+    ['joinEndEndThenViewEnd', '... followed by the VIEW END: one END too many', false, inView([JOIN + ' END END'])],
+    ['joinEndDotIsViewEnd', 'JOIN(...) END. as the last line, no VIEW END (two closes)', true, inView([JOIN + ' END.'], { viewEnd: false })],
+    ['joinMemberEnd', 'PROJECT(CUS:Name) END as the last line of a JOIN closes the JOIN, then the VIEW END', true, inView([JOIN, '             PROJECT(CUS:Name) END'])],
+    ['joinMemberEndNoViewEnd', '... without the VIEW END', false, inView([JOIN, '             PROJECT(CUS:Name) END'], { viewEnd: false })],
+    ['viewMemberEnd', 'PROJECT(ORD:CusID) END as the last line of a VIEW with no JOIN closes the VIEW', true, inView(['           PROJECT(ORD:CusID) END'], { viewEnd: false })],
+    ['viewMemberEndThenViewEnd', '... followed by the VIEW END: one END too many', false, inView(['           PROJECT(ORD:CusID) END'])],
+    ['nestedJoin', 'reference: a JOIN nested in a JOIN, each closed by its own END, then the VIEW END', true, inView([JOIN, INNER_JOIN, '             END', '           END'])],
+    ['nestedJoinOneEndShort', '... with one END fewer', false, inView([JOIN, INNER_JOIN, '             END'])],
+    ['nestedJoinEnd', 'a nested JOIN(...) END on one line, then the outer JOIN\'s END and the VIEW END', true, inView([JOIN, INNER_JOIN + ' END', '           END'])],
+    ['nestedJoinEndOneEndShort', '... with one END fewer: END closed the inner JOIN only', false, inView([JOIN, INNER_JOIN + ' END'])],
+    ['nestedJoinEndExtraEnd', '... with one END too many', false, inView([JOIN, INNER_JOIN + ' END', '           END', '           END'])],
+    ['nestedJoinEndEnd', 'a nested JOIN(...) END END closes both JOINs, then the VIEW END', true, inView([JOIN, INNER_JOIN + ' END END'])],
+    ['nestedJoinEndEndNoViewEnd', '... without the VIEW END', false, inView([JOIN, INNER_JOIN + ' END END'], { viewEnd: false })],
+    ['nestedJoinThreeIsViewEnd', 'a nested JOIN(...) END END. closes both JOINs and the VIEW (three closes)', true, inView([JOIN, INNER_JOIN + ' END END.'], { viewEnd: false })],
+    ['viewAtTopLevel', 'reference: a VIEW with only a PROJECT, at the top level', true, withFiles(['OrdView  VIEW(Orders)', '           PROJECT(ORD:ID)', END])],
+    ['viewInClass', 'a VIEW is not a legal member of a class', false, withFiles(['Holder   CLASS', 'OrdView    VIEW(Orders)', '             PROJECT(ORD:ID)', '           END', END])],
+    ['viewInGroup', '... nor of a GROUP', false, withFiles(['Rec      GROUP', 'OrdView    VIEW(Orders)', '             PROJECT(ORD:ID)', '           END', END])],
 
     // One-line CLASS and INTERFACE.
     ['classTypeEnd', 'Holder CLASS,TYPE END, then an instance of it', true, topLevel(['Holder   CLASS,TYPE END', 'Obj      Holder'])],
