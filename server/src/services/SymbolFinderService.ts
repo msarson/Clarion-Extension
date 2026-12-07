@@ -1921,6 +1921,9 @@ export class SymbolFinderService {
             const fieldResult = this.findStructureField(word, tokens, position.line, document);
             if (fieldResult) return fieldResult;
 
+            // #912 — a colon word nothing above resolved: a procedure the index knows by that name.
+            if (word.includes(':')) return this.findProcedureViaIndex(word, document, true);
+
             return null;
         }
         
@@ -2081,6 +2084,17 @@ export class SymbolFinderService {
             return result;
         }
 
+        // 6. #912 — a colon word nothing above resolved: a procedure the index knows by that
+        // name (`Fn:Co`). Last, so it can add an answer and never take one from a variable,
+        // a prefixed field or a prototype in this file.
+        if (colonIdx > 0) {
+            result = await this.findProcedureViaIndex(word, document, true);
+            if (result) {
+                logger.info(`✅ Found as indexed procedure (colon name, last resort): ${word}`);
+                return result;
+            }
+        }
+
         logger.info(`❌ Symbol "${word}" not found`);
         return null;
     }
@@ -2172,11 +2186,15 @@ export class SymbolFinderService {
      * caller falls through to the unchanged tiers, so this can only speed up, never
      * change an answer.
      */
-    private async findProcedureViaIndex(word: string, document: TextDocument): Promise<SymbolInfo | null> {
+    private async findProcedureViaIndex(word: string, document: TextDocument, lastResort = false): Promise<SymbolInfo | null> {
         // Procedure names never contain dots (a dotted word is member access) —
         // and the index keys methods by their dotted name, which this tier is not
         // trying to resolve. Skip the index probe for anything qualified.
-        if (word.includes('.') || word.includes(':')) return null;
+        // #912 — a word with a colon is most often a prefixed field or a prefixed variable,
+        // which the tiers after this one resolve. Answered here, a procedure of the same
+        // name would take the word from them, so a colon word is looked up only as the last
+        // resort, once every other tier has found nothing (`lastResort`).
+        if (word.includes('.') || (word.includes(':') && !lastResort)) return null;
 
         const allHits = StructureDeclarationIndexer.getInstance().findProcedure(word);
         if (allHits.length === 0) return null;
