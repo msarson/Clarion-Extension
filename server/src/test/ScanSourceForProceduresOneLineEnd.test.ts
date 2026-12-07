@@ -1407,9 +1407,22 @@ suite('scanSourceForProcedures: a prototype line that also closes its MAP or MOD
     // A block is followed only while the MAP it was opened in is open. Here the MAP's END is
     // inside the block and the block's terminator comes later, or never: a MAP opened after
     // that is outside the block as far as the scan can know, and every line of it counts.
+    // Two situations:
+    // - no terminator before the second MAP (or none at all). The block was still being
+    //   followed there, so the second MAP's line was read as a line of the block: `Bare.`
+    //   closed nothing, the MAP stayed open and the implementations-only scan dropped Later
+    //   as a prototype (Local@8 alone). These went red.
+    // - the terminator between the first MAP's END and the second MAP. The block ended
+    //   there by its terminator, so the second MAP was read right all along: a guard.
+    // `Bare PROCEDURE END` is written as a prototype is and counts inside a block too, so
+    // it closes in either situation and could not go red: a guard only.
     for (const closer of BARE_CLOSES) {
-        for (const terminator of [['  ***'], []]) {
-            test(`a MAP opened after one that closed inside its conditional block: ${flat(closer)} closes it${terminator.length ? '' : ', the block never ended'}`, () => {
+        const SITUATIONS: [string, string[], string[]][] = [
+            ['the block never ended', [], ['Local@8', 'Later@14']],
+            ['guard: the block ended between the two MAPs', ['  ***'], ['Local@9', 'Later@15']],
+        ];
+        for (const [situation, terminator, expected] of SITUATIONS) {
+            test(`a MAP opened after one that closed inside its conditional block: ${flat(closer)} closes it, ${situation}`, () => {
                 const src = [
                     '  PROGRAM',
                     '  MAP',
@@ -1418,6 +1431,7 @@ suite('scanSourceForProcedures: a prototype line that also closes its MAP or MOD
                     PROTO,
                     '  END',
                     '  CODE',
+                    ...terminator,
                     '',
                     'Local               PROCEDURE()',
                     '  MAP',
@@ -1428,9 +1442,8 @@ suite('scanSourceForProcedures: a prototype line that also closes its MAP or MOD
                     'Later               PROCEDURE()',
                     '  CODE',
                     '  Report(1)',
-                    ...terminator,
                 ];
-                assert.deepStrictEqual(scan(src, true).map(p => `${p.name}@${p.line}`), ['Local@8', 'Later@14']);
+                assert.deepStrictEqual(scan(src, true).map(p => `${p.name}@${p.line}`), expected);
                 assert.ok(!scan(src).some(p => p.name === 'Report'), 'Report(1) is a statement, not a prototype');
             });
         }
