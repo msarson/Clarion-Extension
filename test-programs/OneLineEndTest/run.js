@@ -4,6 +4,7 @@
  * `Holder CLASS,TYPE END`, `IRunner INTERFACE END`, and `END.` after a one-line header. The
  * two source scanners in server/src/utils/StructureDeclarationIndexer.ts count how many
  * structures such a line closes (sameLineCloses); this asks the compiler what it counts.
+ * #917 — the run of terminators that ends such a line: three of them, a semicolon between.
  *
  * Builds one small program per case with MSBuild and the Clarion targets, one at a time, and
  * prints what built against what this file expects. Exit 0 when every case matches.
@@ -85,6 +86,24 @@ const CASES = [
     ['endEndThenClassEnd', 'GROUP(PointType) END END then a method and the class END', false, inClass([inner('(PointType) END END'), RUN])],
     ['dotDotIsClassEnd', 'reference: GROUP(PointType).. as the last member, no class END', true, inClass([RUN, inner('(PointType)..')], { classEnd: false })],
     ['dotEndIsClassEnd', 'GROUP(PointType). END as the last member, no class END', true, inClass([RUN, inner('(PointType). END')], { classEnd: false })],
+
+    // #917 — the run of terminators: three of them, no space between, a semicolon between.
+    ['threeIsClassEnd', 'GROUP(PointType) END END. inside a GROUP, as the last member, no class END (three closes)', true, inClass([RUN, 'Outer      GROUP', inner('(PointType) END END.')], { classEnd: false })],
+    ['threeThenClassEnd', '... followed by the class END: one END too many', false, inClass([RUN, 'Outer      GROUP', inner('(PointType) END END.')])],
+    ['twoInsideGroupNoClassEnd', 'control: GROUP(PointType) END END inside a GROUP, no class END (two closes are one short)', false, inClass([RUN, 'Outer      GROUP', inner('(PointType) END END')], { classEnd: false })],
+    ['dotEndNoSpace', 'GROUP(PointType).END with no space is not two terminators: the line itself is refused', false, inClass([RUN, inner('(PointType).END')], { classEnd: false })],
+    ['endSemiEndIsClassEnd', 'GROUP(PointType) END;END as the last member, no class END', true, inClass([RUN, inner('(PointType) END;END')], { classEnd: false })],
+    ['endSemiEndThenClassEnd', '... followed by a method and the class END', false, inClass([inner('(PointType) END;END'), RUN])],
+    ['endSemiDotIsClassEnd', 'GROUP(PointType) END;. as the last member, no class END', true, inClass([RUN, inner('(PointType) END;.')], { classEnd: false })],
+    ['endSemiDotThenClassEnd', '... followed by a method and the class END', false, inClass([inner('(PointType) END;.'), RUN])],
+    ['dotSemiEndIsClassEnd', 'GROUP(PointType).;END as the last member, no class END', true, inClass([RUN, inner('(PointType).;END')], { classEnd: false })],
+    ['dotSemiEndThenClassEnd', '... followed by a method and the class END', false, inClass([inner('(PointType).;END'), RUN])],
+    ['dotSemiDotIsClassEnd', 'GROUP(PointType).;. as the last member, no class END', true, inClass([RUN, inner('(PointType).;.')], { classEnd: false })],
+    ['dotSemiDotThenClassEnd', '... followed by a method and the class END', false, inClass([inner('(PointType).;.'), RUN])],
+    ['endThenSemicolon', 'GROUP(PointType) END; then a method and the class END (a trailing semicolon)', true, inClass([inner('(PointType) END;'), RUN])],
+    ['endThenSemicolonNoClassEnd', '... without the class END', false, inClass([inner('(PointType) END;'), RUN], { classEnd: false })],
+    ['dotThenSemicolon', 'GROUP(PointType).; then a method and the class END', true, inClass([inner('(PointType).;'), RUN])],
+    ['endSemiSemiEndIsClassEnd', 'GROUP(PointType) END;;END as the last member, no class END (an empty statement between)', true, inClass([RUN, inner('(PointType) END;;END')], { classEnd: false })],
 
     // One-line CLASS and INTERFACE.
     ['classTypeEnd', 'Holder CLASS,TYPE END, then an instance of it', true, topLevel(['Holder   CLASS,TYPE END', 'Obj      Holder'])],
