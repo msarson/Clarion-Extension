@@ -17,7 +17,11 @@
  * as much as a colon one, and is not what these tests are about.
  */
 import * as assert from 'assert';
+import * as fs from 'fs';
+import * as os from 'os';
 import * as path from 'path';
+import { TokenCache } from '../TokenCache';
+import { serverSettings } from '../serverSettings';
 import { TextDocument } from 'vscode-languageserver-textdocument';
 import { HoverProvider } from '../providers/HoverProvider';
 import { DefinitionProvider } from '../providers/DefinitionProvider';
@@ -41,6 +45,9 @@ const CALLS = PAIRS.flatMap(([, plain, colon]) => [plain, colon]);
 
 /** Data that shares its exact name with a procedure body in guards.inc, and a word nothing declares. */
 const DATA_USES = ['Glo:Var = 1', "Cus:Name = 'x'", 'Que:Fld = 1'];
+
+/** The other shapes a procedure is named in, and a string slice, whose colon joins two words. */
+const SHAPES = ['  START(Own:C)', '  Own:C', "  Buf[First:OwnP()] = ''"];
 
 const FILES: Record<string, string[]> = {
     'prog.clw': [
@@ -90,6 +97,7 @@ const FILES: Record<string, string[]> = {
         ...CALLS.map(c => `  ${c}()`),
         ...DATA_USES.map(u => `  ${u}`),
         '  No:Such()',
+        ...SHAPES,
     ],
 };
 
@@ -100,6 +108,16 @@ function at(file: string, text: string, nth = 0): string {
         if (FILES[file][i] === text && seen++ === nth) return `${file}:${i}`;
     }
     throw new Error(`no line "${text}" (#${nth}) in ${file}`);
+}
+
+/** Every indented line of a source file that names the procedure: its uses, not its declarations. */
+function uses(name: string): string[] {
+    const word = new RegExp(`(^|\\W)${name}([^\\w:]|$)`);
+    const found: string[] = [];
+    for (const [file, lines] of Object.entries(FILES)) {
+        lines.forEach((text, i) => { if (/^\s/.test(text) && word.test(text)) found.push(`${file}:${i}`); });
+    }
+    return found;
 }
 
 interface Answers { f12: string[]; hover: string[] | null; impl: string[]; refs: string[]; rename: string[] | 'refused' }
@@ -169,7 +187,7 @@ suite('A procedure whose name holds a colon, through the five navigation feature
     /** What every feature must answer for a procedure, by arrangement. */
     function expected(name: string): Answers {
         const proto = `${name} PROCEDURE()`;
-        const calls = [at('caller.clw', `  ${name}()`), at('prog.clw', `  ${name}()`)];
+        const calls = uses(name);
         const whole = (prototype: string, body: string): Answers => ({
             f12: [prototype], hover: [prototype, body], impl: [body],
             refs: [...calls, prototype, body].sort(), rename: [...calls, prototype, body].sort(),
@@ -228,6 +246,18 @@ suite('A procedure whose name holds a colon, through the five navigation feature
         }
     });
 
+    test('START(Name) and a bare statement name the colon procedure in every feature', async () => {
+        const want = expected('Own:C');
+        for (const shape of SHAPES.slice(0, 2)) {
+            assert.deepStrictEqual(await ask('caller.clw', shape, 'Own:C'), want, shape);
+        }
+    });
+
+    test('guard: the word after the colon of a string slice is still its own word', async () => {
+        const a = await ask('caller.clw', SHAPES[2], 'OwnP');
+        assert.deepStrictEqual(a.impl, expected('OwnP').impl);
+    });
+
     // Guards: data that shares its exact name with an indexed procedure keeps today's answer
     // in every feature, and a colon word nothing declares stays empty.
 
@@ -269,5 +299,73 @@ suite('A procedure whose name holds a colon, through the five navigation feature
     test('guard: a colon word nothing declares stays empty, and rename is refused', async () => {
         const a = await ask('caller.clw', '  No:Such()', 'No:Such');
         assert.deepStrictEqual(a, { f12: [], hover: null, impl: [], refs: [], rename: 'refused' });
+    });
+});
+
+/**
+ * Rename is whole or refused. With no solution loaded, the reference search for a procedure
+ * declared in an include that nothing includes covers the declaring file alone, so a rename
+ * started from a call would edit the declaration and leave the call. Before the procedure
+ * index answered for a colon name the rename was refused there; it stays refused.
+ */
+suite('Rename of a colon-named procedure whose call the reference search does not reach (#922)', () => {
+    let dir: string;
+    let savedLibsrc: string[] = [];
+    const indexer = StructureDeclarationIndexer.getInstance();
+
+    const LIB = ['Fn:Co PROCEDURE()', '  CODE', 'FnPlain PROCEDURE()', '  CODE'];
+    const HOST = ['  PROGRAM', '  MAP', '  END', '  CODE', '  Fn:Co()', '  FnPlain()'];
+    const host = () => TextDocument.create('file:///' + path.join(dir, 'host.clw').replace(/\\/g, '/'), 'clarion', 1, HOST.join('\r\n'));
+
+    suiteSetup(async () => {
+        setServerInitialized(true);
+        dir = fs.mkdtempSync(path.join(os.tmpdir(), 'colon-rename-922-'));
+        fs.writeFileSync(path.join(dir, 'lib.inc'), LIB.join('\r\n'));
+        fs.writeFileSync(path.join(dir, 'host.clw'), HOST.join('\r\n'));
+        savedLibsrc = serverSettings.libsrcPaths;
+        serverSettings.libsrcPaths = [dir];
+        indexer.clearCache();
+        await indexer.buildIndex(dir);
+    });
+    suiteTeardown(async () => {
+        await (indexer as unknown as { runDeferredValidations(): Promise<void> }).runDeferredValidations();
+        serverSettings.libsrcPaths = savedLibsrc;
+        indexer.clearCache();
+        TokenCache.getInstance().clearAllTokens();
+        setServerInitialized(false);
+        try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* best effort */ }
+    });
+
+    async function rename(name: string): Promise<string[] | string> {
+        const position = { line: HOST.indexOf(`  ${name}()`), character: 3 };
+        try {
+            const renamer = new RenameProvider();
+            await renamer.prepareRename(host(), position);
+            const edit = await renamer.provideRename(host(), position, 'Renamed');
+            const edits: string[] = [];
+            for (const change of (edit?.documentChanges ?? []) as any[]) {
+                for (const e of change.edits ?? []) edits.push(`${path.basename(decodeURIComponent(change.textDocument.uri)).toLowerCase()}:${e.range.start.line}`);
+            }
+            return edits.sort();
+        } catch (e: any) {
+            return `refused: ${e.message}`;
+        }
+    }
+
+    test('the colon name is refused rather than renamed without the call', async () => {
+        const result = await rename('Fn:Co');
+        assert.ok(typeof result === 'string' && /^refused: /.test(result), `edits ${JSON.stringify(result)}`);
+        assert.ok(/Fn:Co/.test(result as string), `the message names the word: ${result}`);
+    });
+
+    test('guard: Go to Definition still opens the body', async () => {
+        const def = await new DefinitionProvider().provideDefinition(host(), { line: 4, character: 3 });
+        assert.deepStrictEqual(definitionLocations(def).map(l => `${path.basename(l.file)}:${l.line}`), ['lib.inc:0']);
+    });
+
+    test('guard: the plain name beside it keeps the answer it has today', async () => {
+        // The declaration alone, without the call: a gap of the search set for any name,
+        // outside this change. Pinned so that this change is seen not to move it.
+        assert.deepStrictEqual(await rename('FnPlain'), ['lib.inc:2']);
     });
 });
