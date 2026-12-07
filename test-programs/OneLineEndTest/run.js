@@ -7,6 +7,7 @@
  * #917 — the run of terminators that ends such a line: three of them, a semicolon between.
  * #918 — the same run after a member (a field, a prototype) and on a `|` continuation line.
  * #919 — the same run after a prototype in a MAP or a MODULE, and after their headers.
+ * #920 — what a line of a MAP can be, and a conditional OMIT or COMPILE block inside one.
  *
  * Builds one small program per case with MSBuild and the Clarion targets, one at a time, and
  * prints what built against what this file expects. Exit 0 when every case matches.
@@ -80,6 +81,15 @@ const inMap = (mapLines, { helper = 'main', returns = false } = {}) => ({
     files: { 'helpers.clw': ["  MEMBER('main.clw')", '  MAP', '  END', '', ...(helper === 'module' ? helperBody(returns) : [])] },
 });
 const inModule = (mapLines, options = {}) => inMap(mapLines, { helper: 'module', ...options });
+// #920 — the same program with `_Yes_ EQUATE(1)` before its MAP, for a condition that is true.
+const withYes = source => ({ ...source, main: [source.main[0], '_Yes_    EQUATE(1)', ...source.main.slice(1)] });
+// #920 — a PROGRAM whose MAP holds a prototype of Local and then `mapLines`, which declare
+// Bare with no parameter list. Bare is implemented and called.
+const bareMap = (mapLines, { returns = false } = {}) => [
+    '  PROGRAM', '  MAP', LOCAL, ...mapLines, 'Count    LONG', '  CODE',
+    returns ? '  Count = Bare()' : '  Bare()', '  Local()', '',
+    'Local    PROCEDURE()', '  CODE', '',
+    'Bare     PROCEDURE', '  CODE', ...(returns ? ['  RETURN 1'] : []), ''];
 const bareProgram = declarations => ['  PROGRAM', ...declarations, 'Count    LONG', '  CODE', '  Count = 1', ''];
 const base = ['Base     CLASS,TYPE', 'Go         PROCEDURE(),VIRTUAL', END];
 const baseGo = ['Base.Go PROCEDURE()', '  CODE', ''];
@@ -276,6 +286,42 @@ const CASES = [
     ['mapOmitConditionalFalse', "OMIT('***',_NoSuchSwitch_) omits nothing: the prototype inside the block is declared", true, inMap(["    OMIT('***',_NoSuchSwitch_)", PROTO, '    ***', LOCAL, END])],
     ['mapCompileConditionalFalse', "COMPILE('***',_NoSuchSwitch_) omits its block: prose ending in a period closes nothing", true, inMap(["    COMPILE('***',_NoSuchSwitch_)", ' Prose that ends in a period.', '    ***', PROTO, LOCAL, END])],
     ['mapCompileConditionalFalseNoMapEnd', '... without the MAP END', false, inMap(["    COMPILE('***',_NoSuchSwitch_)", ' Prose that ends in a period.', '    ***', PROTO, LOCAL])],
+
+    // #920 — what a line of a MAP can be, and text a conditional block leaves out.
+    ['mapOmitConditionalTrue', "OMIT('***',_Yes_) with _Yes_ EQUATE(1) omits its block: prose ending in a period closes nothing", true, withYes(inMap(["    OMIT('***',_Yes_)", ' Prose that ends in a period.', '    ***', PROTO, LOCAL, END]))],
+    ['mapOmitConditionalTrueNoMapEnd', '... without the MAP END', false, withYes(inMap(["    OMIT('***',_Yes_)", ' Prose that ends in a period.', '    ***', PROTO, LOCAL]))],
+    ['mapCompileConditionalFalseEnd', "COMPILE('***',_NoSuchSwitch_): prose ending in the word END closes nothing", true, inMap(["    COMPILE('***',_NoSuchSwitch_)", ' These were moved to the other module END', '    ***', PROTO, LOCAL, END])],
+    ['mapCompileConditionalFalseEndNoMapEnd', '... without the MAP END', false, inMap(["    COMPILE('***',_NoSuchSwitch_)", ' These were moved to the other module END', '    ***', PROTO, LOCAL])],
+    ['moduleCompileConditionalFalse', "COMPILE('***',_NoSuchSwitch_) in a MODULE: prose ending in a period closes nothing, the MODULE needs its END", true, inModule([MODULE, "    COMPILE('***',_NoSuchSwitch_)", ' Prose that ends in a period.', '    ***', PROTO, '    END', LOCAL, END])],
+    ['moduleCompileConditionalFalseNoOwnEnd', '... without the MODULE END', false, inModule([MODULE, "    COMPILE('***',_NoSuchSwitch_)", ' Prose that ends in a period.', '    ***', PROTO, LOCAL, END])],
+    ['mapCompileTrueTerminatorLine', "COMPILE('***',_Yes_) compiles its block and the line that holds the terminator: Helper PROCEDURE(LONG pValue) ! *** declares Helper", true, withYes(inMap(["    COMPILE('***',_Yes_)", PROTO + ' ! ***', LOCAL, END]))],
+    ['mapCompileTrueTerminatorLineEnd', '... and END on that line closes the MAP: Helper PROCEDURE(LONG pValue) END ! ***, no MAP END', true, withYes(inMap(["    COMPILE('***',_Yes_)", LOCAL, PROTO + ' END ! ***']))],
+    ['mapCompileTrueTerminatorLineEndThenMapEnd', '... followed by the MAP END: one END too many', false, withYes(inMap(["    COMPILE('***',_Yes_)", LOCAL, PROTO + ' END ! ***', END]))],
+    ['mapCompileTrueBareTerminator', 'the terminator alone on its line, not in a comment, in a block that is compiled', true, withYes(inMap(["    COMPILE('***',_Yes_)", PROTO, '    ***', LOCAL, END]))],
+    ['mapCompileNestedInnerFalse', "a COMPILE('***',_NoSuchSwitch_) block inside a COMPILE('+++',_Yes_) block: the inner prose is left out, the prototype after it is declared", true, withYes(inMap(["    COMPILE('+++',_Yes_)", "    COMPILE('***',_NoSuchSwitch_)", ' Prose that ends in a period.', '    ***', PROTO, '    +++', LOCAL, END]))],
+    ['mapCompileNestedOuterFalse', "a COMPILE('***',_Yes_) directive inside a COMPILE('+++',_NoSuchSwitch_) block is not read: the prose after its *** is still left out", true, withYes(inMap(["    COMPILE('+++',_NoSuchSwitch_)", "    COMPILE('***',_Yes_)", ' Prose that ends in a period.', '    ***', ' More prose that ends in a period.', '    +++', PROTO, LOCAL, END]))],
+    ['mapCompileSkippedEndsAtDirective', "a block that is left out ends at the first line that holds its terminator, a nested directive naming the same one too: COMPILE('***',_NoSuchSwitch_) then COMPILE('***',_Yes_), a line that is left out whole and opens no block", true, withYes(inMap(["    COMPILE('***',_NoSuchSwitch_)", "    COMPILE('***',_Yes_)", PROTO, LOCAL, END]))],
+    ['mapCompileSkippedEndsAtDirectiveStars', '... control: a *** line after it has no block to end, and is refused', false, withYes(inMap(["    COMPILE('***',_NoSuchSwitch_)", "    COMPILE('***',_Yes_)", PROTO, '    ***', LOCAL, END]))],
+    ['mapCompileSkippedEndsAtDirectiveProse', '... control: prose after that directive is compiled, and refused', false, withYes(inMap(["    COMPILE('***',_NoSuchSwitch_)", "    COMPILE('***',_Yes_)", ' Prose that ends in a period.', '    ***', PROTO, LOCAL, END]))],
+    ['mapBare', 'a prototype that is a name and nothing else, indented: Bare', true, bareMap(['      Bare', END])],
+    ['mapBareNoMapEnd', '... without the MAP END', false, bareMap(['      Bare'])],
+    ['mapBareEnd', 'Bare END as the last prototype of a MAP, no MAP END', true, bareMap(['      Bare END'])],
+    ['mapBareEndThenMapEnd', '... followed by the MAP END: one END too many', false, bareMap(['      Bare END', END])],
+    ['mapBareDot', 'Bare. as the last prototype of a MAP, no MAP END', true, bareMap(['      Bare.'])],
+    ['mapBareDotThenMapEnd', '... followed by the MAP END', false, bareMap(['      Bare.', END])],
+    ['mapBareAttribute', 'a name and a return type, no parentheses: Bare,LONG', true, bareMap(['      Bare,LONG', END], { returns: true })],
+    ['mapBareAttributeEnd', 'Bare,LONG END as the last prototype of a MAP, no MAP END', true, bareMap(['      Bare,LONG END'], { returns: true })],
+    ['mapBareAttributeEndThenMapEnd', '... followed by the MAP END', false, bareMap(['      Bare,LONG END', END], { returns: true })],
+    ['mapKeywordBare', 'Bare PROCEDURE with no parentheses, at column 0', true, bareMap(['Bare        PROCEDURE', END])],
+    ['mapKeywordBareEnd', 'Bare PROCEDURE END as the last prototype of a MAP, no MAP END', true, bareMap(['Bare        PROCEDURE END'])],
+    ['mapKeywordBareEndThenMapEnd', '... followed by the MAP END', false, bareMap(['Bare        PROCEDURE END', END])],
+    ['mapShorthandNoComma', 'a return type with no comma before it: Helper(LONG) LONG', true, inMap([LOCAL, '      Helper(LONG) LONG', END], { returns: true })],
+    ['mapShorthandNoCommaEnd', 'Helper(LONG) LONG END as the last prototype of a MAP, no MAP END', true, inMap([LOCAL, '      Helper(LONG) LONG END'], { returns: true })],
+    ['mapShorthandNoCommaEndThenMapEnd', '... followed by the MAP END', false, inMap([LOCAL, '      Helper(LONG) LONG END', END], { returns: true })],
+    ['mapKeywordNoComma', 'the same after the keyword form: Helper PROCEDURE(LONG pValue) LONG', true, inMap([LOCAL, PROTO + ' LONG', END], { returns: true })],
+    ['mapBareNoComma', 'and with no parameter list: Bare LONG', true, bareMap(['      Bare LONG', END], { returns: true })],
+    ['mapTwoWords', 'control: a word that is no type or attribute is refused, Bare Thing', false, bareMap(['      Bare Thing', END])],
+    ['mapShorthandWordAfter', 'control: ... after a parameter list too, Helper(LONG) Thing', false, inMap([LOCAL, '      Helper(LONG) Thing', END])],
 
     // #919 — a MODULE or a MAP that opens and closes on one line.
     ['moduleOneLineEnd', "MODULE('helpers.clw') END, then a prototype of the MAP and the MAP END", true, inMap([MODULE + ' END', LOCAL, END], { helper: null })],

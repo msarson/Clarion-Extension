@@ -1,6 +1,6 @@
 # OneLineEndTest — a structure that opens and closes on one line
 
-Issues #916, #917, #918 and #919, following #915. The two source scanners in `server/src/utils/StructureDeclarationIndexer.ts` (`scanSourceForProcedures`, `scanSourceForDeclarations`) count how many structures a structure header closes on its own line (`sameLineCloses`): one for each terminator, a period or the word END, in the run that ends the line. This project asks the compiler what it counts for the same lines.
+Issues #916, #917, #918, #919 and #920, following #915. The two source scanners in `server/src/utils/StructureDeclarationIndexer.ts` (`scanSourceForProcedures`, `scanSourceForDeclarations`) count how many structures a structure header closes on its own line (`sameLineCloses`): one for each terminator, a period or the word END, in the run that ends the line. This project asks the compiler what it counts for the same lines.
 
 `run.js` builds one small program per case with MSBuild and the Clarion targets, one at a time, and prints what built against what it expects (exit 0 when every case matches):
 
@@ -8,7 +8,7 @@ Issues #916, #917, #918 and #919, following #915. The two source scanners in `se
 node test-programs/OneLineEndTest/run.js --clarion=<Clarion install root>
 ```
 
-One hundred and ninety-two builds, about ten minutes (`--only=<regex>` runs the cases whose name matches). Run on Clarion 10 (10.0.12567) and the Clarion 12 beta (12.0.14204): every case gives the same result on both.
+Two hundred and twenty-seven builds, about twelve minutes (`--only=<regex>` runs the cases whose name matches). Run on Clarion 10 (10.0.12567) and the Clarion 12 beta (12.0.14204): every case gives the same result on both.
 
 Each case puts a method and a procedure after the line it asks about, so a structure left open, or closed too early, breaks the build. Most cases come with a twin that must fail (the class END left out, or one END too many), which is what shows how many structures the line closed.
 
@@ -107,6 +107,26 @@ Before #919 the counter went down only on a line that starts with END or is a si
 **Known limit: text left out by a conditional block.** Prose ending in a period (or in END) inside a `COMPILE('***',_Flag_)` or `OMIT('***',_Flag_)` block in a MAP is read as a line of the MAP and, since #919, closes it early: a prototype with no PROCEDURE keyword after the block is not indexed, and the implementations-only scan lists the column-0 prototypes after it as bodies. Before #919 such a line closed nothing unless it started with END. A test pins what the scanner does today. Outside a MAP the scanner reads an OMIT block as code, as it always did.
 
 A MAP that opens and closes on one line was never read as a MAP (the scanner wants MAP alone on its line), so its depth is right either way; the prototype in `MAP;Local();END` is not indexed, nor the one in `MODULE('x');Helper(LONG);END`. `scanSourceForDeclarations` does not track MAP or MODULE: a MAP cannot be inside a structure it keeps on its stack, so that stack is empty there and a prototype line takes nothing off it.
+
+## What a line of a MAP can be, and a conditional block in one (#920)
+
+Asked before changing what the scanner counts on text a conditional block may leave out.
+
+**A conditional block.**
+
+- **`OMIT('***',_Yes_)` with `_Yes_ EQUATE(1)` leaves its block out**, as `COMPILE('***',_NoSuchSwitch_)` does: prose ending in a period, or in the word END, closes nothing, and the MAP still needs its END. The same inside a MODULE, which still needs its END.
+- **A block that is compiled includes the line that holds its terminator.** After `COMPILE('***',_Yes_)`, `Helper PROCEDURE(LONG pValue) ! ***` declares Helper, and `Helper PROCEDURE(LONG pValue) END ! ***` closes the MAP: a MAP END after it is one too many. The terminator alone on its line (`***`, not in a comment) builds there.
+- **A block that is left out ends at the first line that holds its terminator, whatever that line is**, and the whole line is left out. A nested directive that names the same terminator is such a line: after `COMPILE('***',_NoSuchSwitch_)`, the line `COMPILE('***',_Yes_)` ends the block and opens none, so prose after it is compiled and refused, and a `***` line after it has no block to end and is refused.
+- **Blocks with different terminators nest.** Inside a compiled `COMPILE('+++',_Yes_)` block, a `COMPILE('***',_NoSuchSwitch_)` block leaves its prose out and the prototype after its `***` is declared. Inside a `COMPILE('+++',_NoSuchSwitch_)` block a `COMPILE('***',_Yes_)` directive is not read: the prose after its `***` is still left out, up to `+++`.
+- **Not settled:** a block left out inside a compiled block that names the same terminator (`COMPILE('***',_Yes_)`, then `COMPILE('***',_NoSuchSwitch_)`, prose, `***`, a prototype, `***`). Clarion 12 builds it; Clarion 10 refuses it (`OMIT not terminated`). It is the one shape tried here on which the two compilers differ, and it is not among the cases.
+
+**A prototype.**
+
+- **A prototype needs no parameter list.** `Bare` alone on an indented line declares a procedure, and so do `Bare,LONG` and, at column 0, `Bare PROCEDURE`. Each closes the MAP with a terminator after it: `Bare END`, `Bare.`, `Bare,LONG END` and `Bare PROCEDURE END` build as the last line of a MAP with no END, and a MAP END after one is refused.
+- **A return type needs no comma before it.** `Helper(LONG) LONG`, `Helper PROCEDURE(LONG pValue) LONG` and `Bare LONG` build, and `Helper(LONG) LONG END` closes the MAP.
+- **What follows the name or the list must be a type or an attribute.** `Bare Thing` and `Helper(LONG) Thing` are refused (`Illegal return type or attribute`).
+
+So a line of prose has the shape of a prototype more often than it looks: `Moved.` is shaped like `Bare.`, and `Notes (old) moved.` like `Helper(LONG) LONG.`. Only the words tell them apart, and a return type can be a type the program declares.
 
 ## What the scanners count on a header line
 
