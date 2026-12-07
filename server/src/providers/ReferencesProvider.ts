@@ -4401,6 +4401,17 @@ export class ReferencesProvider {
                     if (prefixed.name.toLowerCase() !== searchWordLower) continue;
                     matchStart = prefixed.start;
                     matchLength = prefixed.name.length;
+                } else if (searchWordLower.endsWith(':') && token.value === ':' && i > 0 &&
+                           tokens[i - 1].line === token.line &&
+                           tokens[i - 1].start + tokens[i - 1].value.length === token.start) {
+                    // #929 — a name that ends in a colon (`Name:`, a label may) is one Label at
+                    // column 0 and, indented, the name and then the `:` welded to it. The call
+                    // `  Name:` is the name ending at the token before, plus this colon. A name
+                    // ending in two colons is rejoined by the branch above.
+                    const prefixed = resolvePrefixedName(tokens, i - 1);
+                    if ((prefixed.name + ':').toLowerCase() !== searchWordLower) continue;
+                    matchStart = prefixed.start;
+                    matchLength = prefixed.name.length + 1;
                 } else {
                     continue;
                 }

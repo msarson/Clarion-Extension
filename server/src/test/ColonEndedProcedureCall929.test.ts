@@ -21,6 +21,7 @@ import { HoverProvider } from '../providers/HoverProvider';
 import { DefinitionProvider } from '../providers/DefinitionProvider';
 import { ImplementationProvider } from '../providers/ImplementationProvider';
 import { ReferencesProvider } from '../providers/ReferencesProvider';
+import { RenameProvider } from '../providers/RenameProvider';
 import { setServerInitialized } from '../serverState';
 import { StructureDeclarationIndexer } from '../utils/StructureDeclarationIndexer';
 import { definitionLocations, hoverLocations } from './support/hoverDefinitionAgreement';
@@ -213,6 +214,29 @@ suite('A bare statement call to a procedure whose name ends in a colon (#929)', 
     test('from the prototype line and from the body line the list is the same', async () => {
         const want = expected('Own:').refs;
         assert.deepStrictEqual((await ask('prog.clw', 'Own: PROCEDURE()', 'Own:')).refs, want);
+    });
+
+    test('Rename from a call edits what Find All References lists, the whole name with its colon', async () => {
+        for (const [, plain, colon] of PAIRS) {
+            for (const name of [plain, colon]) {
+                const doc = docs.get('caller.clw')!;
+                const line = FILES['caller.clw'].indexOf(`  ${name}`);
+                const position = { line, character: 3 };
+                const renamer = new RenameProvider();
+                await renamer.prepareRename(doc, position);
+                const edit = await renamer.provideRename(doc, position, 'Renamed');
+                const edits: string[] = [];
+                const take = (uri: string, e: { range: { start: { line: number; character: number }; end: { character: number } } }) => {
+                    edits.push(show(uri, e.range.start.line));
+                    assert.strictEqual(e.range.end.character - e.range.start.character, name.length, `${name}: the edit covers the name`);
+                };
+                for (const [uri, list] of Object.entries(edit?.changes ?? {})) for (const e of list) take(uri, e);
+                for (const change of (edit?.documentChanges ?? []) as any[]) {
+                    for (const e of change.edits ?? []) take(change.textDocument.uri, e);
+                }
+                assert.deepStrictEqual(edits.sort(), expected(name).refs, name);
+            }
+        }
     });
 
     // Guards: what ends in a colon and is not a call keeps its answers.

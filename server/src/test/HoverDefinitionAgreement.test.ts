@@ -82,6 +82,10 @@ const LINES = [
     '  CODE',                                           // 60
     'So:Lo     PROCEDURE(LONG pValue)',                 // 61
     '  CODE',                                           // 62
+    '  Tail:',                                          // 63  a bare call to a name ending in a colon
+    '',                                                 // 64
+    'Tail:     PROCEDURE()',                            // 65
+    '  CODE',                                           // 66
 ];
 const SOURCE = LINES.join('\r\n');
 
@@ -109,6 +113,7 @@ const CASES: Array<[string, number, string, number?]> = [
     ['MAP procedure call, colon in the name (#922)', 52, 'Fn:Colon'],
     ['procedure with a body and no prototype (#929)', 56, 'Solo'],
     ['procedure with a body and no prototype, colon in the name (#929)', 57, 'So:Lo'],
+    ['bare statement call to a name ending in a colon (#929)', 63, 'Tail:'],
 ];
 
 /**
