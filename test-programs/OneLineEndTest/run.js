@@ -266,6 +266,15 @@ const CASES = [
 
     ['mapOmitProse', 'an OMIT block in a MAP whose omitted text is prose ending in a period, then two prototypes and the MAP END', true, inMap(["    OMIT('***')", ' This text is prose, and it ends in a period.', '    ***', PROTO, LOCAL, END])],
     ['mapOmitProseNoMapEnd', '... without the MAP END: the omitted period closed nothing', false, inMap(["    OMIT('***')", ' This text is prose, and it ends in a period.', '    ***', PROTO, LOCAL])],
+    ['mapOmitTerminatorInWord', 'the OMIT block ends at its terminator anywhere on a line, inside a word too: the prototype after that line is declared', true, inMap(["    OMIT('***')", ' Prose here.', ' More prose with xx***yy in a word.', PROTO, LOCAL, END])],
+    ['mapOmitCaseSensitive', "OMIT('EndOmit') is not ended by ENDOMIT or endomit: the prose after that line is still omitted", true, inMap(["    OMIT('EndOmit')", ' Prose with ENDOMIT and endomit.', ' Still omitted prose.', ' EndOmit', PROTO, LOCAL, END])],
+    ['mapOmitTerminatorLineOmitted', 'the whole terminator line is omitted, whatever else it holds', true, inMap(["    OMIT('***')", ' Prose.', 'Bogus       PROCEDURE(LONG) *** .', PROTO, LOCAL, END])],
+    ['mapOmitSameLineTerminator', "OMIT('***') ! *** ends on its own line: the prototype on the next line is declared", true, inMap(["    OMIT('***') ! ***", PROTO, LOCAL, END])],
+    ['mapOmitThenCode', "control: OMIT('***');Helper(LONG) on one line: the rest of the directive's line is omitted, Helper is not declared", false, inMap(["    OMIT('***');Helper(LONG)", ' Prose.', '    ***', LOCAL, END])],
+    ['mapCodeThenOmit', "Helper(LONG);OMIT('***') on one line: the prototype before the directive is declared and the block is omitted", true, inMap(["      Helper(LONG);OMIT('***')", ' Prose.', '    ***', LOCAL, END])],
+    ['mapOmitConditionalFalse', "OMIT('***',_NoSuchSwitch_) omits nothing: the prototype inside the block is declared", true, inMap(["    OMIT('***',_NoSuchSwitch_)", PROTO, '    ***', LOCAL, END])],
+    ['mapCompileConditionalFalse', "COMPILE('***',_NoSuchSwitch_) omits its block: prose ending in a period closes nothing", true, inMap(["    COMPILE('***',_NoSuchSwitch_)", ' Prose that ends in a period.', '    ***', PROTO, LOCAL, END])],
+    ['mapCompileConditionalFalseNoMapEnd', '... without the MAP END', false, inMap(["    COMPILE('***',_NoSuchSwitch_)", ' Prose that ends in a period.', '    ***', PROTO, LOCAL])],
 
     // #919 — a MODULE or a MAP that opens and closes on one line.
     ['moduleOneLineEnd', "MODULE('helpers.clw') END, then a prototype of the MAP and the MAP END", true, inMap([MODULE + ' END', LOCAL, END], { helper: null })],

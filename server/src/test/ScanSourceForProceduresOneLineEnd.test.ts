@@ -1216,13 +1216,107 @@ suite('scanSourceForProcedures: a prototype line that also closes its MAP or MOD
         assert.deepStrictEqual(scan(src, true).map(p => `${p.name}@${p.line}`), ['Holder.Run@4', 'Inner@11', 'Later@15']);
     });
 
-    test('KNOWN LIMIT: omitted text in a MAP that ends in a period closes the MAP early', () => {
-        // The scanner does not skip OMIT blocks. The compiler does: this MAP builds, and it
-        // needs its END (test-programs/OneLineEndTest, mapOmitProse). The scanner reads the
-        // omitted line as a line of the MAP and takes its period as a terminator, so the MAP
-        // is closed three lines early. Until #919 that line closed nothing, and this source
-        // was read correctly: Other was indexed and the implementations-only scan left the
-        // two prototypes out. Pinned as it is, not as it should be; not fixed here.
+    // --- An OMIT block inside a MAP or MODULE. ----------------------------------------------
+    // The compiler does not read the lines of an unconditional OMIT('terminator') block: the
+    // block runs from the directive to the line that holds the terminator, anywhere on it and
+    // in the same case, and that whole line is omitted too (the help, OMIT; compiled in
+    // test-programs/OneLineEndTest, the mapOmit cases). Read as lines of the MAP, omitted prose
+    // that ends in a period or in END would close it, and an omitted prototype be indexed.
+    const OMIT = "    OMIT('***')";
+    const STARS = '    ***';
+    const OTHER = '      Other(LONG),LONG';
+    /** The MAP's prototypes are `expected`, none is read as a body, and both scans read on after it. */
+    const readsMap = (title: string, declarations: string[], expected: string[]) => {
+        test(title, () => {
+            assert.deepStrictEqual(prototypes(declarations), expected, 'prototypes of the MAP');
+            const bodies = scan(['  PROGRAM', ...declarations, ...CODE_AFTER], true).filter(p => p.line <= declarations.length).map(p => p.name);
+            assert.deepStrictEqual(bodies, [], 'no prototype is read as a body');
+            for (const [what, after, found] of AFTER) {
+                assert.deepStrictEqual(foundAfter(declarations, after, false), found, `default scan, ${what} after it`);
+                assert.deepStrictEqual(foundAfter(declarations, after, true), found, `implementations only, ${what} after it`);
+            }
+        });
+    };
+
+    for (const prose of [' This text is prose, and it ends in a period.', ' END of the old notes', ' The last one closes it END END.', ' Old.Notes.END', '    .']) {
+        readsMap(`omitted text in a MAP closes nothing: ${flat(prose)}`, ['  MAP', OMIT, prose, STARS, PROTO, OTHER, LOCAL, END], ['Helper', 'Other', 'Local']);
+    }
+    readsMap('omitted prototypes are not indexed', ['  MAP', OMIT, '      Old(LONG),LONG', 'Older               PROCEDURE()', STARS, PROTO, OTHER, LOCAL, END], ['Helper', 'Other', 'Local']);
+    readsMap('an OMIT block inside a MODULE', ['  MAP', MODULE, OMIT, ' Prose that ends in a period.', STARS, PROTO, OTHER, '    END', LOCAL, END], ['Helper', 'Other', 'Local']);
+    readsMap('the block ends at its terminator anywhere on a line, inside a word too',
+        ['  MAP', OMIT, ' Prose here.', ' More prose with xx***yy in a word.', PROTO, OTHER, LOCAL, END], ['Helper', 'Other', 'Local']);
+    readsMap('the terminator is matched in its own case',
+        ['  MAP', "    OMIT('EndOmit')", ' Prose with ENDOMIT and endomit.', ' Still omitted prose.', ' EndOmit', PROTO, OTHER, LOCAL, END], ['Helper', 'Other', 'Local']);
+    readsMap('the whole terminator line is omitted',
+        ['  MAP', OMIT, ' Prose.', 'Bogus               PROCEDURE(LONG) *** .', PROTO, OTHER, LOCAL, END], ['Helper', 'Other', 'Local']);
+    readsMap("OMIT('***') ! *** ends on its own line", ['  MAP', OMIT + ' ! ***', PROTO, OTHER, LOCAL, END], ['Helper', 'Other', 'Local']);
+    readsMap('a prototype before the directive on its line is read, and the block is omitted',
+        ['  MAP', "      Helper(LONG);OMIT('***')", ' Prose.', STARS, OTHER, LOCAL, END], ['Helper', 'Other', 'Local']);
+    readsMap("the rest of the directive's line is omitted",
+        ['  MAP', OMIT + ';Gone(LONG)', ' Prose.', STARS, PROTO, OTHER, LOCAL, END], ['Helper', 'Other', 'Local']);
+    readsMap('a terminator that holds a quote', ['  MAP', "    OMIT('end''s here')", ' Prose.', " The end's here", PROTO, OTHER, LOCAL, END], ['Helper', 'Other', 'Local']);
+
+    // A conditional block is read as code, as it always was: the condition is not evaluated.
+    readsMap("guard: the prototypes of an OMIT('***',_Flag_) block are indexed", ['  MAP', "    OMIT('***',_Flag_)", PROTO, OTHER, STARS, LOCAL, END], ['Helper', 'Other', 'Local']);
+    readsMap("guard: the prototypes of a COMPILE('***',_Flag_) block are indexed", ['  MAP', "    COMPILE('***',_Flag_)", PROTO, OTHER, STARS, LOCAL, END], ['Helper', 'Other', 'Local']);
+    readsMap('guard: a prototype named like the directive', ['  MAP', 'Omit                PROCEDURE(LONG pValue)', '      Omitted(LONG)', PROTO, LOCAL, END], ['Omit', 'Omitted', 'Helper', 'Local']);
+    readsMap("guard: OMIT('***') in a string or a comment opens nothing",
+        ['  MAP', "Helper              PROCEDURE(LONG pValue),NAME(';OMIT(''***'')') ! ;OMIT('***')", ' ! Prose.', OTHER, LOCAL, END], ['Helper', 'Other', 'Local']);
+
+    test('guard: an OMIT block outside a MAP is read as code, as it always was', () => {
+        // Skipping is for an open MAP or MODULE only. Elsewhere the scan reads omitted lines
+        // as it did: Old is listed, which is a separate question.
+        const src = [
+            '  PROGRAM',
+            '  MAP',
+            LOCAL,
+            END,
+            "  OMIT('***')",
+            'Old                 PROCEDURE()',
+            '  CODE',
+            '  ***',
+            '  CODE',
+            '',
+            'Local               PROCEDURE()',
+            '  CODE',
+        ];
+        assert.deepStrictEqual(scan(src).map(p => `${p.name}@${p.line}`), ['Local@2', 'Old@5', 'Local@10']);
+        assert.deepStrictEqual(scan(src, true).map(p => `${p.name}@${p.line}`), ['Old@5', 'Local@10']);
+    });
+
+    test('an OMIT block in a MAP with no terminator runs to the end of the file', () => {
+        // Not source that builds: nothing after the directive is read.
+        const src = ['  PROGRAM', '  MAP', LOCAL, OMIT, ' Prose.', PROTO, END, ...CODE_AFTER];
+        assert.deepStrictEqual(scan(src).map(p => `${p.name}@${p.line}`), ['Local@2']);
+        assert.deepStrictEqual(scan(src, true), []);
+    });
+
+    test('KNOWN LIMIT: text left out by a conditional block in a MAP that ends in a period closes the MAP early', () => {
+        // COMPILE('***',_Flag_) leaves its block out when _Flag_ is zero or not defined, and
+        // the MAP still builds and needs its END (test-programs/OneLineEndTest,
+        // mapCompileConditionalFalse). The scan does not evaluate the condition, so it reads
+        // the block as lines of the MAP and takes the period as a terminator: the MAP is
+        // closed early. Pinned as it is, not as it should be.
+        const src = [
+            '  PROGRAM',
+            '  MAP',
+            "    COMPILE('***',_Flag_)",
+            ' Prose that ends in a period.',
+            STARS,
+            PROTO,
+            OTHER,
+            LOCAL,
+            END,
+            ...CODE_AFTER,
+        ];
+        // Should be Helper@5, Other@6, Local@7, Local@13, Holder.Run@17.
+        assert.deepStrictEqual(scan(src).map(p => `${p.name}@${p.line}`), ['Helper@5', 'Local@7', 'Local@13', 'Holder.Run@17']);
+        // Should be Local@13, Holder.Run@17.
+        assert.deepStrictEqual(scan(src, true).map(p => `${p.name}@${p.line}`), ['Helper@5', 'Local@7', 'Local@13', 'Holder.Run@17']);
+    });
+
+    test('omitted text in a MAP that ends in a period: the MAP is read to its END', () => {
+        // What the scan gave before #919 counted the terminators that end a line in a MAP.
         const src = [
             '  PROGRAM',
             '  MAP',
@@ -1235,10 +1329,8 @@ suite('scanSourceForProcedures: a prototype line that also closes its MAP or MOD
             END,
             ...CODE_AFTER,
         ];
-        // Should be Helper@5, Other@6, Local@7, Local@13, Holder.Run@17.
-        assert.deepStrictEqual(scan(src).map(p => `${p.name}@${p.line}`), ['Helper@5', 'Local@7', 'Local@13', 'Holder.Run@17']);
-        // Should be Local@13, Holder.Run@17.
-        assert.deepStrictEqual(scan(src, true).map(p => `${p.name}@${p.line}`), ['Helper@5', 'Local@7', 'Local@13', 'Holder.Run@17']);
+        assert.deepStrictEqual(scan(src).map(p => `${p.name}@${p.line}`), ['Helper@5', 'Other@6', 'Local@7', 'Local@13', 'Holder.Run@17']);
+        assert.deepStrictEqual(scan(src, true).map(p => `${p.name}@${p.line}`), ['Local@13', 'Holder.Run@17']);
     });
 
     test('guard: more terminators than there is to close leave the depth at zero', () => {
