@@ -1,5 +1,5 @@
 import * as assert from 'assert';
-import { scanSourceForProcedures } from '../utils/StructureDeclarationIndexer';
+import { scanSourceForDeclarations, scanSourceForProcedures } from '../utils/StructureDeclarationIndexer';
 import { scanSourceForImplementations } from '../utils/ProjectContentsIndex';
 
 /**
@@ -1021,6 +1021,241 @@ suite('scanSourceForProcedures: code lines met with a stale structure stack (#91
                 assert.ok(!found.has('Helper'), 'Helper is read as a member: the class was open');
                 assert.strictEqual(found.has('Later'), pops >= depth, `Later, with ${depth} left open`);
             }
+        });
+    }
+});
+
+/**
+ * #919. A MAP and a MODULE are closed by the run of terminators that ends a prototype line,
+ * as a class is by the run that ends a member line (test-programs/OneLineEndTest, compiled on
+ * Clarion 10 and 12): `Helper PROCEDURE(LONG pValue) END` as the last prototype of a MODULE
+ * closes the MODULE, `END END` the MODULE and the MAP. scanSourceForProcedures keeps MAP and
+ * MODULE on a depth counter of its own, which went down only on a line that starts with END
+ * or is a single period. A MAP closed any other way stayed open until the next line of code
+ * that starts with END: the implementations-only scan dropped the procedure bodies before it
+ * as prototypes, the default scan read each indented `Name(...)` statement as a prototype,
+ * and a class declared after the MAP lost its END to the counter and stayed open.
+ */
+suite('scanSourceForProcedures: a prototype line that also closes its MAP or MODULE (#919)', () => {
+
+    const scan = (src: string[], implementationsOnly = false) =>
+        scanSourceForProcedures(src.join('\n'), 'C:\\x\\main.clw', { implementationsOnly });
+    const flat = (line: string) => line.trim().replace(/\s+/g, ' ');
+
+    const MODULE = "    MODULE('helpers.clw')";
+    const PROTO = 'Helper              PROCEDURE(LONG pValue)';
+    const SHORTHAND = '      Helper(LONG),LONG';
+    const LOCAL = 'Local               PROCEDURE()';
+    const END = '  END';
+
+    // What follows the MAP: statements, or a class and then statements. Offsets are from the
+    // first line after the MAP.
+    const CODE_AFTER = [
+        'Count               LONG',
+        '  CODE',
+        '  Local()',
+        '',
+        'Local               PROCEDURE()',
+        '  CODE',
+        '  Report(Count)',
+        '',
+        'Holder.Run          PROCEDURE()',
+        '  CODE',
+        '  RETURN',
+    ];
+    const CLASS_AFTER = [
+        'Holder              CLASS,TYPE',
+        'Run                   PROCEDURE()',
+        '                    END',
+        ...CODE_AFTER,
+    ];
+    const AFTER: [string, string[], string[]][] = [
+        ['code', CODE_AFTER, ['Local+4', 'Holder.Run+8']],
+        ['a class', CLASS_AFTER, ['Local+7', 'Holder.Run+11']],
+    ];
+    /** What the scan finds after the declarations, as `name+offset`. */
+    const foundAfter = (declarations: string[], after: string[], implementationsOnly: boolean) => {
+        const first = 1 + declarations.length;
+        return scan(['  PROGRAM', ...declarations, ...after], implementationsOnly)
+            .filter(p => p.line >= first).map(p => `${p.name}+${p.line - first}`);
+    };
+    /** Both scans read what follows `declarations` as they would after a MAP closed by END. */
+    const readsOnAfter = (title: string, declarations: string[]) => {
+        for (const [what, after, expected] of AFTER) {
+            test(`${title}: ${what} after it`, () => {
+                assert.deepStrictEqual(foundAfter(declarations, after, false), expected, 'default scan');
+                assert.deepStrictEqual(foundAfter(declarations, after, true), expected, 'implementations only');
+            });
+        }
+    };
+    const prototypes = (declarations: string[]) =>
+        scan(['  PROGRAM', ...declarations, ...CODE_AFTER]).filter(p => p.line <= declarations.length).map(p => p.name);
+
+    // One close: the last prototype of a MODULE closes the MODULE, and the MAP END follows.
+    const ONE_CLOSE = [
+        PROTO + ' END', PROTO + '.', PROTO + ';END', PROTO + ',LONG,PROC END', PROTO + ' end ! note',
+        PROTO + ",NAME('END') END", PROTO + ' END;', PROTO + '.;', SHORTHAND + ' END', SHORTHAND + '.',
+    ];
+    for (const line of ONE_CLOSE) {
+        readsOnAfter(`${flat(line)} closes its MODULE`, ['  MAP', MODULE, line, LOCAL, END]);
+        // In a MAP with no MODULE the same line closes the MAP.
+        readsOnAfter(`${flat(line)} closes its MAP`, ['  MAP', LOCAL, line]);
+    }
+
+    // Two closes: the MODULE and the MAP, which has no END of its own.
+    const TWO_CLOSES = [
+        [PROTO + ' END END'], [PROTO + ' END.'], [PROTO + ' END;END'], [SHORTHAND + ' END END'],
+        [PROTO, '    END END'], [PROTO, '    END.'], [PROTO, '    ..'], [PROTO, '    . .'],
+        [PROTO + ', |', '                      LONG,PROC END END'],
+    ];
+    for (const lines of TWO_CLOSES) {
+        readsOnAfter(`${lines.map(flat).join(' / ')} closes its MODULE and the MAP`, ['  MAP', LOCAL, MODULE, ...lines]);
+    }
+
+    readsOnAfter('a prototype continued with | whose last line ends in END closes its MODULE',
+        ['  MAP', MODULE, PROTO + ', |', '                      LONG,PROC END', LOCAL, END]);
+
+    // A MODULE that opens and closes on one line.
+    readsOnAfter("MODULE('helpers.clw') END", ['  MAP', MODULE + ' END', LOCAL, END]);
+    readsOnAfter("MODULE('helpers.clw').", ['  MAP', MODULE + '.', LOCAL, END]);
+    readsOnAfter("MODULE('helpers.clw') END END closes the MAP too", ['  MAP', LOCAL, MODULE + ' END END']);
+    readsOnAfter("MODULE('helpers.clw');Helper(LONG);END", ['  MAP', MODULE + ';Helper(LONG);END', LOCAL, END]);
+
+    test('the prototypes of a MODULE closed on its last prototype, and the one after it, are still indexed', () => {
+        assert.deepStrictEqual(prototypes(['  MAP', MODULE, PROTO + ' END', LOCAL, END]), ['Helper', 'Local']);
+        assert.deepStrictEqual(prototypes(['  MAP', MODULE, SHORTHAND + ' END', '      Other(LONG)', END]), ['Helper', 'Other']);
+        assert.deepStrictEqual(prototypes(['  MAP', LOCAL, MODULE, PROTO + ' END END']), ['Local', 'Helper']);
+    });
+
+    test('a second MODULE after one closed on its last prototype is read as a MODULE', () => {
+        const declarations = ['  MAP', MODULE, PROTO + ' END', "    MODULE('more.clw')", '      Other(LONG),LONG', '    END', LOCAL, END];
+        assert.deepStrictEqual(prototypes(declarations), ['Helper', 'Other', 'Local']);
+        for (const [, after, expected] of AFTER) {
+            assert.deepStrictEqual(foundAfter(declarations, after, false), expected);
+            assert.deepStrictEqual(foundAfter(declarations, after, true), expected);
+        }
+    });
+
+    test('a MAP in a method closed on its last prototype: the procedures after the method are found', () => {
+        const src = [
+            'Holder              CLASS,TYPE',
+            'Run                   PROCEDURE()',
+            '                    END',
+            '',
+            'Holder.Run          PROCEDURE()',
+            '  MAP',
+            'Inner                 PROCEDURE() END',
+            '  CODE',
+            '  Inner()',
+            '',
+            'Inner               PROCEDURE()',
+            '  CODE',
+            '  RETURN',
+            '',
+            'Later               PROCEDURE()',
+            '  CODE',
+        ];
+        assert.deepStrictEqual(scan(src).map(p => `${p.name}@${p.line}`), ['Holder.Run@4', 'Inner@6', 'Inner@10', 'Later@14']);
+        assert.deepStrictEqual(scan(src, true).map(p => `${p.name}@${p.line}`), ['Holder.Run@4', 'Inner@10', 'Later@14']);
+    });
+
+    // --- Guards: lines that close nothing, and MAPs closed the usual way. -----------------
+
+    // The text of each ends in the letters END, a period or a closing parenthesis, and the
+    // compiler closes nothing for it: the MAP or MODULE needs its own END.
+    const NO_CLOSE = [
+        'Helper              PROCEDURE(LONG pEnd)', 'Helper              PROCEDURE(LONG pValue),BackEnd',
+        "Helper              PROCEDURE(LONG pValue),NAME('END')", "Helper              PROCEDURE(LONG pValue),NAME('x.')",
+        'Helper              PROCEDURE(LONG pValue),DLL(1)', 'Helper              PROCEDURE(LONG pValue) ! END',
+        'Helper              PROCEDURE(LONG pValue) ! closes nothing.', 'Append              PROCEDURE(LONG pValue)',
+        'Loc:End             PROCEDURE(LONG pValue)', '      Send(LONG),LONG', '      Helper(LONG pEnd)',
+        "      Helper(LONG),LONG,NAME('END')", '      Helper(LONG) ! END',
+    ];
+    for (const line of NO_CLOSE) {
+        readsOnAfter(`guard: ${flat(line)} closes nothing, in a MODULE`, ['  MAP', MODULE, line, '    END', LOCAL, END]);
+        readsOnAfter(`guard: ${flat(line)} closes nothing, in a MAP`, ['  MAP', LOCAL, line, END]);
+    }
+
+    readsOnAfter('guard: a prototype continued with |, its MODULE closed by END on its own line',
+        ['  MAP', MODULE, PROTO + ', |', '                      LONG,PROC', '    END', LOCAL, END]);
+    readsOnAfter('guard: two MODULEs, each closed by END on its own line',
+        ['  MAP', MODULE, PROTO, '    END', "    MODULE('more.clw')", '      Other(LONG),LONG', '    END', LOCAL, END]);
+    readsOnAfter('guard: a MODULE and its MAP closed by a period each', ['  MAP', LOCAL, MODULE, PROTO, '    .', '  .']);
+    readsOnAfter('guard: MAP END on one line', ['  MAP END']);
+    readsOnAfter('guard: MAP. on one line', ['  MAP.']);
+    readsOnAfter('guard: MAP;Local();END on one line', ['  MAP;Local();END']);
+
+    test('guard: a MAP in a method, closed by END on its own line', () => {
+        const src = [
+            'Holder              CLASS,TYPE',
+            'Run                   PROCEDURE()',
+            '                    END',
+            '',
+            'Holder.Run          PROCEDURE()',
+            '  MAP',
+            'Inner                 PROCEDURE()',
+            '  END',
+            '  CODE',
+            '  Inner()',
+            '',
+            'Inner               PROCEDURE()',
+            '  CODE',
+            '  RETURN',
+            '',
+            'Later               PROCEDURE()',
+            '  CODE',
+        ];
+        assert.deepStrictEqual(scan(src).map(p => `${p.name}@${p.line}`), ['Holder.Run@4', 'Inner@6', 'Inner@11', 'Later@15']);
+        assert.deepStrictEqual(scan(src, true).map(p => `${p.name}@${p.line}`), ['Holder.Run@4', 'Inner@11', 'Later@15']);
+    });
+
+    test('guard: more terminators than there is to close leave the depth at zero', () => {
+        // Not source that builds. A depth below zero would keep the next MAP from being read
+        // as one, and its prototype with no PROCEDURE keyword would not be indexed.
+        const found = scan([
+            '  PROGRAM',
+            '  MAP',
+            PROTO + ' END END END',
+            '  MAP',
+            '      Second(LONG),LONG',
+            '  END',
+            '  CODE',
+        ]).map(p => p.name);
+        assert.deepStrictEqual(found, ['Helper', 'Second']);
+    });
+});
+
+/**
+ * #919. scanSourceForDeclarations does not track MAP or MODULE. A MAP cannot be inside a
+ * structure it keeps on its stack, so the stack is empty there and a prototype line that
+ * closes its MAP takes nothing off it: the declarations after the MAP are indexed.
+ */
+suite('scanSourceForDeclarations: a prototype line that also closes its MAP or MODULE (#919)', () => {
+
+    const MAPS: string[][] = [
+        ['  MAP', "    MODULE('helpers.clw')", 'Helper              PROCEDURE(LONG pValue) END', 'Local               PROCEDURE()', '  END'],
+        ['  MAP', 'Local               PROCEDURE()', "    MODULE('helpers.clw')", 'Helper              PROCEDURE(LONG pValue) END END'],
+        ['  MAP', 'Local               PROCEDURE()', "    MODULE('helpers.clw')", '      Helper(LONG),LONG END.'],
+        ['  MAP', 'Local               PROCEDURE()', 'Helper              PROCEDURE(LONG pValue).'],
+        ['  MAP', "    MODULE('helpers.clw') END", 'Local               PROCEDURE()', '  END'],
+        ['  MAP END'],
+    ];
+    for (const map of MAPS) {
+        test(`${map.map(l => l.trim().replace(/\s+/g, ' ')).join(' / ')}: the declarations after it`, () => {
+            const found = scanSourceForDeclarations([
+                '  PROGRAM',
+                ...map,
+                'Holder              CLASS,TYPE',
+                'Inner                 GROUP',
+                'X                       LONG',
+                '                      END',
+                'Run                   PROCEDURE()',
+                '                    END',
+                'Rec                 GROUP,PRE(Rec)',
+                'Y                     LONG',
+                '                    END',
+            ].join('\n'), 'C:\\x\\main.clw').map(d => `${d.name} ${d.structureType}`);
+            assert.deepStrictEqual(found, ['Holder CLASS', 'Rec GROUP']);
         });
     }
 });
