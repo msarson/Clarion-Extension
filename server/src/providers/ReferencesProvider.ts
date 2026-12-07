@@ -619,6 +619,10 @@ export class ReferencesProvider {
         const foundSymbol = await this.symbolFinder.findSymbol(word, document, position)
             ?? await this.findMapPrototype(word, document, tokens);
         if (!foundSymbol) {
+            if (this.isUndeclaredBuiltin(word, document, tokens)) {
+                this.trace({ route: 'builtin', word });
+                return null;
+            }
             // Fallback: check if word is a MAP/MODULE-declared procedure (not a variable)
             this.trace({ route: 'procedure-hunt', word });
             return this.findProcedureReferences(word, document, tokens, context.includeDeclaration, token, undefined, crossProjectDll);
@@ -3283,6 +3287,18 @@ export class ReferencesProvider {
             ...symbolInfo,
             location: { uri: mapDecl.location.uri, line: mapDecl.line, character: mapDecl.location.range.start.character },
         };
+    }
+
+    /**
+     * #924 — a built-in that no lookup placed has no declaration to list, so the project-wide
+     * hunt for one is not run. It still runs where it answers for a procedure of that name:
+     * in the module of a procedure's local MAP, and in a document that itself declares one.
+     */
+    private isUndeclaredBuiltin(word: string, document: TextDocument, tokens: Token[]): boolean {
+        if (!BuiltinFunctionService.getInstance().isBuiltin(word)) return false;
+        if (getLocalMapScope(document.uri)?.containingProcedure) return false;
+        const procedures = new Set([TokenType.GlobalProcedure, TokenType.MapProcedure, TokenType.MethodDeclaration, TokenType.MethodImplementation]);
+        return this.findProcedureLabelLine(word.toLowerCase(), tokens, procedures) === null;
     }
 
     /**
