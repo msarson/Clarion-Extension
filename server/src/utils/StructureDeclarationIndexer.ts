@@ -231,6 +231,10 @@ const END_PATTERN =
 // collapsed multi-closes (`. .` or `..` = two ENDs). One close per period.
 // Safe on comment-stripped lines: a period inside a string literal is always
 // followed by at least the closing quote, so it can never be line-trailing.
+// Since #917 countTrailingTerminators serves member lines only (a field, a prototype);
+// a structure header goes through sameLineCloses. A member line that ends in END or in
+// `.;` is not counted here. What the compiler does with those on a member line has not
+// been checked.
 const PERIODS_ONLY_PATTERN = /^\.[.\s]*$/;
 const TRAILING_TERMINATORS_PATTERN = /(?:\s*\.)+\s*$/;
 function countTrailingTerminators(t: string): number {

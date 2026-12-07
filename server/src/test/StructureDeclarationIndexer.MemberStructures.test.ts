@@ -227,11 +227,42 @@ suite('StructureDeclarationIndexer - several terminators after a one-line struct
         assert.deepStrictEqual(n, ['HolderClass', 'AfterType']);
     });
 
+    test('a header that ends in just .; closes once', () => {
+        // Read as no close, Limits takes the class END and AfterType is lost as a member; read
+        // as two, the class closes early and Extra is indexed.
+        const n = names([
+            'HolderClass   CLASS,TYPE',
+            'Limits          GROUP(LimitType).;',
+            'Extra           GROUP(ExtraType) END',
+            'Run             PROCEDURE',
+            '              END',
+            ...afterType,
+        ].join('\n'));
+        assert.deepStrictEqual(n, ['HolderClass', 'AfterType']);
+    });
+
+    test('.END with no space counts as two closes (the compiler refuses the line)', () => {
+        // A pin, not a requirement. The compiler does not read `.END` as two terminators: it
+        // refuses the line itself (test-programs/OneLineEndTest/README.md), so no source that
+        // builds depends on this count. It is here so a change to it is seen.
+        const n = names([
+            'HolderClass   CLASS,TYPE',
+            'Run             PROCEDURE',
+            'Settings        GROUP(SettingsType).END',
+            ...afterType,
+        ].join('\n'));
+        assert.deepStrictEqual(n, ['HolderClass', 'AfterType']);
+    });
+
     // Guards: one close, and no more. Counted as two, the line would close the class and the
-    // member after it would be indexed as a global type.
+    // member after it would be indexed as a global type. `OVER(Rec.Buffer) END` has a period
+    // before the run: the run must not start early. `DIM(2).` has nothing before its run that
+    // reads as a terminator, so it fails only if the period form itself breaks. Neither shape
+    // was compiled (OVER and DIM on a member GROUP are assumed); only the count is asserted.
     const ONE_CLOSE = [
         ',PRE(Inn) end', ';END', 'END', ' END ! one. END', ' END ! END END.',
         ",NAME('END') END", ",NAME('END.') END", ",NAME('END END').", ',PRE(MyEND) END', ',PRE(MyEND).',
+        ',OVER(Rec.Buffer) END', ',DIM(2).',
     ];
     for (const tail of ONE_CLOSE) {
         test(`guard: GROUP(EndType)${tail} closes once`, () => {
@@ -249,7 +280,12 @@ suite('StructureDeclarationIndexer - several terminators after a one-line struct
 
     // Guards: no close at all. Each header is multi-line and its own END closes it. Read as a
     // close, the header would let that END close the class, and Extra would be indexed.
+    // The first two hold END or a period before a closing parenthesis, where no run can start.
+    // `GROUP(END)` is not known to compile (END is a reserved word); `OVER(Rec.EndDate)` was
+    // not compiled either. Only the count is asserted.
     const NO_CLOSE = [
+        'Settings        GROUP(END)',
+        'Settings        GROUP,OVER(Rec.EndDate)',
         'Backend         GROUP',
         'Weekend         GROUP,PRE(MyEND)',
         'Settings        GROUP(EndType)',

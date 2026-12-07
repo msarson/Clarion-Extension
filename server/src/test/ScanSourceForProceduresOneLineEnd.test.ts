@@ -446,11 +446,24 @@ suite('scanSourceForProcedures: several terminators after a one-line structure (
         ]);
     });
 
+    test('.END with no space counts as two closes (the compiler refuses the line)', () => {
+        // A pin, not a requirement. The compiler does not read `.END` as two terminators: it
+        // refuses the line itself (test-programs/OneLineEndTest/README.md), so no source that
+        // builds depends on this count. It is here so a change to it is seen.
+        const found = names(closedByLastMember('.END'));
+        assert.ok(found.has('Helper'), 'global procedure after the class');
+        assert.ok(!found.has('Run'), 'Run is a member prototype');
+    });
+
     // Guards: one close, and no more. Counted as two, the line would close the class and Run
-    // would read as a global procedure.
+    // would read as a global procedure. `OVER(Rec.Buffer) END` has a period before the run:
+    // the run must not start early. `DIM(2).` has nothing before its run that reads as a
+    // terminator, so it fails only if the period form itself breaks. Neither shape was
+    // compiled (OVER and DIM on a member GROUP are assumed); only the count is asserted.
     const ONE_CLOSE = [
         ',PRE(Inn) end', ';END', 'END', ' END ! one. END', ' END ! END END.',
         ",NAME('END') END", ",NAME('END.') END", ",NAME('END END').", ',PRE(MyEND) END', ',PRE(MyEND).',
+        ',OVER(Rec.Buffer) END', ',DIM(2).',
     ];
     for (const tail of ONE_CLOSE) {
         test(`guard: GROUP(EndType)${tail} closes once`, () => {
@@ -469,7 +482,12 @@ suite('scanSourceForProcedures: several terminators after a one-line structure (
 
     // Guards: no close at all. Each header is multi-line and its own END closes it. Read as a
     // close, the header would let that END close the class, and Run would read as global.
+    // The last two hold END or a period before a closing parenthesis, where no run can start.
+    // `GROUP(END)` is not known to compile (END is a reserved word); `OVER(Rec.EndDate)` was
+    // not compiled either. Only the count is asserted.
     const NO_CLOSE = [
+        'Inner                 GROUP(END)',
+        'Inner                 GROUP,OVER(Rec.EndDate)',
         'Backend               GROUP',
         'Weekend               GROUP,PRE(MyEND)',
         'Inner                 GROUP(EndType)',
