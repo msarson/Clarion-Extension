@@ -93,12 +93,13 @@ export async function createReferencesFixture(sources: Sources, projects?: Recor
 
 /**
  * References and rename edits, as sorted `file:line`, asked on the last character of `start`
- * at the first line of the file that starts with it. Rename reads 'refused' when it throws.
+ * at the first line of the file that starts with it, or at `character` of that line when
+ * given. Rename reads 'refused' when it throws.
  */
-export async function askReferencesAndRename(fx: ReferencesFixture, sources: Sources, file: string, start: string): Promise<{ refs: string[]; rename: string[] | string }> {
+export async function askReferencesAndRename(fx: ReferencesFixture, sources: Sources, file: string, start: string, character?: number): Promise<{ refs: string[]; rename: string[] | string }> {
     const line = sources[file].findIndex(text => text.startsWith(start));
     assert.ok(line >= 0, `no line starting "${start}" in ${file}`);
-    const position = { line, character: start.length - 1 };
+    const position = { line, character: character ?? start.length - 1 };
     const doc = fx.open(file);
     const refs = await new ReferencesProvider().provideReferences(doc, position, { includeDeclaration: true });
     let rename: string[] | string;
