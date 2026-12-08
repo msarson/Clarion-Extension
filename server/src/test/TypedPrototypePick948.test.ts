@@ -122,7 +122,11 @@ const SOURCES: Sources = {
 };
 const PROJECTS = { App: ['prog.clw', 'boxed.clw', 'shared.clw', 'tally.clw', 'mixed.clw', 'user.clw'] };
 
-/** A PROGRAM with two MAPs, one prototype of the name in each, and a MEMBER module that calls it. */
+/**
+ * A PROGRAM with two MAPs, one prototype of the name in each, and a MEMBER module that calls
+ * it. Two MAP structures at global level with an overload split between them are legal:
+ * compiler-verified on Clarion 10 and 12.
+ */
 const TWO_MAPS: Sources = {
     'main.clw': [
         '  PROGRAM',
@@ -253,6 +257,13 @@ suite('One typed prototype pick for hover, Go to Definition and Go to Implementa
         test('called from a MEMBER module: Go to Implementation opens the MODULE body for the call that picks it', async () => {
             assert.strictEqual(await implementation('user.clw', 'Mixed(M)'), lineOf('mixed.clw', 'Mixed PROCEDURE(*LONG the'));
         });
+        test('known limitation: the body of the bare one is not found, so Go to Implementation opens nothing and the card links no body', async () => {
+            // See issue #956. The card and Go to Definition are right; the body, which is in the
+            // module whose MAP includes the file, is searched for in the MODULE block's file.
+            assert.deepStrictEqual(await card('user.clw', 'Mixed(T)'), { prototype: 'Mixed PROCEDURE(*STRING pText),LONG', body: '(no body link)' });
+            assert.strictEqual(await definition('user.clw', 'Mixed(T)'), lineOf('mixed.inc', 'Mixed PROCEDURE(*STRING p'));
+            assert.strictEqual(await implementation('user.clw', 'Mixed(T)'), '');
+        });
         test('called from the PROGRAM: the card and Go to Definition show the one the call picks', async () => {
             assert.strictEqual((await card('prog.clw', 'Mixed(S)')).prototype, 'Mixed PROCEDURE(*STRING pText),LONG');
             assert.strictEqual(await definition('prog.clw', 'Mixed(S)'), lineOf('mixed.inc', 'Mixed PROCEDURE(*STRING p'));
@@ -360,18 +371,24 @@ suite('Two MAPs of one PROGRAM, a prototype of the name in each (#948)', () => {
 
     // The lookup from a MEMBER module counted the prototypes of the first MAP that has the
     // name, and with one there the call's arguments were never read.
+    // Each line is found in whichever file of the fixture holds it, so the fixture can change shape.
+    const where = (start: string): string => {
+        const file = Object.keys(TWO_MAPS).find(name => TWO_MAPS[name].some(text => text.startsWith(start)));
+        assert.ok(file, `no line starting "${start}" in the fixture`);
+        return lineOf(file, start);
+    };
     for (const [file, call, type] of [['caller.clw', 'Twin(M)', 'LONG'], ['caller.clw', 'Twin(T)', 'STRING'], ['main.clw', 'Twin(S)', 'STRING']]) {
         const proto = `Twin PROCEDURE(*${type} p`;
-        const body = lineOf('main.clw', `Twin PROCEDURE(*${type} the`);
+        const body = where(`Twin PROCEDURE(*${type} the`);
         test(`${call} from ${file}: the card shows the prototype the call picks and links its body`, async () => {
             const hover = await new HoverProvider().provideHover(fx.open(file), callAt(file, call));
             const value = (hover as { contents?: { value?: string } } | null)?.contents?.value ?? '';
             const links = [...value.matchAll(/\[([^\]]+:\d+)\]\(/g)].map(m => m[1]);
-            assert.strictEqual((/```clarion\n([^\n]*)/.exec(value)?.[1] ?? '').trim(), TWO_MAPS['main.clw'].find(text => text.startsWith(proto)));
+            assert.strictEqual((/```clarion\n([^\n]*)/.exec(value)?.[1] ?? '').trim(), Object.values(TWO_MAPS).flat().find(text => text.startsWith(proto)));
             assert.strictEqual(links[links.length - 1], body);
         });
         test(`${call} from ${file}: Go to Definition opens that prototype`, async () => {
-            assert.strictEqual(show(await new DefinitionProvider().provideDefinition(fx.open(file), callAt(file, call))), lineOf('main.clw', proto));
+            assert.strictEqual(show(await new DefinitionProvider().provideDefinition(fx.open(file), callAt(file, call))), where(proto));
         });
         test(`${call} from ${file}: Go to Implementation opens its body`, async () => {
             assert.strictEqual(show(await new ImplementationProvider().provideImplementation(fx.open(file), callAt(file, call))), body);
