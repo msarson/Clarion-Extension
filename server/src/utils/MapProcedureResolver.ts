@@ -30,6 +30,7 @@ import * as fsSync from 'fs';
 import * as pathUtil from 'path';
 import { resolveMemberHeader } from './MemberHeaderResolver';
 import { readSourceText } from './SourceText'; // #879
+import { logicalLine } from './ClassMemberScan'; // #853
 
 /**
  * #711 — a module source as the server sees it: the open buffer's text as the token cache last
@@ -722,7 +723,7 @@ export class MapProcedureResolver {
         if (bodies.length < 2 || !declarationSignature) return bodies[0];
 
         const text = lines();
-        const signatures = bodies.map(body => (text[body.line] ?? '').trim());
+        const signatures = bodies.map(body => logicalLine(text, body.line).trim()); // a continued header whole
         const byCall = this.pickCandidateByCallArgs(procName, declarationSignature, moduleTokens, signatures);
         if (byCall >= 0) return bodies[byCall];
 
@@ -879,10 +880,11 @@ export class MapProcedureResolver {
             if (!bare || maps.length > 0) return [];
             lines = declTokens.filter(t => named(t) && t.subType === TokenType.GlobalProcedure).map(t => t.line);
         }
-        return [...new Set(lines)].sort((a, b) => a - b).map(line => ({
-            line,
-            text: declDoc.getText({ start: { line, character: 0 }, end: { line, character: Number.MAX_SAFE_INTEGER } }).replace(/\r?\n$/, ''),
-        }));
+        // A prototype continued with `|` is read whole (#948): from its first line alone the
+        // parameter list never closes, and two such overloads cannot be told apart.
+        const unique = [...new Set(lines)].sort((a, b) => a - b);
+        const docLines = unique.length > 0 ? declDoc.getText().split(/\r?\n/) : [];
+        return unique.map(line => ({ line, text: logicalLine(docLines, line) }));
     }
 
     /**
@@ -1315,10 +1317,10 @@ export class MapProcedureResolver {
 
         // Collect signatures for all implementations
         const content = document.getText();
-        const lines = content.split('\n');
-        
+        const lines = content.split(/\r?\n/);
+
         for (const impl of implementations) {
-            const signature = lines[impl.line].trim();
+            const signature = logicalLine(lines, impl.line).trim(); // a continued header whole
             candidates.push({ token: impl, signature });
             logger.info(`Found implementation candidate at line ${impl.line}: ${signature}`);
         }

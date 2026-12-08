@@ -31,7 +31,7 @@ import LoggerManager from '../logger';
 import { ProcedureCallDetector } from './utils/ProcedureCallDetector';
 import { findBodyOnlyProcedure } from '../utils/BodyOnlyProcedure';
 import { CrossFileCache } from './hover/CrossFileCache';
-import { countParametersInCall } from '../utils/ClassMemberScan';
+import { countParametersInCall, logicalLine } from '../utils/ClassMemberScan';
 import { ChainedPropertyResolver } from '../utils/ChainedPropertyResolver';
 import { documentLines, isContinuedMemberDot, textBeforeDot } from '../utils/ContinuedReceiver';
 import { getLocalMapScope } from '../utils/LocalMapScopeHelper';
@@ -388,7 +388,7 @@ export class ImplementationProvider {
      * text, so there the call line goes, as it always has.
      */
     private bodySearchSignature(declDoc: TextDocument, declLine: number, callLine: string): string {
-        const prototype = declDoc.getText({ start: { line: declLine, character: 0 }, end: { line: declLine, character: Number.MAX_SAFE_INTEGER } }).replace(/\r?\n$/, '');
+        const prototype = logicalLine(declDoc.getText().split(/\r?\n/), declLine); // a continued prototype whole
         return ProcedureUtils.containsProcedureKeyword(prototype) ? prototype : callLine;
     }
 

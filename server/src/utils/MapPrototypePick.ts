@@ -86,8 +86,10 @@ export async function pickedPrototypeAt(
     if (!source) return null;
     const choice = await choosePrototype(mapResolver, word, source.doc, source.tokens, declLine, call);
     if (choice?.kind !== 'picked') return null;
-    const { line, text } = choice.prototype;
-    const nameStart = Math.max(0, text.toLowerCase().indexOf(word.toLowerCase()));
+    const { line } = choice.prototype;
+    // The line as written: a continued prototype's text is its lines joined, without their indent.
+    const written = source.doc.getText({ start: { line, character: 0 }, end: { line, character: Number.MAX_SAFE_INTEGER } });
+    const nameStart = Math.max(0, written.toLowerCase().indexOf(word.toLowerCase()));
     return {
         ...source,
         prototype: choice.prototype,
