@@ -62,6 +62,7 @@ All notable changes to the Clarion Extension are documented here.
 - **The VIEW field check no longer reads a FILE from an INCLUDE that does not compile.** With the program file closed, a FILE declared in an INCLUDE inside an OMIT or COMPILE block that is left out was used to judge a VIEW's fields, so a valid field could be reported as missing. [#937](https://github.com/msarson/Clarion-Extension/issues/937)
 - **The missing include check reads an open program file as the editor holds it.** When the program a module belongs to, or the module that includes a file, is open with unsaved changes, the check now reads those changes instead of the saved file. [#937](https://github.com/msarson/Clarion-Extension/issues/937)
 - **The VIEW field check skips an INCLUDE that does not compile in an open, edited program file too.** Just after an edit in the open program file, a FILE declared in an INCLUDE inside an OMIT or COMPILE block that is left out could again be used to judge a VIEW's fields. [#945](https://github.com/msarson/Clarion-Extension/issues/945)
+- **The discarded return value check no longer takes a directive line for a prototype.** In a file a MAP includes, `SECTION`, `OMIT`, `COMPILE`, `INCLUDE` and `PRAGMA` lines were recorded as procedures of those names. [#944](https://github.com/msarson/Clarion-Extension/issues/944)
 
 #### Editing
 

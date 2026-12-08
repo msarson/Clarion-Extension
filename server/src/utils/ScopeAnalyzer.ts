@@ -744,6 +744,9 @@ export function classifyIncludedPrototypes(tokens: Token[], section?: string): v
         const token = tokens[i];
         if (token.line <= lo || token.line >= hi) continue;
         if (token.type === TokenType.Comment || token.type === TokenType.String) continue;
+        // #944 — a directive that starts its line and takes a parameter list (SECTION, OMIT,
+        // COMPILE, INCLUDE, PRAGMA) has the shape of a prototype, a name then `(`. It is not one.
+        if (token.type === TokenType.Directive) continue;
 
         // Only the file's top level. A CLASS or GROUP in the same section declares members, not
         // prototypes.
