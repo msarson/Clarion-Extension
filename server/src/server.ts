@@ -3856,6 +3856,7 @@ connection.onShutdown(() => {
         final: 1,
         since_module_load_ms: Date.now() - serverModuleLoadedAt
     });
+    perfLogger.perf("ClosedFileCache", { ...TokenCache.getInstance().closedFileStats() }); // #937
     logMessage(`SERVER SHUTDOWN: Active documents: ${documents.all().length}`);
     logMessage("SERVER SHUTDOWN: Clearing caches...");
     

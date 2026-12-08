@@ -1177,8 +1177,9 @@ export class SymbolFinderService {
                     }
                 }
                 if (!parentTokens || !parentDoc) {
-                    const parentContents = await readSourceTextAsync(resolvedPath);
-                    parentDoc = this.tokenCache.closedFileDocument(parentUri,parentContents);
+                    // #937: the text the closed-file cache holds; the file is read only when it has none.
+                    parentDoc = this.tokenCache.closedFileDocumentFor(parentUri)
+                        ?? this.tokenCache.closedFileDocument(parentUri, await readSourceTextAsync(resolvedPath));
                     parentTokens = this.tokenCache.getTokens(parentDoc);
                 }
                 const parentResult = this.findPrefixedFieldInTokens(prefixUpper, fieldName, parentTokens, parentDoc.uri);
@@ -1528,11 +1529,12 @@ export class SymbolFinderService {
                 }
             }
             if (!parentTokens || !parentDoc) {
-                const parentContents = await readSourceTextAsync(resolvedPath);
-                parentDoc = this.tokenCache.closedFileDocument(parentUri,parentContents);
+                // #937: the text the closed-file cache holds; the file is read only when it has none.
+                parentDoc = this.tokenCache.closedFileDocumentFor(parentUri)
+                    ?? this.tokenCache.closedFileDocument(parentUri, await readSourceTextAsync(resolvedPath));
                 parentTokens = this.tokenCache.getTokens(parentDoc);
             }
-            
+
             const firstCodeToken = parentTokens.find(t => 
                 t.type === TokenType.Keyword && 
                 t.value.toUpperCase() === 'CODE'
@@ -1829,8 +1831,9 @@ export class SymbolFinderService {
                 if (!fs.existsSync(filePath)) {
                     return null;
                 }
-                const contents = readSourceText(filePath);
-                doc = this.tokenCache.closedFileDocument(uri,contents);
+                // #937: the text the closed-file cache holds; the file is read only when it has none.
+                doc = this.tokenCache.closedFileDocumentFor(uri)
+                    ?? this.tokenCache.closedFileDocument(uri, readSourceText(filePath));
                 tokens = this.tokenCache.getTokens(doc);
             }
 

@@ -313,7 +313,8 @@ export class StructureFieldResolver {
                 doc = TextDocument.create(member.file, 'clarion', 1, text);
             } else {
                 try {
-                    doc = this.tokenCache.closedFileDocument(member.file, readSourceText(toFsPath(member.file)));
+                    doc = this.tokenCache.closedFileDocumentFor(member.file)
+                        ?? this.tokenCache.closedFileDocument(member.file, readSourceText(toFsPath(member.file)));
                     tokens = this.tokenCache.getTokens(doc);
                 } catch {
                     return null;

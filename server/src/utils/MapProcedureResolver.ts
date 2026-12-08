@@ -40,10 +40,13 @@ import { readSourceText } from './SourceText'; // #879
  */
 function moduleSourceDocument(fsPath: string): TextDocument {
     const uri = pathToCanonicalUri(fsPath);
+    // #937: asked for its tokens, this answers the editor's when the file is open and the
+    // closed-file cache's otherwise, and registers nothing. Its text is the one that cache
+    // holds: a module asked about several times in one request is read from disk once.
+    const held = TokenCache.getInstance().closedFileDocumentFor(uri);
+    if (held) return held;
     const text = CrossFileResolver.loadExternalFileContent(TokenCache.getInstance(), uri, fsPath);
     if (text === undefined) throw new Error(`cannot read ${fsPath}`);
-    // #937: asked for its tokens, this answers the editor's when the file is open and the
-    // closed-file cache's otherwise, and registers nothing.
     return TokenCache.getInstance().closedFileDocument(uri, text);
 }
 function moduleSourceTokens(fsPath: string): Token[] {

@@ -90,11 +90,11 @@ export class CrossFileCache {
             
             // Cache miss or stale - read file
             logger.info(`❌ Cache MISS for: ${path.basename(normalizedPath)} (reading from disk)`);
-            const fileContent = await readSourceTextAsync(normalizedPath);
-            const document = this.tokenCache.closedFileDocument(
-                `file:///${normalizedPath.replace(/\\/g, '/')}`,
-                fileContent
-            );
+            // #937: a provider made for one request starts with none of these; the text the
+            // closed-file cache holds serves it without a read.
+            const documentUri = `file:///${normalizedPath.replace(/\\/g, '/')}`;
+            const document = this.tokenCache.closedFileDocumentFor(documentUri)
+                ?? this.tokenCache.closedFileDocument(documentUri, await readSourceTextAsync(normalizedPath));
             const tokens = this.tokenCache.getTokens(document);
 
             // Store in cache

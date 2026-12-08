@@ -81,7 +81,7 @@ export class CrossFileResolver {
             // cache (onDidChangeContent) → without this tier the loader read stale disk.
             return getLiveText?.(fsPath)
                 ?? (uri ? tokenCache.getDocumentText(uri) : undefined)
-                ?? readSourceText(fsPath);
+                ?? TokenCache.getInstance().diskText(fsPath); // #937: the text the closed-file cache holds, else the file
         } catch {
             return undefined;
         }
@@ -109,7 +109,7 @@ export class CrossFileResolver {
         try {
             content = getLiveText?.(fsPath) ?? (uri ? tokenCache.getDocumentText(uri) : undefined);
             if (content === null || content === undefined) {
-                content = readSourceText(fsPath);
+                content = tokenCache.diskText(fsPath);
                 fromDisk = true;
             }
         } catch {
@@ -224,10 +224,11 @@ export class CrossFileResolver {
                 const uriPath = decodeURIComponent(uri.replace(/^file:\/\/\//i, '')).toLowerCase().replace(/\\/g, '/');
                 return uriPath === normalizedResolved;
             });
-            const content = (liveUri && this.tokenCache.getDocumentText(liveUri))
-                ?? readSourceText(resolvedPath);
-            // #937: a closed-file document. The editor's entry answers for a file that is open.
-            const parentDoc = this.tokenCache.closedFileDocument(liveUri ?? resolvedUri, content);
+            // #937: a closed-file document. The editor's entry answers for a file that is open;
+            // for a closed one the text is the closed-file cache's, read when the file changes.
+            const parentDoc = this.tokenCache.closedFileDocumentFor(liveUri ?? resolvedUri)
+                ?? this.tokenCache.closedFileDocument(liveUri ?? resolvedUri, readSourceText(resolvedPath));
+            const content = parentDoc.getText();
             const parentTokens = await this.tokenCache.getTokens(parentDoc);
 
             // Use cached DocumentStructure to find MAP blocks
@@ -393,7 +394,7 @@ export class CrossFileResolver {
                     logger.info(`✅ Found ${procName} in parent MAP at ${declaringPath}:${token.line}`);
                     // #689: the canonical URI (#251) and the name's own range.
                     let lineText: string | undefined;
-                    try { lineText = readSourceText(declaringPath).split(/\r?\n/)[token.line]; } catch { /* range from the token alone */ }
+                    try { lineText = this.tokenCache.diskText(declaringPath).split(/\r?\n/)[token.line]; } catch { /* range from the token alone */ }
                     const location = Location.create(pathToCanonicalUri(declaringPath), procedureNameRange(token, lineText));
                     return {
                         token,
@@ -463,9 +464,8 @@ export class CrossFileResolver {
                 const uriPath = decodeURIComponent(uri.replace(/^file:\/\/\//i, '')).toLowerCase().replace(/\\/g, '/');
                 return uriPath === normalizedResolved2;
             });
-            const content = (liveUri2 && this.tokenCache.getDocumentText(liveUri2))
-                ?? readSourceText(resolvedPath);
-            const parentDoc = this.tokenCache.closedFileDocument(liveUri2 ?? resolvedUri2, content); // #937
+            const parentDoc = this.tokenCache.closedFileDocumentFor(liveUri2 ?? resolvedUri2) // #937
+                ?? this.tokenCache.closedFileDocument(liveUri2 ?? resolvedUri2, readSourceText(resolvedPath));
             const parentTokens = await this.tokenCache.getTokens(parentDoc);
 
             // Use cached DocumentStructure to find global variables
@@ -533,10 +533,10 @@ export class CrossFileResolver {
 
             if (!liveUri && !fs.existsSync(osDiskPath)) return null;
 
-            const content = (liveUri && this.tokenCache.getDocumentText(liveUri))
-                ?? readSourceText(osDiskPath);
             const docUri = liveUri ?? resolvedUri;
-            const doc = this.tokenCache.closedFileDocument(docUri, content); // #937
+            const doc = this.tokenCache.closedFileDocumentFor(docUri) // #937
+                ?? this.tokenCache.closedFileDocument(docUri, readSourceText(osDiskPath));
+            const content = doc.getText();
             const tokens = await this.tokenCache.getTokens(doc);
             const structure = this.tokenCache.getStructure(doc);
             const mapBlocks = structure.getMapBlocks();

@@ -989,7 +989,7 @@ export class ImplementationProvider {
 
         // Disk fallback (also used when file not in cache, or multi-overload needing signatures)
         try {
-            const content = readSourceText(fullPath);
+            const content = this.tokenCache.diskText(fullPath);
             const lines = content.split(/\r?\n/);
 
             // Collect all matching candidates

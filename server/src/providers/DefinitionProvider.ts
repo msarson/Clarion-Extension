@@ -1220,9 +1220,9 @@ export class DefinitionProvider {
             if (location.uri !== document.uri && symbolInfo.scope.type === 'global') {
                 const declPath = decodeURIComponent(location.uri.replace('file:///', '')).replace(/\//g, '\\');
                 if (fs.existsSync(declPath)) {
-                    const declContents = readSourceText(declPath);
                     // #937: a closed-file document; the scope check below asks its tokens.
-                    const declDoc = this.tokenCache.closedFileDocument(location.uri, declContents);
+                    const declDoc = this.tokenCache.closedFileDocumentFor(location.uri)
+                        ?? this.tokenCache.closedFileDocument(location.uri, readSourceText(declPath));
                     const canAccess = this.scopeAnalyzer.canAccess(position, location.range.start, document, declDoc);
                     if (!canAccess) {
                         logger.info(`❌ SCOPE-CHECK: cross-file global "${word}" not accessible from cursor scope`);
@@ -1402,10 +1402,8 @@ export class DefinitionProvider {
             // open). It was a plain document whose text was left empty when the open-document
             // map already held the file, which was right only while the lookup below found
             // the tokens by uri, and it registered equates.clw on a first use.
-            const equatesDoc = this.tokenCache.closedFileDocument(
-                equatesUri,
-                this.tokenCache.getDocumentText(equatesUri) ?? readSourceText(equatesPath)
-            );
+            const equatesDoc = this.tokenCache.closedFileDocumentFor(equatesUri)
+                ?? this.tokenCache.closedFileDocument(equatesUri, readSourceText(equatesPath));
             const equatesInfo = await this.memberLocator.findMemberInClass(className, memberName, equatesDoc, paramCount);
             if (equatesInfo) {
                 return Location.create(equatesInfo.file, labelRange(equatesInfo.line, memberName)); // #697
