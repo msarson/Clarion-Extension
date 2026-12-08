@@ -19,6 +19,7 @@ import * as path from 'path';
 import { TokenCache } from '../TokenCache';
 import { ClarionTokenizer, Token, TokenType } from '../ClarionTokenizer';
 import { ReferencesProvider } from '../providers/ReferencesProvider';
+import { planSparseLines, sparseReadFails } from '../tokenizer/SparseLines';
 import { setServerInitialized } from '../serverState';
 import { createDiskSolution, DiskSolution } from './support/diskSolutionFixture';
 
@@ -449,6 +450,29 @@ suite('#936 - a member search reads a closed module sparsely: the answer is the 
         await sameAnswer(files, FROM_HITS, ['meter.inc:1', 'mod.clw:10', 'mod.clw:16', 'mod.clw:20'], { 'mod.clw': 'sparse' });
     });
 
+    test('the name at the start of a line, after a dot: the module is read in full', async () => {
+        const files = {
+            'meter.inc': INC,
+            'mod.clw': moduleOf(
+                'Meter.Bump PROCEDURE()',                      // 4
+                '  CODE',                                      // 5
+                '  x# = 1',                                    // 6
+                '  x# = SELF |',                               // 7
+                '    .Hits',                                   // 8   what the member hangs off is on the line above
+                '  y# = 2',                                    // 9
+                '  SELF.Hits = 3',                             // 10  a hit
+                '  y# = 4',                                    // 11
+            ),
+        };
+        // The full read does not count line 8 (a known answer of today's search, not this test's subject).
+        await sameAnswer(files, FROM_HITS, ['meter.inc:1', 'mod.clw:10'], { 'mod.clw': 'full:leading_dot' });
+    });
+
+    test('a last line that gives no token: the module is read in full', async () => {
+        const files = { 'meter.inc': INC, 'mod.clw': moduleOf(...LAST_PROCEDURE, '  `') };
+        await sameAnswer(files, FROM_HITS, ['meter.inc:1', 'mod.clw:15'], { 'mod.clw': 'full:last_line' });
+    });
+
     test('an IF that is never closed in an earlier procedure, then column-0 labels with the member\'s name', async () => {
         const files = {
             'meter.inc': INC,
@@ -599,6 +623,28 @@ suite('#936 - the sparse read is for closed files the cache does not hold, and l
         } finally {
             sparseLines.planSparseLines = original;
         }
+    });
+});
+
+suite('#936 - when the tokens of a sparse read cannot stand for the full read\'s', () => {
+    const LINES = ['Meter.Bump PROCEDURE()', '  CODE', '  x# = 1', '  SELF.Hits = 2', '  y# = 3'];
+
+    test('a plan that passes over a line and tokens that hold: no reason', () => {
+        const plan = planSparseLines(LINES, 'Hits');
+        assert.ok(plan.skipped > 0, 'a line is passed over');
+        const tokens = new ClarionTokenizer(LINES.join('\n'), 2, false, false, plan).tokenize();
+        assert.strictEqual(sparseReadFails(tokens, plan), undefined);
+    });
+
+    test('no token at all: no_tokens', () => {
+        assert.strictEqual(sparseReadFails([], planSparseLines(LINES, 'Hits')), 'no_tokens');
+    });
+
+    test('no token on the file\'s last line: last_line', () => {
+        const plan = planSparseLines(LINES, 'Hits');
+        const tokens = new ClarionTokenizer(LINES.join('\n'), 2, false, false, plan).tokenize();
+        assert.strictEqual(plan.lastLine, 4);
+        assert.strictEqual(sparseReadFails(tokens.filter(t => t.line !== plan.lastLine), plan), 'last_line');
     });
 });
 
