@@ -37,6 +37,7 @@ suite('Interface references: owner, references declared elsewhere, include direc
     let savedLibsrc: string[] = [];
     let savedRed: string;
     let resolvedIn: string[];
+    let textRead: string[];
     let restoreSpies: () => void = () => { /* set in setup */ };
 
     const files: { [rel: string]: string } = {
@@ -57,6 +58,9 @@ suite('Interface references: owner, references declared elsewhere, include direc
             '    END',
             "    MODULE('idle.clw')",
             '      IdleWork PROCEDURE()',
+            '    END',
+            "    MODULE('deep.clw')",
+            '      DeepUse PROCEDURE()',
             '    END',
             '  END',
             'GloGauge  &IGauge',
@@ -228,6 +232,52 @@ suite('Interface references: owner, references declared elsewhere, include direc
             '  CODE',
             '  N = Rdr.Read()',
         ].join('\r\n'),
+        // A reference to the DERIVED interface, and a call of the method its parent declares.
+        'deep.clw': [
+            "  MEMBER('app.clw')",
+            '  MAP',
+            '  END',
+            'DeepUse PROCEDURE()',
+            'Kid   &IDeepGauge',
+            'N     LONG',
+            '  CODE',
+            '  N = Kid.Read()',
+        ].join('\r\n'),
+        // The member is declared by the base class; the call is in a class derived from it.
+        'ctBase.inc': [
+            "  INCLUDE('iGauge.inc'),ONCE",
+            "ctBase  CLASS,TYPE,MODULE('ctBase.clw'),LINK('ctBase.clw')",
+            'Probe     &IGauge',
+            '        END',
+        ].join('\r\n'),
+        'ctDerived.inc': [
+            "  INCLUDE('ctBase.inc'),ONCE",
+            "ctDerived CLASS(ctBase),TYPE,MODULE('ctDerived.clw'),LINK('ctDerived.clw')",
+            'Sample    PROCEDURE(),LONG',
+            '        END',
+        ].join('\r\n'),
+        'ctDerived.clw': [
+            '  MEMBER()',
+            "  INCLUDE('ctDerived.inc'),ONCE",
+            '  MAP',
+            '  END',
+            'ctDerived.Sample PROCEDURE()',
+            '  CODE',
+            '  RETURN SELF.Probe.Read()',
+        ].join('\r\n'),
+        // Interfaces that name each other as parent, and one that names itself. Not valid
+        // source; a search must still end.
+        'iLoop.inc': [
+            'ILoopA  INTERFACE(ILoopB)',
+            'Spin      PROCEDURE()',
+            '        END',
+            'ILoopB  INTERFACE(ILoopA)',
+            'Turn      PROCEDURE()',
+            '        END',
+            'ISelf   INTERFACE(ISelf)',
+            'Hum       PROCEDURE()',
+            '        END',
+        ].join('\r\n'),
         // Not a project item and not beside the sources: only the redirection file leads here.
         'incs/ctSpare.inc': [
             "  INCLUDE('iGauge.inc'),ONCE",
@@ -297,7 +347,18 @@ suite('Interface references: owner, references declared elsewhere, include direc
             resolvedIn.push(nameOf(args[2].uri));
             return realResolve.apply(this, args);
         };
-        restoreSpies = () => { DottedAccessResolver.prototype.resolve = realResolve; };
+        // And the files whose text the search reads without tokenizing them.
+        textRead = [];
+        const proto = ReferencesProvider.prototype as unknown as { readFileTextForUri(uri: string): string | null };
+        const realText = proto.readFileTextForUri;
+        proto.readFileTextForUri = function (uri: string) {
+            textRead.push(nameOf(uri));
+            return realText.call(this, uri);
+        };
+        restoreSpies = () => {
+            DottedAccessResolver.prototype.resolve = realResolve;
+            proto.readFileTextForUri = realText;
+        };
     });
 
     teardown(() => {
@@ -319,6 +380,7 @@ suite('Interface references: owner, references declared elsewhere, include direc
         const doc = TextDocument.create(uriOf(rel), 'clarion', 1, files[rel]);
         TokenCache.getInstance().getTokens(doc);
         resolvedIn = [];
+        textRead = [];
         const locs = await new ReferencesProvider().provideReferences(doc, { line, character: character + 1 }, { includeDeclaration: true });
         return (locs ?? []).map(l => `${nameOf(l.uri)}:${l.range.start.line}:${l.range.start.character}`).sort();
     };
@@ -336,6 +398,14 @@ suite('Interface references: owner, references declared elsewhere, include direc
             listed(found, at('iGauge.inc', 'Read      PROCEDURE', 'Read'), 'the declaration');
             listed(found, at('ctTank.clw', 'ctTank.IGauge.Read', 'Read'), 'the implementation');
             notListed(found, at('iMeter.inc', 'Read      PROCEDURE', 'Read'), "the other interface's method");
+        });
+
+        test('interfaces that name each other as parent: the search ends, with the declaration', async () => {
+            assert.deepStrictEqual(await hits('iLoop.inc', 'Spin      PROCEDURE', 'Spin'), [at('iLoop.inc', 'Spin      PROCEDURE', 'Spin')]);
+        });
+
+        test('an interface that names itself as parent: the search ends, with the declaration', async () => {
+            assert.deepStrictEqual(await hits('iLoop.inc', 'Hum       PROCEDURE', 'Hum'), [at('iLoop.inc', 'Hum       PROCEDURE', 'Hum')]);
         });
 
         test('from an implementation under a derived interface: the parent declares it, and is listed', async () => {
@@ -380,6 +450,39 @@ suite('Interface references: owner, references declared elsewhere, include direc
             notListed(found, at('idle.clw', 'Rdr.Read', 'Read'), "another class's method");
             assert.ok(!resolvedIn.includes('idle.clw'), `no receiver is resolved in idle.clw: ${resolvedIn.join(', ')}`);
             assert.ok(!resolvedIn.includes('ctreader.inc'), `nor in ctReader.inc: ${resolvedIn.join(', ')}`);
+        });
+
+        test('a member the class inherits: declared in the base class, called in a derived class', async () => {
+            listed(await fromDeclaration(), at('ctDerived.clw', 'SELF.Probe.Read', 'Read'), 'the call through the inherited member');
+        });
+
+        test('a call matched by name and by the resolver is listed once', async () => {
+            const found = await fromDeclaration();
+            const call = at('twoprocs.clw', '! first', 'Read');
+            assert.strictEqual(found.filter(h => h === call).length, 1, `${call} once: ${found.join(', ')}`);
+            assert.strictEqual(new Set(found).size, found.length, `no entry twice: ${found.join(', ')}`);
+        });
+
+        // Known limitation: the references looked for are those declared with the interface
+        // asked about. A reference to an interface DERIVED from it calls the same method, and
+        // is not found. It never was.
+        test('a call through a reference to a derived interface is not listed (known limitation)', async () => {
+            notListed(await fromDeclaration(), at('deep.clw', 'Kid.Read', 'Read'), 'the call');
+        });
+
+        suite('what is read for the names', () => {
+            test('the text of a file with the interface name and not the method name, and of no other', async () => {
+                await fromDeclaration();
+                assert.deepStrictEqual(textRead, ['app.clw']);
+            });
+
+            test('with no index built, no file is read for its text alone', async () => {
+                ReferenceCountIndex.getInstance().reset();
+                const found = await fromDeclaration();
+                assert.deepStrictEqual(textRead, []);
+                listed(found, at('ctPanel.clw', 'SELF.Gauge.Read', 'Read'), 'the call through the member');
+                listed(found, at('worker.clw', 'GloGauge.Read', 'Read'), 'the call through the global');
+            });
         });
 
         // SELF.IGauge.Method, the class's own implementation of the interface, is not a call

@@ -24,6 +24,9 @@ import { serverSettings } from '../serverSettings';
  * The fixture is on disk and only the cursor's file is open, so a file's tokens are read
  * through the closed-file cache: the test watches which files are asked for. The result
  * lists are the ones the unpruned search returns, and must not change.
+ *
+ * #939 — a file that holds the interface name and not the method name is not tokenized, but
+ * its text is read for the references to the interface it declares. That read is watched too.
  */
 suite('Interface references ask the name index before reading a file (#934)', () => {
     let dir: string;
@@ -32,6 +35,7 @@ suite('Interface references ask the name index before reading a file (#934)', ()
     let savedRed: string;
     let seedPaths: string[] = [];
     let tokenized: Set<string>;
+    let textRead: Set<string>;
     let freshnessPasses: number;
     let restoreSpies: () => void = () => { /* set in setup */ };
 
@@ -174,7 +178,15 @@ suite('Interface references ask the name index before reading a file (#934)', ()
             freshnessPasses++;
             return realVerify.call(this, list);
         };
+        textRead = new Set<string>();
+        const proto = ReferencesProvider.prototype as unknown as { readFileTextForUri(uri: string): string | null };
+        const realText = proto.readFileTextForUri;
+        proto.readFileTextForUri = function (uri: string) {
+            textRead.add(nameOf(uri));
+            return realText.call(this, uri);
+        };
         restoreSpies = () => {
+            proto.readFileTextForUri = realText;
             tc.getTokensForClosedFile = realTokens;
             idx.verifyFilesFresh = realVerify;
         };
@@ -201,6 +213,7 @@ suite('Interface references ask the name index before reading a file (#934)', ()
         const doc = TextDocument.create(uriOf(rel), 'clarion', 1, buffer ?? fs.readFileSync(path.join(dir, rel), 'utf8'));
         TokenCache.getInstance().getTokens(doc);
         tokenized.clear();
+        textRead.clear();
         freshnessPasses = 0;
         const locs = await new ReferencesProvider().provideReferences(doc, { line, character }, { includeDeclaration: true });
         return (locs ?? []).map(l => `${nameOf(l.uri)}:${l.range.start.line}:${l.range.start.character}`).sort();
@@ -215,16 +228,19 @@ suite('Interface references ask the name index before reading a file (#934)', ()
         test('from its declaration: every reference, and no file lacking the method name is read', async () => {
             assert.deepStrictEqual(await hits('iShape.inc', 1, 2), METHOD_HITS);
             assert.ok(!tokenized.has('plain.clw'), 'a file holding neither name is not read');
-            assert.ok(!tokenized.has('holder.clw'), 'a file holding only the interface name is not read');
+            assert.ok(!tokenized.has('holder.clw'), 'a file holding only the interface name is not tokenized');
             assert.ok(!tokenized.has('ctbox.inc'), 'nor is the implementing class when it does not name the method');
             assert.ok(tokenized.has('isolid.inc'), 'a file holding the method name is still read');
+            assert.deepStrictEqual([...textRead].sort(), ['ctbox.inc', 'holder.clw'],
+                'the text of the files holding the interface name without the method name is read, and of no other');
+            assert.ok(!textRead.has('plain.clw') && !tokenized.has('plain.clw'), 'a file holding neither name is not read in any way');
             assert.strictEqual(freshnessPasses, 1, 'the candidates are checked for freshness once');
         });
 
         test('from an implementation: the same references, the same files left alone', async () => {
             assert.deepStrictEqual(await hits('ctBox.clw', 4, 14), METHOD_HITS);
             assert.ok(!tokenized.has('plain.clw'), 'a file holding neither name is not read');
-            assert.ok(!tokenized.has('holder.clw'), 'a file holding only the interface name is not read');
+            assert.ok(!tokenized.has('holder.clw'), 'a file holding only the interface name is not tokenized');
         });
 
         test('a file rewritten since the index was built is not skipped on the old answer', async () => {
@@ -242,6 +258,7 @@ suite('Interface references ask the name index before reading a file (#934)', ()
             ReferenceCountIndex.getInstance().reset();
             assert.deepStrictEqual(await hits('iShape.inc', 1, 2), METHOD_HITS);
             assert.ok(tokenized.has('plain.clw'), 'nothing is skipped without an index');
+            assert.deepStrictEqual([...textRead], [], 'and no file is read for its text alone');
         });
 
         // The index answers for the file on disk. The cursor's file is searched as the editor
@@ -270,7 +287,7 @@ suite('Interface references ask the name index before reading a file (#934)', ()
             const shouted = files['ctBox.clw'].replace('ctBox.IShape.Area PROCEDURE()', 'CTBOX.ISHAPE.AREA PROCEDURE()');
             assert.deepStrictEqual(await hits('ctBox.clw', 4, 14, shouted), METHOD_HITS);
             assert.ok(!tokenized.has('plain.clw'), 'a file holding neither name is not read');
-            assert.ok(!tokenized.has('holder.clw'), 'a file holding only the interface name is not read');
+            assert.ok(!tokenized.has('holder.clw'), 'a file holding only the interface name is not tokenized');
             assert.ok(tokenized.has('caller.clw'), 'the caller, which spells both names in mixed case, is read');
         });
 
