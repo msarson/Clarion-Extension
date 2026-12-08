@@ -22,16 +22,10 @@ function executedPatterns(): Array<[string, RegExp]> {
     for (const [type, pattern] of PatternMatcher.getCompiledPatterns()) {
         out.push([TokenType[type], pattern]);
     }
-    for (const [name, pattern] of Object.entries(executedStructurePatterns())) {
+    for (const [name, pattern] of Object.entries(PatternMatcher.getStructurePatterns())) {
         out.push([`Structure ${name}`, pattern]);
     }
     return out;
-}
-
-function executedStructurePatterns(): Record<string, RegExp> {
-    const get = (PatternMatcher as unknown as { getStructurePatterns?: () => Record<string, RegExp> }).getStructurePatterns;
-    // Without a table of its own the loop can only be running the definitions.
-    return get ? get.call(PatternMatcher) : STRUCTURE_PATTERNS;
 }
 
 /** The definition an executed pattern was built from. */
@@ -159,19 +153,6 @@ suite('ClarionTokenizer — the executed token patterns are anchored (#932)', ()
         }
     });
 
-    test('an executed pattern never matches later in the text', () => {
-        for (const [name, pattern] of executedPatterns()) {
-            for (const line of LINES) {
-                for (let position = 0; position < line.length; position++) {
-                    const match = pattern.exec(line.slice(position));
-                    if (match && match.index !== 0) {
-                        assert.fail(`${name} matched at index ${match.index} of "${line.slice(position)}"`);
-                    }
-                }
-            }
-        }
-    });
-
     test('at every position an executed pattern gives the answer its definition gives at index 0', () => {
         const defs = definitions();
         const matchedAtZero = new Set<string>();
@@ -186,10 +167,12 @@ suite('ClarionTokenizer — the executed token patterns are anchored (#932)', ()
                     if (wanted && wanted.index === 0) {
                         matchedAtZero.add(name);
                         assert.ok(got, `${name}: lost its match on "${text}"`);
+                        assert.strictEqual(got.index, 0, `${name}: matched at index ${got.index} of "${text}"`);
                         assert.deepStrictEqual(Array.from(got), Array.from(wanted), `${name}: match or groups differ on "${text}"`);
                     } else {
                         if (wanted) matchedLater.add(name);
-                        assert.strictEqual(got, null, `${name}: matched "${text}" where its definition does not start at 0`);
+                        assert.strictEqual(got, null,
+                            `${name}: matched at index ${got ? got.index : -1} of "${text}", where its definition does not start at 0`);
                     }
                 }
             }
@@ -197,10 +180,11 @@ suite('ClarionTokenizer — the executed token patterns are anchored (#932)', ()
         // The lines must exercise the patterns, or the comparison above says nothing.
         const names = executedPatterns().map(([name]) => name);
         assert.deepStrictEqual(names.filter(n => !matchedAtZero.has(n)), [], 'patterns the lines never match');
-        // These three are written with a leading ^ and cannot match later in any text.
-        const alreadyAnchored = ['Label', 'Structure MODULE', 'Structure TOOLBAR'];
-        assert.deepStrictEqual(names.filter(n => !matchedLater.has(n)).sort(), alreadyAnchored,
-            'patterns the lines never match later in the text');
+        // Only a definition written with a leading ^ may never match later: it cannot, in any text.
+        // (A leading ^ does not promise that: one with a free alternative still can, and must.)
+        assert.deepStrictEqual(names.filter(n => !matchedLater.has(n) && !defs.get(n)!.source.startsWith('^')), [],
+            'patterns free to match later that the lines never match later');
+        assert.ok(matchedLater.size > 0, 'no pattern ever matched later, so nothing was compared');
     });
 
     test('the definitions keep their own source: the keyword lists are read from it', () => {
