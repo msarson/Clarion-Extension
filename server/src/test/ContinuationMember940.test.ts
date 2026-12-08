@@ -12,6 +12,11 @@
  * The other way round, `SELF. |` with the name on the next line, is refused by both compilers
  * (a dot followed by white space ends a structure), so it has no fixture here and no support.
  *
+ * An empty line, or one of spaces, between the two ends the statement: `SELF |`, such a line,
+ * then `.Total = 1` is refused by both compilers as well (built on the same two versions), while
+ * a line holding only `|` in between builds. The last suite pins that such a member is no
+ * member access.
+ *
  * Every shape below stands next to its one-line twin. With the cursor on the member, hover,
  * Go to Definition, Go to Implementation, Find All References and Rename must answer what
  * they answer on the twin; from the declaration, the reference search must list both, and
@@ -305,4 +310,69 @@ suite('#940 - a member on a continuation line, through the five navigation featu
     test('from its declaration, a field of a local GROUP lists the access on a continuation line', async () => {
         assert.deepStrictEqual((await ask(44, 'Size')).refs, ['44:0', '66:6', '68:5']);
     });
+});
+
+/** Not Clarion: both compilers refuse lines 12-14 and 15-17. Lines 18-20 build. */
+const BROKEN = [
+    '  PROGRAM',                 // 0
+    '  MAP',                     // 1
+    '  END',                     // 2
+    'Thing    CLASS,TYPE',       // 3
+    'Total      LONG',           // 4
+    'Work       PROCEDURE()',    // 5
+    '         END',              // 6
+    '  CODE',                    // 7
+    '',                          // 8
+    'Thing.Work PROCEDURE()',    // 9
+    '  CODE',                    // 10
+    '  SELF.Total = 1',          // 11
+    '  SELF |',                  // 12
+    '',                          // 13  an empty line ends the statement
+    '    .Total = 2',            // 14
+    '  SELF |',                  // 15
+    '      ',                    // 16  and so does a line of spaces
+    '    .Total = 3',            // 17
+    '  SELF |',                  // 18
+    '    |',                     // 19  a line holding only the continuation does not
+    '    .Total = 4',            // 20
+];
+
+suite('#940 - an empty line between the receiver and the member ends the statement', () => {
+    let fx: ReferencesFixture;
+    let doc: TextDocument;
+
+    suiteSetup(async () => {
+        setServerInitialized(true);
+        fx = await createReferencesFixture({ 'broken.clw': BROKEN });
+        doc = fx.open('broken.clw');
+    });
+    suiteTeardown(async () => {
+        await fx.dispose();
+        setServerInitialized(false);
+    });
+
+    const refsAt = async (line: number) => {
+        const position = { line, character: BROKEN[line].lastIndexOf('Total') + 1 };
+        const refs = await new ReferencesProvider().provideReferences(doc, position, { includeDeclaration: true });
+        return (refs ?? []).map(l => `${l.range.start.line}:${l.range.start.character}`).sort((a, b) => parseInt(a, 10) - parseInt(b, 10));
+    };
+
+    test('the tokenizer marks the member after a line holding only the bar, and no other', () => {
+        const marked = new ClarionTokenizer(BROKEN.join('\r\n')).tokenize().filter(flagged).map(t => `${t.line}:${t.start} ${t.value}`);
+        assert.deepStrictEqual(marked, ['20:5 Total']);
+    });
+
+    test('from its declaration, the field lists neither member after an empty line', async () => {
+        assert.deepStrictEqual(await refsAt(4), ['4:0', '11:7', '20:5']);
+    });
+
+    for (const line of [14, 17]) {
+        test(`line ${line}: no feature reads the member as SELF's`, async () => {
+            const position = { line, character: BROKEN[line].lastIndexOf('Total') + 1 };
+            assert.deepStrictEqual(definitionLocations(await new DefinitionProvider().provideDefinition(doc, position)).map(l => l.line), [], 'Go to Definition');
+            assert.strictEqual(await new HoverProvider().provideHover(doc, position), null, 'hover');
+            assert.deepStrictEqual(definitionLocations(await new ImplementationProvider().provideImplementation(doc, position)).map(l => l.line), [], 'Go to Implementation');
+            assert.deepStrictEqual(await refsAt(line), [], 'Find All References');
+        });
+    }
 });
