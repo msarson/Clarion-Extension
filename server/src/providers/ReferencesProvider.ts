@@ -43,7 +43,7 @@ import { BuiltinFunctionService } from '../utils/BuiltinFunctionService';
 import { resolveFileInNoSolutionMode } from '../solution/findFileNoSolution';
 import { buildIncDirsToScan } from './incDirsScope';
 import { cooperativeCheckpoint } from '../utils/cooperativeScan';
-import { ReferenceCountIndex } from '../services/ReferenceCountIndex';
+import { CLARION_STRUCTURAL_WORDS, ReferenceCountIndex } from '../services/ReferenceCountIndex';
 import { resolvePrefixedName } from '../utils/PrefixChain';
 import { controlsOf, resolveFieldEquate } from '../utils/FieldEquateResolver';
 import { isBareExecutionMarker } from '../utils/ExecutionMarker';
@@ -832,8 +832,9 @@ export class ReferencesProvider {
                 // #939 — nothing here can be a reference to the method, but a reference to the
                 // interface may be DECLARED here (a global in the PROGRAM, a class's member) and
                 // called through in another file. Its text is read for those names; it is not
-                // tokenized.
-                if (holdsInterface) {
+                // tokenized. Only where the index says the interface is named: when it cannot
+                // answer for the name, that would be every file of the solution, and none is read.
+                if (holdsInterface && mayHoldInterface.canPrune) {
                     const text = this.tokenCache.getDocumentText(fileUri) ?? this.readFileTextForUri(fileUri);
                     for (const m of (text ?? '').matchAll(referenceDeclRe)) referenceNames.add(m[1].toLowerCase());
                 }
@@ -5535,11 +5536,17 @@ export class ReferencesProvider {
      * guess. Only a plain identifier is asked about: the index records a name with a colon
      * whole and by segment, never by a part of several segments, so such a name always scans.
      * Call verifyFilesFresh on the candidates first.
+     *
+     * #939 — `canPrune` is false for a name the index never says no about (one that is not a
+     * plain identifier, or a word it does not count): the probe then answers true of every
+     * file, and a caller that reads the files it says yes to would read them all.
      */
-    private nameIndexProbe(name: string): (fileUri: string) => boolean {
-        if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(name)) return () => true;
+    private nameIndexProbe(name: string): ((fileUri: string) => boolean) & { canPrune: boolean } {
+        if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(name) || CLARION_STRUCTURAL_WORDS.has(name.toLowerCase())) {
+            return Object.assign(() => true, { canPrune: false });
+        }
         const refIdx = ReferenceCountIndex.getInstance();
-        return fileUri => refIdx.mayContain(fileUri, name);
+        return Object.assign((fileUri: string) => refIdx.mayContain(fileUri, name), { canPrune: true });
     }
 
     /**
