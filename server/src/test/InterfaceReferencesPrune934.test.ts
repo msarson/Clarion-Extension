@@ -105,6 +105,12 @@ suite('Interface references ask the name index before reading a file (#934)', ()
             '  CODE',                                     // 5
             '  Total += 1',                               // 6
         ].join('\r\n'),
+        // A class that, on disk, has nothing to do with the interface.
+        'ctBall.inc': [
+            'ctBall  CLASS,TYPE',                         // 0
+            'Radius    LONG',                             // 1
+            '        END',                                // 2
+        ].join('\r\n'),
         // The method's name and not the interface's. The search does not check which interface
         // owns a method declaration, so this one is listed; the prune must leave that as it is.
         'iSolid.inc': [
@@ -187,9 +193,12 @@ suite('Interface references ask the name index before reading a file (#934)', ()
         try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* best-effort */ }
     });
 
-    /** Find All References with only the cursor's file open; every other file is read from disk. */
-    const hits = async (rel: string, line: number, character: number): Promise<string[]> => {
-        const doc = TextDocument.create(uriOf(rel), 'clarion', 1, fs.readFileSync(path.join(dir, rel), 'utf8'));
+    /**
+     * Find All References with only the cursor's file open; every other file is read from disk.
+     * `buffer` is the editor's text when it differs from the file: an edit not yet saved.
+     */
+    const hits = async (rel: string, line: number, character: number, buffer?: string): Promise<string[]> => {
+        const doc = TextDocument.create(uriOf(rel), 'clarion', 1, buffer ?? fs.readFileSync(path.join(dir, rel), 'utf8'));
         TokenCache.getInstance().getTokens(doc);
         tokenized.clear();
         freshnessPasses = 0;
@@ -236,6 +245,36 @@ suite('Interface references ask the name index before reading a file (#934)', ()
             assert.ok(tokenized.has('plain.clw'), 'nothing is skipped without an index');
         });
 
+        // The index answers for the file on disk. The cursor's file is searched as the editor
+        // holds it, so what the index says about it must not decide whether it is read.
+        test('names typed into the cursor\'s file and not yet saved are found', async () => {
+            const unsaved = [
+                "  MEMBER('app.clw')",                    // 0
+                '  MAP',                                  // 1
+                '  END',                                  // 2
+                'PlainWork PROCEDURE()',                  // 3
+                'Total LONG',                             // 4
+                'Shp2  &IShape',                          // 5
+                '  CODE',                                 // 6
+                '  Total = Shp2.Area()',                  // 7
+                'ctCube.IShape.Area PROCEDURE()',         // 8
+                '  CODE',                                 // 9
+                '  RETURN 0',                             // 10
+            ].join('\r\n');
+            const found = await hits('plain.clw', 8, 15, unsaved);
+            assert.ok(found.includes('plain.clw:8:14'), `the unsaved implementation under the cursor: ${found.join(', ')}`);
+            assert.ok(found.includes('plain.clw:7:15'), `the unsaved call through a reference: ${found.join(', ')}`);
+            for (const hit of METHOD_HITS) assert.ok(found.includes(hit), `${hit} is still found: ${found.join(', ')}`);
+        });
+
+        test('a name spelled in another case finds the same references and skips the same files', async () => {
+            const shouted = files['ctBox.clw'].replace('ctBox.IShape.Area PROCEDURE()', 'CTBOX.ISHAPE.AREA PROCEDURE()');
+            assert.deepStrictEqual(await hits('ctBox.clw', 4, 14, shouted), METHOD_HITS);
+            assert.ok(!tokenized.has('plain.clw'), 'a file holding neither name is not read');
+            assert.ok(!tokenized.has('holder.clw'), 'a file holding only the interface name is not read');
+            assert.ok(tokenized.has('caller.clw'), 'the caller, which spells both names in mixed case, is read');
+        });
+
         test('a file the index does not know is read', async () => {
             const idx = ReferenceCountIndex.getInstance();
             idx.reset();
@@ -252,6 +291,11 @@ suite('Interface references ask the name index before reading a file (#934)', ()
             assert.ok(!tokenized.has('isolid.inc'), 'a file holding only the method name is not read');
             assert.ok(tokenized.has('holder.clw'), 'a file holding the interface name is still read');
             assert.strictEqual(freshnessPasses, 1, 'the candidates are checked for freshness once');
+        });
+
+        test('an IMPLEMENTS typed into the cursor\'s file and not yet saved is found', async () => {
+            const unsaved = files['ctBall.inc'].replace('ctBall  CLASS,TYPE', 'ctBall  CLASS,IMPLEMENTS(IShape),TYPE');
+            assert.deepStrictEqual(await hits('ctBall.inc', 0, 27, unsaved), ['ctball.inc:0:25', ...IMPLEMENTS_HITS]);
         });
 
         test('from the interface\'s own line: the same references', async () => {
