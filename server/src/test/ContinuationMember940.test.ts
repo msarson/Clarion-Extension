@@ -435,7 +435,7 @@ suite('#940 - receivers of other kinds before the continuation', () => {
     });
 });
 
-/** Not Clarion: both compilers refuse lines 12-14 and 15-17, and 22-23. Lines 18-20 build. */
+/** Not Clarion: both compilers refuse lines 12-14 and 15-17, and 22-23 and 25-26. Lines 18-20 build. */
 const BROKEN = [
     '  PROGRAM',                 // 0
     '  MAP',                     // 1
@@ -461,6 +461,9 @@ const BROKEN = [
     '  x# = 1',                  // 21
     '    .Total |',              // 22  a dot that opens a line nothing continues into
     '    .Total = 5',            // 23  so this member has no receiver either
+    '  x# = 2',                  // 24
+    '    |',                     // 25  a line holding only the continuation, under a finished statement
+    '    .Total = 6',            // 26  so nothing is continued into this line
 ];
 
 suite('#940 - an empty line between the receiver and the member ends the statement', () => {
@@ -497,7 +500,19 @@ suite('#940 - an empty line between the receiver and the member ends the stateme
         assert.strictEqual(isContinuedMemberDot(n => BROKEN[n], 23, 4), false, 'line 23');
     });
 
-    for (const line of [14, 17, 22, 23]) {
+    test('a member under a line holding only the bar, itself under a finished statement, has no receiver', () => {
+        assert.strictEqual(isContinuedMemberDot(n => BROKEN[n], 26, 4), false);
+    });
+
+    test('a sparse read marks no member after an empty line either', () => {
+        // `SELF` is on the receiver lines and on no line that starts with a dot.
+        const plan = planSparseLines(BROKEN, 'SELF');
+        assert.strictEqual(plan.unsafe, undefined, 'the plan asks for no full read');
+        const marked = new ClarionTokenizer(BROKEN.join('\r\n'), 2, false, false, plan).tokenize().filter(flagged).map(t => `${t.line}:${t.start} ${t.value}`);
+        assert.deepStrictEqual(marked, ['20:5 Total'].filter(m => plan.keep[parseInt(m, 10)] === 1));
+    });
+
+    for (const line of [14, 17, 22, 23, 26]) {
         test(`line ${line}: no feature reads the member as SELF's`, async () => {
             const position = { line, character: BROKEN[line].lastIndexOf('Total') + 1 };
             assert.deepStrictEqual(definitionLocations(await new DefinitionProvider().provideDefinition(doc, position)).map(l => l.line), [], 'Go to Definition');
