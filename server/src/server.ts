@@ -2131,6 +2131,10 @@ documents.onDidClose(event => {
         // drops a version no higher than the last it handled for the URI. Left here, the
         // old number made it drop every edit after a reopen until the numbers passed it.
         lastProcessedVersions.delete(uri);
+        // The same for validation, which is skipped for a version already validated: a
+        // document opened again at that version (opened, not edited, closed) was not
+        // validated, and its stored diagnostics are dropped on the next line.
+        lastValidatedVersions.delete(uri);
         diagnosticsStore.clear(uri); // #545
         lastPulledResultId.delete(uri);
 
