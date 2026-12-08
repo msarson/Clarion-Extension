@@ -1,7 +1,6 @@
 import { CompletionItem, CompletionItemKind } from 'vscode-languageserver/node';
 import { TextDocument } from 'vscode-languageserver-textdocument';
 import { Position } from 'vscode-languageserver';
-import * as fs from 'fs';
 import * as path from 'path';
 import { TokenCache } from '../TokenCache';
 import { FileRelationshipGraph } from '../FileRelationshipGraph';
@@ -19,7 +18,6 @@ import { DirectiveService } from '../utils/DirectiveService';
 import { resolveViaProjectRedirection } from '../utils/RedirectionResolution';
 import LoggerManager from '../logger';
 import { resolveMemberHeader } from '../utils/MemberHeaderResolver';
-import { readSourceText } from '../utils/SourceText'; // #879
 import { DeclaredValueParser } from '../tokenizer/DeclaredValueParser';
 
 const logger = LoggerManager.getLogger("WordCompletionProvider");
@@ -38,7 +36,7 @@ interface ProgramGlobalSymbol {
 
 /** One data-section INCLUDE of the PROGRAM, with the token array its globals were read from. */
 interface ProgramIncludeTokens {
-    uri: string;
+    path: string;
     tokens: Token[];
 }
 
@@ -409,23 +407,16 @@ export class WordCompletionProvider {
     }
 
     /**
-     * Get tokens for a file path — from TokenCache if available, otherwise read from disk.
+     * The tokens of another file, and a document for its line text: what the editor holds
+     * when the file is open there, and otherwise the closed-file cache's, which is bounded,
+     * checks the file's date and registers nothing in the open-document map (#941). The
+     * token array is the same one from ask to ask while the file is unchanged and its entry
+     * is held, which is what the lists remembered per token array below rely on.
      */
     private getTokensForFile(filePath: string): { tokens: Token[], doc: TextDocument } | null {
-        const uri = 'file:///' + filePath.replace(/\\/g, '/');
-        const cached = this.tokenCache.getTokensByUriCaseInsensitive(uri);
-        if (cached && cached.length > 0) {
-            // Build a minimal doc just for line-text lookups (text comes from cache)
-            const text = this.tokenCache.getDocumentTextByUriCaseInsensitive(uri) ?? '';
-            const doc = TextDocument.create(uri, 'clarion', 1, text);
-            return { tokens: cached, doc };
-        }
-
         try {
-            if (!fs.existsSync(filePath)) return null;
-            const content = readSourceText(filePath);
-            const doc = TextDocument.create(uri, 'clarion', 1, content);
-            return { tokens: this.tokenCache.getTokens(doc), doc };
+            const doc = this.tokenCache.closedFileDocumentFor('file:///' + filePath.replace(/\\/g, '/'));
+            return doc ? { tokens: this.tokenCache.getTokens(doc), doc } : null;
         } catch {
             return null;
         }
@@ -784,8 +775,10 @@ export class WordCompletionProvider {
         // globals of the PROGRAM's data-section INCLUDEs, so it is only reusable while each of
         // those files still has the token array it was recorded from.
         const cachedGlobals = WordCompletionProvider.programGlobalsByTokens.get(programTokens);
+        // #941: asked of the same place the tokens came from. The open-document map does not
+        // hold a closed INCLUDE, so asking it would find the list stale on every request.
         if (cachedGlobals && cachedGlobals.includes.every(inc =>
-            this.tokenCache.getTokensByUriCaseInsensitive(inc.uri) === inc.tokens)) {
+            this.getTokensForFile(inc.path)?.tokens === inc.tokens)) {
             for (const g of cachedGlobals.symbols) add(g.label, g.kind, g.detail, g.documentation, g.typeText);
             return;
         }
@@ -809,7 +802,7 @@ export class WordCompletionProvider {
                 ?? path.join(path.dirname(programPath), fileName);
             const inc = this.getTokensForFile(incPath);
             if (!inc || inc.tokens.length === 0) continue;
-            includes.push({ uri: inc.doc.uri, tokens: inc.tokens });
+            includes.push({ path: incPath, tokens: inc.tokens });
             this.collectFileDataGlobals(inc.tokens, true, record);
         }
         WordCompletionProvider.programGlobalsByTokens.set(programTokens, { symbols: recorded, includes });
