@@ -57,7 +57,9 @@ const SOURCES: Sources = {
         '  PROGRAM',
         '  MAP',
         '  END',
+        'Count  LONG',
         '  CODE',
+        '  Count = 1',   // a pass over a file with no code ends before it looks at other files
     ],
 };
 const PROJECTS = { App: ['prog.clw', 'modone.clw'] };
@@ -150,6 +152,6 @@ suite('Discarded-return check: a document the file graph does not know (#944)', 
         await warned(doc);
         await warned(doc);
         await warned(doc);
-        assert.strictEqual(builds.calls, 1);
+        assert.deepStrictEqual({ known: graph().isKnown(fsPathOf(doc)), builds: builds.calls }, { known: false, builds: 1 });
     });
 });
