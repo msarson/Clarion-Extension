@@ -40,6 +40,13 @@ interface IncludeStatement {
 interface IncludeCache {
     includes: IncludeStatement[];
     timestamp: number;
+    /**
+     * #937 — the text a document's list was parsed from. A list is the document's only while
+     * its text is this: a MEMBER parent or an including module open in the editor is read as
+     * the editor holds it, and an edit there must not be answered from the list of its
+     * earlier text. Absent on a list read from a file path.
+     */
+    text?: string;
 }
 
 /**
@@ -70,7 +77,7 @@ export class IncludeVerifier {
     // module) with the SAME document, each re-reading + re-tokenizing the large parent
     // from disk (~660ms x 6 = ~4s, diag_count=0). The parent depends only on the host's
     // MEMBER line, so memoize it — backed by the same TTL + #340 watcher clear.
-    private memberParentCache = new Map<string, { at: number; version: number; parent: TextDocument | null }>();
+    private memberParentCache = new Map<string, { at: number; version: number; parent: TextDocument | null; parentOpen: boolean }>();
     private pathCache = new Map<string, PathCache>();       // filename.lower -> PathCache
     // #345 phase 4: 60s expired between validation passes on a slow pass — the
     // reachable-set BFS (reads hundreds of libsrc files) rebuilt per restart
@@ -657,8 +664,9 @@ export class IncludeVerifier {
         const cached = this.includeCache.get(document.uri);
         const now = Date.now();
 
-        // Return cached if still valid
-        if (cached && (now - cached.timestamp) < IncludeVerifier.CACHE_DURATION) {
+        // Return cached if still valid: within its time, and of this text (#937).
+        const text = document.getText();
+        if (cached && (now - cached.timestamp) < IncludeVerifier.CACHE_DURATION && cached.text === text) {
             logger.info(`Using cached includes for ${document.uri} (${cached.includes.length} includes)`);
             return cached.includes;
         }
@@ -669,7 +677,8 @@ export class IncludeVerifier {
         
         this.includeCache.set(document.uri, {
             includes,
-            timestamp: now
+            timestamp: now,
+            text
         });
 
         logger.info(`Cached ${includes.length} includes for ${document.uri}`);
@@ -803,12 +812,29 @@ export class IncludeVerifier {
         const key = document.uri.toLowerCase();
         const cached = this.memberParentCache.get(key);
         if (cached && cached.version === document.version &&
-            Date.now() - cached.at < IncludeVerifier.CACHE_DURATION) {
+            Date.now() - cached.at < IncludeVerifier.CACHE_DURATION &&
+            this.heldParentIsCurrent(cached)) {
             return cached.parent;
         }
         const parent = await this.computeMemberParentDocument(document);
-        this.memberParentCache.set(key, { at: Date.now(), version: document.version, parent });
+        this.memberParentCache.set(key, {
+            at: Date.now(), version: document.version, parent,
+            parentOpen: parent !== null && this.tokenCache.getDocumentText(parent.uri) !== null
+        });
         return parent;
+    }
+
+    /**
+     * #937 — whether a memoized parent document still stands for its file. A parent open in the
+     * editor is read as the editor holds it, so its document is kept only while the editor's
+     * text is the document's, and a parent opened or closed since is read again. A closed
+     * parent keeps the #366 memo as it was.
+     */
+    private heldParentIsCurrent(held: { parent: TextDocument | null; parentOpen: boolean }): boolean {
+        if (!held.parent) return true;
+        const live = this.tokenCache.getDocumentText(held.parent.uri);
+        if ((live !== null) !== held.parentOpen) return false;
+        return live === null || live === held.parent.getText();
     }
 
     private async computeMemberParentDocument(document: TextDocument): Promise<TextDocument | null> {

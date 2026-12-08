@@ -367,14 +367,19 @@ function isNonProcReturnMethod(typeStr: string): boolean {
     return /\b(LONG|SHORT|BYTE|SIGNED|UNSIGNED|STRING|CSTRING|PSTRING|REAL|DECIMAL|DATE|TIME|SREAL|BLOB|QUEUE|GROUP|CLASS|BOOL|ANY|BFILE|FILE)\b/.test(afterParen);
 }
 
-/** #294 visibility: how many files the last cross-file plain-call scan actually covered. */
-let lastCrossFileFilesScanned = 0;
-/** #937 — whether the last scan stopped at the cap with declaring files left unread. */
-let lastCrossFileScanCapped = false;
+/**
+ * #294 visibility — what one cross-file plain-call scan covered: the files whose tokens it read,
+ * the files it passed over on their text without tokenizing them (#937), and whether the cap left
+ * a declaring file unread (#937). Counted per pass and handed back, since passes overlap.
+ */
+interface CrossFileCounts { scanned: number; skipped: number; capped: boolean }
+
+/** The counts of the pass that finished last, for the test hooks. */
+let lastCrossFileCounts: CrossFileCounts = { scanned: 0, skipped: 0, capped: false };
 
 /** #662 — test hook: the file count of the last cross-file plain-call scan. */
 export function __lastCrossFileFilesScannedForTest(): number {
-    return lastCrossFileFilesScanned;
+    return lastCrossFileCounts.scanned;
 }
 
 /**
@@ -389,12 +394,9 @@ export function __setDeclaringFileCapForTest(cap: number | undefined): void {
     declaringFileCap = cap ?? DECLARING_FILE_CAP;
 }
 
-/** #937 — files the last scan passed over on their text, without tokenizing them. */
-let lastCrossFileFilesSkipped = 0;
-
 /** #937 — test hook: how many files the last scan passed over without tokenizing them. */
 export function __lastCrossFileFilesSkippedForTest(): number {
-    return lastCrossFileFilesSkipped;
+    return lastCrossFileCounts.skipped;
 }
 
 /** #937 — a file the cross-file pass is to look at, and how it was reached. */
@@ -447,6 +449,7 @@ async function validateCrossFilePlainCalls(
     document: TextDocument,
     docLines: string[],
     codeRanges: { start: number; end: number }[],
+    counts: CrossFileCounts,
     getOpenDocumentContent?: (absPath: string) => string | null,
     isStale?: () => boolean
 ): Promise<Diagnostic[]> {
@@ -491,10 +494,6 @@ async function validateCrossFilePlainCalls(
     const uriToPath = (u: string) => decodeURIComponent(u.replace(/^file:\/\/\/?/i, '')).replace(/\//g, '\\');
     const currentPath = uriToPath(currentUri);
     const graphKnowsDocument = graph.isKnown(currentPath);
-
-    lastCrossFileScanCapped = false;
-    lastCrossFileFilesScanned = 0;
-    lastCrossFileFilesSkipped = 0;
 
     /** The prototypes of one file: every MapProcedure token, or those on the lines of `lines`. */
     const collect = (otherTokens: Token[], lines?: { lo: number; hi: number }): void => {
@@ -544,7 +543,7 @@ async function validateCrossFilePlainCalls(
             if (isStale?.()) return [];
             const otherTokens = cache.getTokensByUri(uri);
             if (!otherTokens || otherTokens.length === 0) continue;
-            lastCrossFileFilesScanned++;
+            counts.scanned++;
             collect(otherTokens);
         }
     } else {
@@ -576,7 +575,7 @@ async function validateCrossFilePlainCalls(
             if (!otherTokens) {
                 // A closed file. Outside a MAP, its text says whether it is worth tokenizing.
                 if (!file.inMap && fileMayHoldMapStructure(fsPath) === false) {
-                    lastCrossFileFilesSkipped++;
+                    counts.skipped++;
                     if (!followed.has(fileKey)) {
                         followed.add(fileKey);
                         queue.push(...includesOf(graph, file.path, null));
@@ -584,8 +583,10 @@ async function validateCrossFilePlainCalls(
                     continue;
                 }
                 if (!tokenized.has(fileKey) && tokenized.size >= declaringFileCap) {
-                    lastCrossFileScanCapped = true;
-                    break;
+                    // Not read. The files behind it are still looked at: one open in the
+                    // editor, or one its text passes over, costs no tokenize.
+                    counts.capped = true;
+                    continue;
                 }
                 // #937 — the date-checked closed-file cache, which registers nothing. Read
                 // with its structure, as hover and Go to Definition read the same files (the
@@ -595,7 +596,7 @@ async function validateCrossFilePlainCalls(
             }
             if (otherTokens.length === 0) continue;
             tokenized.add(fileKey);
-            lastCrossFileFilesScanned = tokenized.size;
+            counts.scanned = tokenized.size;
 
             if (file.inMap) {
                 // Marks the shared token array, as the MAP walk does: the same marks whichever
@@ -1474,7 +1475,10 @@ export async function validateDiscardedReturnValues(
     const dotCallMs = Date.now() - fnStart;
 
     const crossFileStart = Date.now();
-    const crossFileDiags = await validateCrossFilePlainCalls(tokens, document, docLines, codeRanges, getOpenDocumentContent, isStale);
+    // Counted for this pass alone: a pass is asynchronous, and another may run in between.
+    const crossFileCounts: CrossFileCounts = { scanned: 0, skipped: 0, capped: false };
+    const crossFileDiags = await validateCrossFilePlainCalls(tokens, document, docLines, codeRanges, crossFileCounts, getOpenDocumentContent, isStale);
+    lastCrossFileCounts = crossFileCounts;
     diagnostics.push(...crossFileDiags);
     const crossFileMs = Date.now() - crossFileStart;
 
@@ -1489,9 +1493,9 @@ export async function validateDiscardedReturnValues(
         total_ms: Date.now() - fnStart,
         dotcall_loop_ms: dotCallMs,
         crossfile_ms: crossFileMs,
-        crossfile_files_scanned: lastCrossFileFilesScanned,
-        crossfile_files_skipped: lastCrossFileFilesSkipped,
-        crossfile_scan_capped: lastCrossFileScanCapped ? 1 : 0,
+        crossfile_files_scanned: crossFileCounts.scanned,
+        crossfile_files_skipped: crossFileCounts.skipped,
+        crossfile_scan_capped: crossFileCounts.capped ? 1 : 0,
         dotcall_sites: dotCallSites,
         enum_classes: rvdClassMembersMemo.size,
         enum_resolved_sites: enumResolvedSites,

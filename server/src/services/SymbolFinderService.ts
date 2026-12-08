@@ -1149,7 +1149,7 @@ export class SymbolFinderService {
                 if (parentTokens) {
                     const cachedText = this.tokenCache.getDocumentTextByUriCaseInsensitive(parentUri);
                     if (cachedText !== null) {
-                        parentDoc = this.tokenCache.closedFileDocument(parentUri,cachedText);
+                        parentDoc = this.tokenCache.closedFileDocument(parentUri, cachedText);
                     }
                 }
                 if (!parentTokens || !parentDoc) {
@@ -1171,7 +1171,7 @@ export class SymbolFinderService {
                         if (parentTokens) {
                             const cachedText = this.tokenCache.getDocumentTextByUriCaseInsensitive(parentUri);
                             if (cachedText !== null) {
-                                parentDoc = this.tokenCache.closedFileDocument(parentUri,cachedText);
+                                parentDoc = this.tokenCache.closedFileDocument(parentUri, cachedText);
                             }
                         }
                     }
@@ -1480,7 +1480,7 @@ export class SymbolFinderService {
         if (parentTokens) {
             const cachedText = this.tokenCache.getDocumentTextByUriCaseInsensitive(parentUri);
             if (cachedText !== null) {
-                parentDoc = this.tokenCache.closedFileDocument(parentUri,cachedText);
+                parentDoc = this.tokenCache.closedFileDocument(parentUri, cachedText);
             }
         }
 
@@ -1519,7 +1519,7 @@ export class SymbolFinderService {
                         if (parentTokens) {
                             const cachedText = this.tokenCache.getDocumentTextByUriCaseInsensitive(parentUri);
                             if (cachedText !== null) {
-                                parentDoc = this.tokenCache.closedFileDocument(parentUri,cachedText);
+                                parentDoc = this.tokenCache.closedFileDocument(parentUri, cachedText);
                             }
                         }
                     } else {
@@ -1822,7 +1822,7 @@ export class SymbolFinderService {
         if (tokens) {
             const cachedText = this.tokenCache.getDocumentTextByUriCaseInsensitive(uri);
             if (cachedText !== null) {
-                doc = this.tokenCache.closedFileDocument(uri,cachedText);
+                doc = this.tokenCache.closedFileDocument(uri, cachedText);
             }
         }
 
