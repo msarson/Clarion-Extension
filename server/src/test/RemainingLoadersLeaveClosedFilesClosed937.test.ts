@@ -336,6 +336,18 @@ suite('The remaining lookups into a closed file leave it out of the open-documen
         assert.strictEqual(await verifier.isClassIncluded('widget.inc', doc), true);
     });
 
+    test('the missing-include check keeps no text of the documents it read', async () => {
+        const doc = open('modone.clw');
+        await missingIncludes(doc);
+        // What the verifier keeps by name: lists read from file paths. A list parsed from a
+        // document is kept against the document itself, so it pins neither the document nor
+        // its text once the closed-file cache has let the file go.
+        const kept = (IncludeVerifier.getInstance() as unknown as { includeCache: Map<string, Record<string, unknown>> }).includeCache;
+        const holdingText = [...kept].filter(([, entry]) => Object.values(entry).some(v => typeof v === 'string')).map(([key]) => path.basename(key));
+        assert.deepStrictEqual(holdingText, []);
+        assert.deepStrictEqual([...kept.keys()].filter(key => !key.startsWith('path:')), []);
+    });
+
     test('signature help for a procedure of the PROGRAM\'s MAP: the same signature, nothing registered', async () => {
         const doc = open('modone.clw');
         const labels = await signatures(doc);
