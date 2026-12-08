@@ -734,13 +734,20 @@ export class ReferencesProvider {
 
         // Collect all files to search: project files + current file
         const filesToSearch: string[] = [document.uri];
+        // #934 — a Set beside the list: includes() made collecting the files quadratic.
+        const listed = new Set<string>(filesToSearch);
+        const addFile = (uri: string): boolean => {
+            if (listed.has(uri)) return false;
+            listed.add(uri);
+            filesToSearch.push(uri);
+            return true;
+        };
         const sm = SolutionManager.getInstance();
         if (sm?.solution?.projects?.length) {
             for (const project of sm.solution.projects) {
                 for (const sf of project.sourceFiles) {
                     const fullPath = path.isAbsolute(sf.relativePath) ? sf.relativePath : path.join(project.path, sf.relativePath);
-                    const uri = `file:///${fullPath.replace(/\\/g, '/')}`;
-                    if (!filesToSearch.includes(uri)) filesToSearch.push(uri);
+                    addFile(`file:///${fullPath.replace(/\\/g, '/')}`);
                 }
             }
         }
@@ -758,9 +765,7 @@ export class ReferencesProvider {
                         const moduleMatch = ln.match(/MODULE\s*\(\s*['"](.+?)['"]\s*\)/i);
                         if (moduleMatch) {
                             const resolved = this.resolveModuleFile(moduleMatch[1], document.uri);
-                            if (resolved && !filesToSearch.includes(resolved)) {
-                                filesToSearch.push(resolved);
-                            }
+                            if (resolved) addFile(resolved);
                         }
                     }
                 }
@@ -793,16 +798,15 @@ export class ReferencesProvider {
                     let m: RegExpExecArray | null;
                     while ((m = moduleRe.exec(incContent)) !== null) {
                         const resolved = this.resolveModuleFile(m[1], incUri);
-                        if (resolved && !filesToSearch.includes(resolved)) {
-                            filesToSearch.push(resolved);
+                        if (resolved && addFile(resolved)) {
                             logger.test(`[FAR] Found implementor via LibSrc scan: ${path.basename(decodeURIComponent(resolved))} (from ${fname})`);
                         }
                     }
                 }
 
                 // (b) INTERFACE declaration — add the INC itself so the InterfaceMethod token is found
-                if (!filesToSearch.includes(incUri) && ifaceDeclRe.test(incContent)) {
-                    filesToSearch.push(incUri);
+                if (!listed.has(incUri) && ifaceDeclRe.test(incContent)) {
+                    addFile(incUri);
                     logger.test(`[FAR] Found interface declaration in: ${fname}`);
                 }
             }
@@ -812,21 +816,43 @@ export class ReferencesProvider {
             (sm?.solution?.projects?.length ? ` [solution: ${sm.solution.projects.length} project(s)]` : ' [no solution — using current file + MODULE fallback]') + ':\n' +
             filesToSearch.map(f => `  ${path.basename(decodeURIComponent(f))}`).join('\n'));
 
+        // #934 — ask the name index which files can matter before reading any of them, as the
+        // plain-symbol and member searches do (#315). Every reference this search reports sits
+        // in a file that holds the method's name: the declaration, a Class.Interface.Method
+        // implementation, a method of an implementing class, a call. So a file without it is
+        // skipped altogether. The implementing classes and the calls through a reference are
+        // looked for only where the interface's name is as well: both are found from an
+        // IMPLEMENTS or an &Interface in the same file.
+        await ReferenceCountIndex.getInstance().verifyFilesFresh(filesToSearch);
+        const mayHoldMethod = this.nameIndexProbe(methodName);
+        const mayHoldInterface = this.nameIndexProbe(ifaceName);
+        const methodFiles: string[] = [];
+        const interfaceFiles = new Set<string>();
+        let ycIfacePrune = 0;
+        for (const fileUri of filesToSearch) {
+            if (await this.yieldIfNeeded(ycIfacePrune++, token)) return null;
+            if (!mayHoldMethod(fileUri)) continue;
+            methodFiles.push(fileUri);
+            if (mayHoldInterface(fileUri)) interfaceFiles.add(fileUri);
+        }
+
         // Pre-build set of class names that implement this interface, per-file (keyed by fileUri)
         // so MethodDeclaration filtering is fast and accurate.
         const implementingClassesByFile = new Map<string, Set<string>>();
         let ycIfaceMap = 0;
-        for (const fileUri of filesToSearch) {
+        for (const fileUri of methodFiles) {
             if (await this.yieldIfNeeded(ycIfaceMap++, token)) return null;
+            if (!interfaceFiles.has(fileUri)) continue;
             const ft = this.getTokensForUri(fileUri);
             if (!ft || ft.length === 0) continue;
-            const fileContent = fileUri === document.uri
-                ? document.getText()
-                : (this.getFileContent(fileUri) ?? '');
-            const fileLines = fileContent.split('\n');
+            // The file's text is wanted only for a CLASS line: read it when the first one turns up.
+            let fileLines: string[] | null = null;
             const implementors = new Set<string>();
             for (const t of ft) {
                 if (t.type === TokenType.Structure && t.subType === TokenType.Class && t.label) {
+                    fileLines ??= (fileUri === document.uri
+                        ? document.getText()
+                        : (this.getFileContent(fileUri) ?? '')).split('\n');
                     const ln = fileLines[t.line] ?? '';
                     const implRe = /\bIMPLEMENTS\s*\(\s*(\w+)\s*\)/gi;
                     let m: RegExpExecArray | null;
@@ -841,7 +867,7 @@ export class ReferencesProvider {
         }
 
         let ycIfaceScan = 0;
-        for (const fileUri of filesToSearch) {
+        for (const fileUri of methodFiles) {
             if (await this.yieldIfNeeded(ycIfaceScan++, token)) return null;
             const fileTokens = this.getTokensForUri(fileUri);
             if (!fileTokens || fileTokens.length === 0) continue;
@@ -892,8 +918,9 @@ export class ReferencesProvider {
 
         // ── Call sites: varName.MethodName() where varName &IfaceName ──
         let ycIfaceCall = 0;
-        for (const fileUri of filesToSearch) {
+        for (const fileUri of methodFiles) {
             if (await this.yieldIfNeeded(ycIfaceCall++, token)) return null;
+            if (!interfaceFiles.has(fileUri)) continue;
             const ft = this.getTokensForUri(fileUri);
             if (!ft || ft.length === 0) continue;
             const varNames = this.collectInterfaceVarNames(ft, ifaceName);
@@ -932,13 +959,20 @@ export class ReferencesProvider {
 
         // Collect all files to search
         const filesToSearch: string[] = [document.uri];
+        // #934 — a Set beside the list: includes() made collecting the files quadratic.
+        const listed = new Set<string>(filesToSearch);
+        const addFile = (uri: string): boolean => {
+            if (listed.has(uri)) return false;
+            listed.add(uri);
+            filesToSearch.push(uri);
+            return true;
+        };
         const sm = SolutionManager.getInstance();
         if (sm?.solution?.projects?.length) {
             for (const project of sm.solution.projects) {
                 for (const sf of project.sourceFiles) {
                     const fullPath = path.isAbsolute(sf.relativePath) ? sf.relativePath : path.join(project.path, sf.relativePath);
-                    const uri = `file:///${fullPath.replace(/\\/g, '/')}`;
-                    if (!filesToSearch.includes(uri)) filesToSearch.push(uri);
+                    addFile(`file:///${fullPath.replace(/\\/g, '/')}`);
                 }
             }
         }
@@ -947,23 +981,32 @@ export class ReferencesProvider {
             (sm?.solution?.projects?.length ? ` [solution: ${sm.solution.projects.length} project(s)]` : ' [no solution]') + ':\n' +
             filesToSearch.map(f => `  ${path.basename(decodeURIComponent(f))}`).join('\n'));
 
+        // #934 — the interface's own line and every IMPLEMENTS of it name the interface, so a
+        // file the name index knows to be without that name is not read.
+        await ReferenceCountIndex.getInstance().verifyFilesFresh(filesToSearch);
+        const mayHoldInterface = this.nameIndexProbe(ifaceName);
+
         let ycImpl = 0;
         for (const fileUri of filesToSearch) {
             if (await this.yieldIfNeeded(ycImpl++, token)) return null;
+            if (!mayHoldInterface(fileUri)) continue;
             const fileTokens = this.getTokensForUri(fileUri);
             if (!fileTokens || fileTokens.length === 0) continue;
 
-            // For the current document use its in-memory text; for other files read from disk
-            let fileContent: string | null = null;
+            // For the current document use its in-memory text; for other files read from disk.
+            // Split once, whatever the number of classes in the file.
+            let fileLines: string[] | null = null;
             const getLines = (): string[] => {
-                if (!fileContent) {
+                if (!fileLines) {
+                    let fileContent: string;
                     if (fileUri === document.uri) {
                         fileContent = document.getText();
                     } else {
                         try { fileContent = readSourceText(decodeURIComponent(fileUri.replace(/^file:\/\/\//, '')).replace(/\//g, '\\')); } catch { fileContent = ''; }
                     }
+                    fileLines = fileContent.split('\n');
                 }
-                return fileContent!.split('\n');
+                return fileLines;
             };
 
             for (const token of fileTokens) {
@@ -5414,6 +5457,20 @@ export class ReferencesProvider {
         // (tokenize() already runs it), so one reference count re-parsed the same
         // huge file ~4-5×.
         return this.tokenCache.getTokensForClosedFile(uri);
+    }
+
+    /**
+     * #934 — "can this file hold `name`?", from the name index (#315). False only for a file
+     * the index has scanned and found without the name; a file it does not know, a name it
+     * does not count and an index not yet built all answer true, so nothing is skipped on a
+     * guess. Only a plain identifier is asked about: the index records a name with a colon
+     * whole and by segment, never by a part of several segments, so such a name always scans.
+     * Call verifyFilesFresh on the candidates first.
+     */
+    private nameIndexProbe(name: string): (fileUri: string) => boolean {
+        if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(name)) return () => true;
+        const refIdx = ReferenceCountIndex.getInstance();
+        return fileUri => refIdx.mayContain(fileUri, name);
     }
 
     /**
