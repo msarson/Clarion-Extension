@@ -43,6 +43,8 @@ All notable changes to the Clarion Extension are documented here.
 - **The Procedures and Classes view follows the editor.** While it is showing, it selects the procedure or method the cursor is in, loading that file's project if it is not yet expanded. `clarion.projectContents.followEditor` turns it off. [#914](https://github.com/msarson/Clarion-Extension/issues/914)
 - **Find All References and Rename see names typed but not yet saved in other open files.** A search started in one file could skip another open file whose unsaved text held the name, so the use was not listed and a rename left it behind; after a file was closed without saving, uses still on disk could be skipped. [#938](https://github.com/msarson/Clarion-Extension/issues/938)
 - **Hover on a call to an overloaded procedure links the body of its own overload.** With the bodies in the module a MODULE names, the card showed the right prototype beside a link to the first body of that name, and Go to Implementation opened that first body too. [#946](https://github.com/msarson/Clarion-Extension/issues/946)
+- **A hover card shows the lines of an open file as the editor holds them.** With the declaring file open and edited but not saved, the card could show the saved line of that number, and the link to a method's body, like Go to Implementation on an overloaded method, could point at the line the body was saved on. [#945](https://github.com/msarson/Clarion-Extension/issues/945)
+- **Go to Definition follows a declaration that has moved.** The place found for a word was kept until a file change was reported, so after an unsaved edit in the declaring file, or a change to it on disk that nothing reported, the old line was opened. [#945](https://github.com/msarson/Clarion-Extension/issues/945)
 
 #### Diagnostics
 
@@ -54,6 +56,7 @@ All notable changes to the Clarion Extension are documented here.
 - **The discarded return value warning no longer depends on which files were looked at first.** A call to a procedure declared in the program's MAP, or in a file that MAP includes, was warned only after a hover, a Go to Definition or an earlier check had read the declaring file. It is now warned as soon as the file is checked. [#937](https://github.com/msarson/Clarion-Extension/issues/937)
 - **The VIEW field check no longer reads a FILE from an INCLUDE that does not compile.** With the program file closed, a FILE declared in an INCLUDE inside an OMIT or COMPILE block that is left out was used to judge a VIEW's fields, so a valid field could be reported as missing. [#937](https://github.com/msarson/Clarion-Extension/issues/937)
 - **The missing include check reads an open program file as the editor holds it.** When the program a module belongs to, or the module that includes a file, is open with unsaved changes, the check now reads those changes instead of the saved file. [#937](https://github.com/msarson/Clarion-Extension/issues/937)
+- **The VIEW field check skips an INCLUDE that does not compile in an open, edited program file too.** Just after an edit in the open program file, a FILE declared in an INCLUDE inside an OMIT or COMPILE block that is left out could again be used to judge a VIEW's fields. [#945](https://github.com/msarson/Clarion-Extension/issues/945)
 
 #### Editing
 

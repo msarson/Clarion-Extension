@@ -299,7 +299,7 @@ export class MethodOverloadResolver {
     ): MethodDeclarationInfo[] {
         let content: string;
         try {
-            content = TokenCache.getInstance().diskText(filePath);
+            content = TokenCache.getInstance().sourceText(filePath);
         } catch {
             return [];
         }

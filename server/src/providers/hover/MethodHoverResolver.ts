@@ -716,7 +716,7 @@ export class MethodHoverResolver {
         declarationLine?: number // #650: the member's declaration line, when it is in this file
     ): number | null {
         try {
-            const content = text ?? this.tokenCache.diskText(filePath);
+            const content = text ?? this.tokenCache.sourceText(filePath);
             const lines = content.split(/\r?\n/);
 
             // Search for method implementation: ClassName.MethodName PROCEDURE

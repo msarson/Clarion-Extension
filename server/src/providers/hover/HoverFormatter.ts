@@ -13,11 +13,9 @@ import { LikeResolution } from '../../services/LikeTypeResolver';
  * cache miss for production hover from on-disk files.
  */
 function readCachedOrDiskFile(fileUri: string): string {
-    const cached = TokenCache.getInstance().getDocumentText(fileUri)
-        ?? TokenCache.getInstance().getDocumentTextByUriCaseInsensitive(fileUri);
-    if (cached !== null && cached !== undefined) return cached;
-    const diskPath = decodeURIComponent(fileUri.replace('file:///', ''));
-    return TokenCache.getInstance().diskText(diskPath);
+    // A document that is not a file (an in-memory one) is known by its uri alone.
+    return TokenCache.getInstance().getDocumentText(fileUri)
+        ?? TokenCache.getInstance().sourceText(decodeURIComponent(fileUri.replace('file:///', '')));
 }
 import LoggerManager from '../../logger';
 import { DocCommentReader, DocComment } from '../../utils/DocCommentReader';
@@ -263,7 +261,7 @@ export class HoverFormatter {
         const sameFile = (uri: string) => !!document &&
             decodeURIComponent(uri).toLowerCase() === decodeURIComponent(document.uri).toLowerCase();
         const readLines = (uri: string, path: string) =>
-            sameFile(uri) ? document!.getText().split('\n') : TokenCache.getInstance().diskText(path).split('\n');
+            sameFile(uri) ? document!.getText().split('\n') : TokenCache.getInstance().sourceText(path).split('\n');
         const { category: memberCategory } =
             describeMemberOwner(declarationInfo.structureType, declarationInfo.isInterface, true);
         const header = this.buildMethodHeader(name, declarationInfo.type, memberCategory, 'Method', declarationInfo.className, true);
@@ -350,7 +348,7 @@ export class HoverFormatter {
         let docComment: DocComment | null = null;
         try {
             const declUri = decodeURIComponent(declInfo.file.replace('file:///', ''));
-            const declContent = TokenCache.getInstance().diskText(declUri);
+            const declContent = TokenCache.getInstance().sourceText(declUri);
             docComment = DocCommentReader.read(declContent.split('\n'), declInfo.line);
         } catch { }
         if (implLocation) {
@@ -424,7 +422,7 @@ export class HoverFormatter {
                     mapContent = currentDocument.getText();
                 } else if (!mapDecl.uri.startsWith('test://')) {
                     const mapUri = decodeURIComponent(mapDecl.uri.replace('file:///', ''));
-                    mapContent = TokenCache.getInstance().diskText(mapUri);
+                    mapContent = TokenCache.getInstance().sourceText(mapUri);
                 } else {
                     mapContent = '';
                 }
@@ -444,7 +442,7 @@ export class HoverFormatter {
                     implContent = currentDocument.getText();
                 } else if (!procImpl.uri.startsWith('test://')) {
                     const implUri = decodeURIComponent(procImpl.uri.replace('file:///', ''));
-                    implContent = TokenCache.getInstance().diskText(implUri);
+                    implContent = TokenCache.getInstance().sourceText(implUri);
                 } else {
                     implContent = '';
                 }
@@ -567,7 +565,7 @@ export class HoverFormatter {
                     throw new Error('Cannot read test:// URI from filesystem');
                 } else {
                     mapUri = decodeURIComponent(mapDecl.uri.replace('file:///', ''));
-                    mapContent = TokenCache.getInstance().diskText(mapUri);
+                    mapContent = TokenCache.getInstance().sourceText(mapUri);
                 }
 
                 const mapLines = mapContent.split('\n');
@@ -596,7 +594,7 @@ export class HoverFormatter {
             try {
                 const implLines = (procImpl.uri === currentDocument.uri
                     ? currentDocument.getText()
-                    : TokenCache.getInstance().diskText(decodeURIComponent(procImpl.uri.replace('file:///', '')))).split('\n');
+                    : TokenCache.getInstance().sourceText(decodeURIComponent(procImpl.uri.replace('file:///', '')))).split('\n');
                 const first = procImpl.range.start.line;
                 if (implLines[first]) {
                     // A signature continued with `|` shows every line, as written (#775).

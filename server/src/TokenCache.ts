@@ -221,6 +221,18 @@ export class TokenCache {
         return readSourceText(fsPath);
     }
 
+    /**
+     * #945 — the text of the file at `fsPath` for a reader that wants its lines (a card's
+     * signature line, a scan for a method): what the open-document map holds for a file the
+     * editor has open, and otherwise diskText. It never tokenizes. The map follows the editor
+     * with the delay of the edit debounce: for up to that long after an edit this answers the
+     * text from before it, or the saved file when the edit cleared the entry.
+     */
+    public sourceText(fsPath: string): string {
+        const open = this.cache.get(TokenCache.canonicalKey('file:///' + fsPath.replace(/\\/g, '/')))?.documentText;
+        return open ?? this.diskText(fsPath);
+    }
+
     /** #260 — max closed-file entries kept. Map preserves insertion order;
      *  hits re-insert (LRU), overflow evicts the oldest. Mutable for tests.
      *  #937 — an entry read with its structure also holds the file's text, so this is the

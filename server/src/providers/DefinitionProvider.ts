@@ -7,7 +7,7 @@ import * as path from 'path';
 import * as fs from 'fs';
 import LoggerManager from '../logger';
 import { Token, TokenType } from '../ClarionTokenizer';
-import { TokenCache } from '../TokenCache';
+import { ClosedFileDates, TokenCache } from '../TokenCache';
 import { ClarionDocumentSymbolProvider } from './ClarionDocumentSymbolProvider';
 import { countParametersInCall } from '../utils/ClassMemberScan';
 import { ChainedPropertyResolver } from '../utils/ChainedPropertyResolver';
@@ -41,6 +41,18 @@ import { DefinitionTrace } from './utils/DefinitionTrace';
 import { getCrossFileEpoch } from '../utils/crossFileEpoch';
 import { resolveMemberHeaderTokenForUri } from '../utils/MemberHeaderResolver';
 import { readSourceText } from '../utils/SourceText'; // #879
+
+/**
+ * #945 — a file a kept Go to Definition answer points into: the text the editor held for it
+ * (null: not open), and for a closed one the dates the closed-file cache read it at, or its
+ * own date.
+ */
+interface SymDefTargetStamp {
+    uri: string;
+    text: string | null;
+    dates?: ClosedFileDates;
+    mtimeMs?: number;
+}
 
 const logger = LoggerManager.getLogger("DefinitionProvider");
 logger.setLevel("error");
@@ -1159,7 +1171,14 @@ export class DefinitionProvider {
     // invalidated by the cross-file epoch (the #340 watcher / #355 drift path), so a
     // repeat F12 on the same call site is instant. Keyed by line (not scope) so the
     // #330 self-exclusion — which is position-specific — stays correct per call site.
-    private symDefCache = new Map<string, Definition | null>();
+    //
+    // #945 — the epoch moves on a watched-file event, and a file can change without one: an
+    // edit in the editor, a change on disk nothing reported. So a kept answer is given again
+    // only while the asking document has the version it was worked out for and every other
+    // file it points into is as it was then (symDefTargetStamp). Two things stay until the
+    // epoch moves: an answer of "not found", and an answer whose word has since been
+    // declared nearer, in another file than the one remembered.
+    private symDefCache = new Map<string, { result: Definition | null; version: number; targets: SymDefTargetStamp[] }>();
     private symDefEpoch = -1;
 
     private async findSymbolDefinition(word: string, document: TextDocument, position: Position): Promise<Definition | null> {
@@ -1169,12 +1188,48 @@ export class DefinitionProvider {
             this.symDefEpoch = epoch;
         }
         const cacheKey = `${document.uri.toLowerCase()}|${word.toLowerCase()}|${position.line}`;
-        if (this.symDefCache.has(cacheKey)) {
-            return this.symDefCache.get(cacheKey)!;
+        const kept = this.symDefCache.get(cacheKey);
+        if (kept && kept.version === document.version && kept.targets.every(stamp => this.symDefTargetHolds(stamp))) {
+            return kept.result;
         }
         const result = await this.findSymbolDefinitionUncached(word, document, position);
-        this.symDefCache.set(cacheKey, result);
+        const ownKey = TokenCache.canonicalKey(document.uri);
+        const targets = (Array.isArray(result) ? result : result ? [result] : [])
+            .filter(location => TokenCache.canonicalKey(location.uri) !== ownKey)
+            .map(location => this.symDefTargetStamp(location.uri));
+        this.symDefCache.set(cacheKey, { result, version: document.version, targets });
         return result;
+    }
+
+    /** #945 — what a file a kept answer points into looked like when the answer was worked out. */
+    private symDefTargetStamp(uri: string): SymDefTargetStamp {
+        const text = this.tokenCache.getDocumentText(uri);
+        if (text !== null) return { uri, text };
+        const dates = this.tokenCache.closedFileDates(uri);
+        return dates ? { uri, text, dates } : { uri, text, mtimeMs: DefinitionProvider.fileDate(uri) };
+    }
+
+    /**
+     * #945 — whether that file is still as it was: the same text in the editor for an open
+     * one; for a closed one the dates the closed-file cache read it at (looked at once in a
+     * short while, TokenCache.closedFileFreshMs), or the file's own date when that cache
+     * never read it.
+     */
+    private symDefTargetHolds(stamp: SymDefTargetStamp): boolean {
+        if (this.tokenCache.getDocumentText(stamp.uri) !== stamp.text) return false;
+        if (stamp.text !== null) return true;
+        return stamp.dates
+            ? this.tokenCache.closedFileUnchanged(stamp.uri, stamp.dates)
+            : DefinitionProvider.fileDate(stamp.uri) === stamp.mtimeMs;
+    }
+
+    /** The modified date of the file at `uri`; undefined when it cannot be looked at. */
+    private static fileDate(uri: string): number | undefined {
+        try {
+            return fs.statSync(decodeURIComponent(uri.replace(/^file:\/\/\//, '')).replace(/\//g, '\\')).mtimeMs;
+        } catch {
+            return undefined;
+        }
     }
 
     private async findSymbolDefinitionUncached(word: string, document: TextDocument, position: Position): Promise<Definition | null> {

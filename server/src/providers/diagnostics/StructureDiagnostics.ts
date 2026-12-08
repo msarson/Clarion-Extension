@@ -7,6 +7,7 @@ import { ViewDescriptorParser } from '../../tokenizer/ViewDescriptorParser';
 import { TokenCache } from '../../TokenCache';
 import { CrossFileResolver } from '../../utils/CrossFileResolver';
 import { getCrossFileEpoch } from '../../utils/crossFileEpoch';
+import { dependenciesUnchanged } from '../../utils/ConditionalIncludes';
 
 interface StructureStackItem {
     token: Token;
@@ -870,12 +871,18 @@ class FileResolver {
         // tokens, ~2.5s) on EVERY validation pass. Content-compared memo —
         // identical text is identical tokens; a changed file mismatches and
         // re-tokenizes naturally. Cleared on cross-file epoch bumps.
+        // #945: and the same files its COMPILE/OMIT decisions were read from (#807).
         const memo = crossTokensMemo.get(uri.toLowerCase());
-        if (memo && memo.content === content) return memo.tokens;
+        if (memo && memo.content === content && dependenciesUnchanged(memo.conditionalDeps)) return memo.tokens;
         try {
             const fresh = new ClarionTokenizer(content).tokenize();
+            // #945: this is the buffer of an open file the open-document map holds no tokens
+            // for (an edit cleared them). Its INCLUDEs are decided as the map and the
+            // closed-file cache decide them: one in a block that does not compile carries no
+            // file to follow.
+            const deps = TokenCache.applyConditionalIncludes(fresh, uri, content);
             if (crossTokensMemo.size > 200) crossTokensMemo.clear();
-            crossTokensMemo.set(uri.toLowerCase(), { content, tokens: fresh });
+            crossTokensMemo.set(uri.toLowerCase(), { content, tokens: fresh, conditionalDeps: deps.size ? deps : undefined });
             return fresh;
         } catch {
             return undefined;
@@ -886,7 +893,7 @@ class FileResolver {
 // #345 phase 4 — cross-file tokenize memo for the FileResolver (see
 // loadTokensForFile). Module-level so it survives across validation passes;
 // cleared alongside viewDiagsMemo on epoch bumps.
-const crossTokensMemo = new Map<string, { content: string; tokens: Token[] }>();
+const crossTokensMemo = new Map<string, { content: string; tokens: Token[]; conditionalDeps?: Map<string, number> }>();
 
 /**
  * Walks the body of a VIEW structure and returns every JOIN clause — the
