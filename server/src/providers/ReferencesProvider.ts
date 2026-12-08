@@ -2518,7 +2518,7 @@ export class ReferencesProvider {
                 ? cursorDocument.getText()
                 : this.tokenCache.getDocumentText(fileUri) ?? this.readFileTextForUri(fileUri);
             if (text === null) continue;
-            const doc = isCursorFile ? cursorDocument : TextDocument.create(fileUri, 'clarion', 1, text);
+            const doc = isCursorFile ? cursorDocument : this.tokenCache.closedFileDocument(fileUri, text);
             const lines = text.split(/\r?\n/);
             // #890: one tokenize per file. getStructure caches the tokens with the structure it
             // builds; asking the closed-file cache first tokenized the same text a second time.
@@ -2640,7 +2640,7 @@ export class ReferencesProvider {
                 if (text === null) {
                     ctx = null;
                 } else {
-                    const doc = isCursorFile ? cursorDocument : TextDocument.create(loc.uri, 'clarion', 1, text);
+                    const doc = isCursorFile ? cursorDocument : this.tokenCache.closedFileDocument(loc.uri, text);
                     ctx = { doc, lines: text.split(/\r?\n/), structure: this.tokenCache.getStructure(doc), verdicts: new Map() };
                 }
                 files.set(fileKey, ctx);
@@ -2685,7 +2685,7 @@ export class ReferencesProvider {
         let doc: TextDocument | null = cursorDocument;
         if (cursorDocument.uri.toLowerCase() !== fileUri.toLowerCase()) {
             const text = this.tokenCache.getDocumentText(fileUri) ?? this.readFileTextForUri(fileUri);
-            doc = text === null ? null : TextDocument.create(fileUri, 'clarion', 1, text);
+            doc = text === null ? null : this.tokenCache.closedFileDocument(fileUri, text);
         }
         if (!doc) return pending.map(p => p.location);
 
@@ -3802,7 +3802,7 @@ export class ReferencesProvider {
         const isCursorFile = ReferencesProvider.searchSetKey(fileUri) === ReferencesProvider.searchSetKey(cursorDocument.uri);
         const text = isCursorFile ? cursorDocument.getText() : this.tokenCache.getDocumentText(fileUri) ?? this.readFileTextForUri(fileUri);
         if (text === null) return { kept: [], ownsProcedure: false };
-        const doc = isCursorFile ? cursorDocument : TextDocument.create(fileUri, 'clarion', 1, text);
+        const doc = isCursorFile ? cursorDocument : this.tokenCache.closedFileDocument(fileUri, text);
         const tokens = this.tokenCache.getTokensByUri(doc.uri) ?? this.tokenCache.getTokens(doc);
         const wordLower = word.toLowerCase();
         let ownsProcedure = false;
@@ -3937,7 +3937,7 @@ export class ReferencesProvider {
         const isCursorFile = ReferencesProvider.searchSetKey(fileUri) === ReferencesProvider.searchSetKey(cursorDocument.uri);
         const text = isCursorFile ? cursorDocument.getText() : this.tokenCache.getDocumentText(fileUri) ?? this.readFileTextForUri(fileUri);
         if (text === null) return locations;
-        const doc = isCursorFile ? cursorDocument : TextDocument.create(fileUri, 'clarion', 1, text);
+        const doc = isCursorFile ? cursorDocument : this.tokenCache.closedFileDocument(fileUri, text);
         const tokens = this.tokenCache.getTokensByUri(doc.uri) ?? this.tokenCache.getTokens(doc);
         const isData = (found: SymbolInfo | null): boolean => !!found && found.type !== 'PROCEDURE' && found.type !== 'FUNCTION' &&
             (found.scope.type === 'parameter' || !this.isProcedureDeclaration(doc.uri, found.location.line));
@@ -4012,7 +4012,7 @@ export class ReferencesProvider {
         const isCursorFile = ReferencesProvider.searchSetKey(fileUri) === ReferencesProvider.searchSetKey(cursorDocument.uri);
         const text = isCursorFile ? cursorDocument.getText() : this.tokenCache.getDocumentText(fileUri) ?? this.readFileTextForUri(fileUri);
         if (text === null) return locations;
-        const doc = isCursorFile ? cursorDocument : TextDocument.create(fileUri, 'clarion', 1, text);
+        const doc = isCursorFile ? cursorDocument : this.tokenCache.closedFileDocument(fileUri, text);
         const isParameter = symbolInfo.scope.type === 'parameter';
         return locations.filter(loc => {
             if (!this.usedAsProcedure(doc, loc)) return true;

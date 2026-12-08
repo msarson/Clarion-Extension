@@ -38,9 +38,7 @@ suite('TokenCache: a closed file\'s document is not registered as open (#935)', 
         fs.rmSync(dir, { recursive: true, force: true });
     });
 
-    /** The accessor under test, reached by name until it exists. */
-    const closedFileDocument = (ofUri: string, text: string): TextDocument =>
-        (cache as unknown as { closedFileDocument(uri: string, text: string): TextDocument }).closedFileDocument(ofUri, text);
+    const closedFileDocument = (ofUri: string, text: string): TextDocument => cache.closedFileDocument(ofUri, text);
 
     /** Whether the closed-file entry of `uri` holds a structure (read from the private store). */
     const holdsStructure = (): boolean => {
