@@ -48,6 +48,7 @@ All notable changes to the Clarion Extension are documented here.
 - **PRINTER, TARGET and SYSTEM are no longer reported as undeclared.** `PRINTER{PROPPRINT:Device}` and `TARGET{PROP:Text}` were flagged by the undeclared-variable check. [#899](https://github.com/msarson/Clarion-Extension/pull/899) @geircodes
 - **The missing-implementation check reads a MAP prototype's DLL attribute correctly.** A `,DLL` written only in a trailing comment no longer exempts a prototype, and in a file with LF line endings `NAME('a!b'),DLL` no longer loses its DLL. [#904](https://github.com/msarson/Clarion-Extension/issues/904)
 - **Unreachable-code shading skips code that does not compile.** A RETURN or ELSE in an OMIT block, or in a COMPILE or OMIT block whose EQUATE leaves it out, no longer shades live code or hides dead code, and the OMIT or COMPILE line itself is not shaded. A RETURN in a conditional block whose switch is not known shades nothing, since a build may leave it out. [#874](https://github.com/msarson/Clarion-Extension/issues/874)
+- **A file closed and opened again without an edit gets its diagnostics.** They stayed empty until the first edit. [#938](https://github.com/msarson/Clarion-Extension/issues/938)
 
 #### Editing
 
