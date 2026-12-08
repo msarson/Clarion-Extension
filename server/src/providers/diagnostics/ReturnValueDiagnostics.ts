@@ -472,8 +472,11 @@ function includesOf(graph: FileRelationshipGraph, filePath: string, tokens: Toke
     });
 }
 
-/** #944 — the documents the file graph has been asked to learn, each with the graph it was asked of. */
-const graphTaught = new Set<string>();
+/**
+ * #944 — the documents the file graph has been asked to learn, each with the graph it was asked
+ * of, and the asking itself: a pass that arrives while another is teaching waits for that one.
+ */
+const graphTaught = new Map<string, Promise<void>>();
 
 /**
  * #944 — has the file graph learn a document it does not know, so the pass reads the files that
@@ -485,19 +488,29 @@ const graphTaught = new Set<string>();
  * file on disk, nothing to record) is not offered again on every pass. Not asked, and not
  * counted as asked, while a solution's graph is being built: an update is refused then, and the
  * documents are checked again when the build ends.
+ *
+ * With no solution the graph is built around one document, by the request that is about it
+ * (document links, hover, completion), and a build reads every library source folder. The pass
+ * builds it only when none is built. A graph built around another document is left where it is:
+ * this document's pass scans the open-document map until a request builds the graph around it.
  */
-async function teachGraphTheDocument(graph: FileRelationshipGraph, document: TextDocument, documentPath: string): Promise<void> {
+function teachGraphTheDocument(graph: FileRelationshipGraph, document: TextDocument, documentPath: string): Promise<void> | undefined {
     const hasSolution = !!SolutionManager.getInstance()?.solution;
-    if (hasSolution && (!graph.isBuilt || graph.isBuilding)) return;
+    if (hasSolution ? !graph.isBuilt || graph.isBuilding : graph.isBuilt) return undefined;
     const built = hasSolution ? graph.buildEndTime?.getTime() ?? 0 : 'no-solution';
     const key = `${documentPath.toLowerCase()}|${graph.generation}|${built}`;
-    if (graphTaught.has(key)) return;
+    const asked = graphTaught.get(key);
+    if (asked) return asked;
     if (graphTaught.size >= 1024) graphTaught.clear();
-    graphTaught.add(key);
-    try {
-        if (hasSolution) await graph.updateFile(document.uri);
-        else graph.ensureNoSolutionGraphForDocument(document);
-    } catch { /* the document stays unknown: the pass scans what the open-document map holds */ }
+    // The document stays unknown when this fails: the pass scans what the open-document map holds.
+    const asking = (async () => {
+        try {
+            if (hasSolution) await graph.updateFile(document.uri);
+            else graph.ensureNoSolutionGraphForDocument(document);
+        } catch { /* as above */ }
+    })();
+    graphTaught.set(key, asking);
+    return asking;
 }
 
 async function validateCrossFilePlainCalls(
