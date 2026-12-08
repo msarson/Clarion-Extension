@@ -5,6 +5,7 @@ import { DefinitionProvider } from '../providers/DefinitionProvider';
 import { ImplementationProvider } from '../providers/ImplementationProvider';
 import { ArgumentTypeResolver } from '../utils/ArgumentTypeResolver';
 import { MapProcedureResolver } from '../utils/MapProcedureResolver';
+import { declaringFiles } from '../utils/MapPrototypePick';
 import { setServerInitialized } from '../serverState';
 import { createReferencesFixture, ReferencesFixture, Sources } from './support/referencesFixture';
 
@@ -309,6 +310,24 @@ suite('One typed prototype pick for hover, Go to Definition and Go to Implementa
                 });
             }
         }
+        // Go to Definition is the feature that has only the declaring file's name at this point.
+        test('a name with one prototype, called from a MEMBER module: Go to Definition does not fetch the file that declares it', async () => {
+            const read = declaringFiles.read;
+            const fetched: string[] = [];
+            declaringFiles.read = (uri, call) => {
+                fetched.push(path.basename(decodeURIComponent(uri)).toLowerCase());
+                return read(uri, call);
+            };
+            try {
+                await definition('user.clw', 'Lone(T)');
+                assert.deepStrictEqual(fetched, [], 'Lone(T)');
+                // The same question of an overloaded name does fetch it: the count is what spares it.
+                await definition('user.clw', 'Boxed(T)');
+                assert.deepStrictEqual(fetched, ['prog.clw'], 'Boxed(T)');
+            } finally {
+                declaringFiles.read = read;
+            }
+        });
         const ask = async (call: string) => {
             const before = typings;
             await new HoverProvider().provideHover(fx.open('prog.clw'), callAt('prog.clw', call));

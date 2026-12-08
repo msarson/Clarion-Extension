@@ -403,7 +403,11 @@ export class CrossFileResolver {
                         file: declaringPath,
                         line: token.line,
                         location,
-                        prototypes: mapTokens.length
+                        // #948 — the count is this MAP's alone, and of the prototypes this search
+                        // can see. With another MAP in the parent, or with one of them in an
+                        // included file, where a bare prototype is not among these, it may be
+                        // short of the name's prototypes: then none is given.
+                        prototypes: parentMapBlocks.length === 1 && !mapTokens.some(t => t.sourceFile) ? mapTokens.length : undefined
                     };
                 }
             }

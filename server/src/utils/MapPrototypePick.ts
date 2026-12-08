@@ -108,7 +108,7 @@ export async function pickedPrototypeAt(
     known: { prototypes?: number; declaring?: { doc: TextDocument; tokens: Token[] } } = {},
 ): Promise<PickedPrototype | null> {
     if (known.prototypes === 1) return null;
-    const source = known.declaring ?? declaringSource(declUri, call);
+    const source = known.declaring ?? declaringFiles.read(declUri, call);
     if (!source) return null;
     const choice = await choosePrototype(mapResolver, word, source.doc, source.tokens, declLine, call);
     if (choice?.kind !== 'picked') return null;
@@ -138,3 +138,6 @@ function declaringSource(declUri: string, call: CallSite): { doc: TextDocument; 
         return null;
     }
 }
+
+/** Every read of a declaring file for the pick goes through here, where a test counts them. */
+export const declaringFiles = { read: declaringSource };

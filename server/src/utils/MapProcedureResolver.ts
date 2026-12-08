@@ -120,7 +120,11 @@ interface FileWalkSummary {
     moduleDeclInMaps: Map<string, number>;
     /** A prototype outside any MODULE block (acceptBarePrototype). */
     bareDecl: Map<string, number>;
-    /** #948 — names declared on more than one line: overloads, or a prototype and its body. */
+    /**
+     * #948 — names written as a procedure on more than one line, counted across every kind of
+     * declaration above together: overloads, or a prototype and its body. May say so of a
+     * name with one prototype; never misses a name with two.
+     */
     repeated: Set<string>;
     /** The file's INCLUDEs in text order; read from the text on first use. */
     includes?: Array<{ fileName: string; insideMap: boolean }>;
@@ -321,10 +325,25 @@ export class MapProcedureResolver {
             if (name) {
                 const key = name.toLowerCase();
                 if (!to.has(key)) to.set(key, line);
-                else if (to.get(key) !== line) repeated.add(key);
             }
         };
+        // One record of every line that may declare a name, whichever map above holds it: a
+        // MODULE-block prototype and a bare one of the same name are two prototypes (#948).
+        // An indented `Name(...)` is a prototype inside a MAP or MODULE block; in a file with
+        // no MAP of its own, an included one, it is a prototype anywhere.
+        const firstLine = new Map<string, number>();
+        const blocks = [...mapRanges, ...modules];
         for (const t of tokens) {
+            if (t.subType === TokenType.MapProcedure || t.subType === TokenType.GlobalProcedure ||
+                (t.type === TokenType.Function && (mapRanges.length === 0 || inside(t.line, blocks)))) {
+                for (const name of [t.label, t.value]) {
+                    if (!name) continue;
+                    const key = name.toLowerCase();
+                    const first = firstLine.get(key);
+                    if (first === undefined) firstLine.set(key, t.line);
+                    else if (first !== t.line) repeated.add(key);
+                }
+            }
             if ((t.subType === TokenType.MapProcedure || t.type === TokenType.Function) && modules.length > 0 && inside(t.line, modules)) {
                 add(moduleDecl, t.label, t.line);
                 add(moduleDecl, t.value, t.line);
@@ -853,15 +872,15 @@ export class MapProcedureResolver {
 
     /**
      * #881 — the prototypes in a declaring file that overload the one on `declLine`: the same
-     * name, written as the same kind of prototype (a MAP/MODULE entry, or a bare one in an
-     * included file), each with its line text. The one on `declLine` is included, in order.
+     * name declared into the same scope, each with its line text. The one on `declLine` is
+     * included, in order.
      */
     public overloadedPrototypes(procName: string, declTokens: Token[], declDoc: TextDocument, declLine: number): Array<{ line: number; text: string }> {
         const lower = procName.toLowerCase();
         const named = (t: Token) => t.label?.toLowerCase() === lower || t.value.toLowerCase() === lower;
         const ranges = (keyword: string) => declTokens
             .filter(t => t.type === TokenType.Structure && t.value.toUpperCase() === keyword && t.finishesAt !== undefined)
-            .map(t => ({ start: t.line, end: t.finishesAt! }));
+            .map(t => ({ start: t.line, end: t.finishesAt!, scope: t.parent }));
         const maps = ranges('MAP');
         const blocks = [...maps, ...ranges('MODULE')];
         const inside = (line: number, r: { start: number; end: number }) => line > r.start && line < r.end;
@@ -871,22 +890,25 @@ export class MapProcedureResolver {
             (t.subType === TokenType.MapProcedure || (t.type === TokenType.Function && blocks.some(r => inside(t.line, r))));
 
         let lines: number[];
-        const own = declTokens.find(t => t.line === declLine && isPrototype(t));
-        if (own) {
-            // Overloads share a MAP (Language Reference, Procedure Overloading): a same-named
-            // prototype in another procedure's local MAP declares another procedure. An included
-            // file has no MAP of its own - its text is part of the MAP that includes it - so there
-            // the whole file is that MAP.
-            const map = maps.filter(r => inside(own.line, r)).sort((a, b) => (a.end - a.start) - (b.end - b.start))[0];
-            lines = declTokens
-                .filter(t => isPrototype(t) && (map ? inside(t.line, map) : !maps.some(r => inside(t.line, r))))
-                .map(t => t.line);
+        if (maps.length === 0) {
+            // A file with no MAP of its own is an included one: its text is part of the MAP that
+            // includes it, so every line there that declares the name is a prototype of that MAP,
+            // in a MODULE block or bare (#948).
+            const declares = (t: Token) => isPrototype(t) || (named(t) && t.subType === TokenType.GlobalProcedure);
+            if (!declTokens.some(t => t.line === declLine && declares(t))) return [];
+            lines = declTokens.filter(declares).map(t => t.line);
         } else {
-            // A bare `Name PROCEDURE(...)` prototype in an included file tokenizes as a GlobalProcedure;
-            // in a file with a MAP of its own, the same token is an implementation.
-            const bare = declTokens.find(t => t.line === declLine && named(t) && t.subType === TokenType.GlobalProcedure);
-            if (!bare || maps.length > 0) return [];
-            lines = declTokens.filter(t => named(t) && t.subType === TokenType.GlobalProcedure).map(t => t.line);
+            // In a file with a MAP of its own, a `Name PROCEDURE` outside it is an implementation.
+            const own = declTokens.find(t => t.line === declLine && isPrototype(t));
+            if (!own) return [];
+            // Overloads share a scope: a same-named prototype in another procedure's local MAP
+            // declares another procedure, while two MAPs of the one PROGRAM, module or procedure
+            // declare into the same scope (#948).
+            const map = maps.filter(r => inside(own.line, r)).sort((a, b) => (a.end - a.start) - (b.end - b.start))[0];
+            const sameScope = map ? maps.filter(r => r.scope === map.scope) : [];
+            lines = declTokens
+                .filter(t => isPrototype(t) && (map ? sameScope.some(r => inside(t.line, r)) : !maps.some(r => inside(t.line, r))))
+                .map(t => t.line);
         }
         // A prototype continued with `|` is read whole (#948): from its first line alone the
         // parameter list never closes, and two such overloads cannot be told apart. Each is
@@ -1028,7 +1050,9 @@ export class MapProcedureResolver {
             logger.info(`No MAP declaration found for ${procName}`);
             return null;
         }
-        if (found) found.prototypes = candidates.length;
+        // A count only when every candidate is the document's own: an included file may hold
+        // another prototype of the name that is not among these, a bare one for instance.
+        if (found && !candidates.some(c => c.token.sourceContext?.isFromInclude)) found.prototypes = candidates.length;
 
         // If only one candidate, return it
         if (candidates.length === 1) {
