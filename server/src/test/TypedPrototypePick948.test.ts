@@ -51,6 +51,7 @@ const SOURCES: Sources = {
         '    END',
         "    INCLUDE('protos.inc')",
         "    INCLUDE('bare.inc')",
+        "    INCLUDE('mixed.inc')",
         '  END',
         'N      LONG',
         'S      STRING(20)',
@@ -64,9 +65,11 @@ const SOURCES: Sources = {
         '  N = Bare(N)',
         '  N = Bare(S)',
         '  N = Lone(S)',
+        '  N = Mixed(S)',
         '  N = Near(Mystery)',
         ...bodies('Near'),
         ...bodies('Bare'),
+        ...bodies('Mixed').slice(3),
     ],
     // Prototypes in a MODULE block of a file the MAP includes.
     'protos.inc': [
@@ -76,6 +79,14 @@ const SOURCES: Sources = {
     ],
     // Prototypes in an included file, in no MODULE block: procedures of the including module.
     'bare.inc': pair('Bare'),
+    // One prototype in a MODULE block and its overload outside it, in one included file.
+    'mixed.inc': [
+        "    MODULE('mixed.clw')",
+        pair('Mixed')[0],
+        '    END',
+        pair('Mixed')[1],
+    ],
+    'mixed.clw': ["  MEMBER('prog.clw')", ...bodies('Mixed').slice(0, 3)],
     'boxed.clw': ["  MEMBER('prog.clw')", ...bodies('Boxed')],
     'shared.clw': ["  MEMBER('prog.clw')", ...bodies('Shared')],
     'tally.clw': [
@@ -104,20 +115,55 @@ const SOURCES: Sources = {
         '  M = Tally(1)',
         "  M = Tally('a', 2)",
         '  M = Lone(T)',
+        '  M = Mixed(M)',
+        '  M = Mixed(T)',
     ],
 };
-const PROJECTS = { App: ['prog.clw', 'boxed.clw', 'shared.clw', 'tally.clw', 'user.clw'] };
+const PROJECTS = { App: ['prog.clw', 'boxed.clw', 'shared.clw', 'tally.clw', 'mixed.clw', 'user.clw'] };
+
+/** A PROGRAM with two MAPs, one prototype of the name in each, and a MEMBER module that calls it. */
+const TWO_MAPS: Sources = {
+    'main.clw': [
+        '  PROGRAM',
+        '  MAP',
+        pair('Twin')[0],
+        "    MODULE('caller.clw')",
+        'Caller PROCEDURE',
+        '    END',
+        '  END',
+        '  MAP',
+        pair('Twin')[1],
+        '  END',
+        'N      LONG',
+        'S      STRING(20)',
+        '  CODE',
+        '  N = Twin(N)',
+        '  N = Twin(S)',
+        ...bodies('Twin'),
+    ],
+    'caller.clw': [
+        "  MEMBER('main.clw')",
+        'Caller PROCEDURE',
+        'M      LONG',
+        'T      STRING(20)',
+        '  CODE',
+        '  M = Twin(M)',
+        '  M = Twin(T)',
+    ],
+};
+const TWO_MAPS_PROJECTS = { App: ['main.clw', 'caller.clw'] };
 
 /** `file:line` (the line as the editor numbers it) of the first line of `file` starting with `start`. */
+const textOf = (file: string): string[] => SOURCES[file] ?? TWO_MAPS[file];
 const lineOf = (file: string, start: string): string => {
-    const line = SOURCES[file].findIndex(text => text.startsWith(start));
+    const line = textOf(file).findIndex(text => text.startsWith(start));
     assert.ok(line >= 0, `no line starting "${start}" in ${file}`);
     return `${file}:${line + 1}`;
 };
 const callAt = (file: string, call: string) => {
-    const line = SOURCES[file].findIndex(text => text.includes(`= ${call}`));
+    const line = textOf(file).findIndex(text => text.includes(`= ${call}`));
     assert.ok(line >= 0, `${call} in ${file}`);
-    return { line, character: SOURCES[file][line].indexOf(call) + 1 };
+    return { line, character: textOf(file)[line].indexOf(call) + 1 };
 };
 type Target = { uri?: string; targetUri?: string; range?: { start: { line: number } }; targetSelectionRange?: { start: { line: number } } };
 const show = (found: unknown): string => {
@@ -191,6 +237,27 @@ suite('One typed prototype pick for hover, Go to Definition and Go to Implementa
         });
     }
 
+    suite('a MODULE-block prototype and a bare one of the same name in one included file', () => {
+        // The include walk met each kind of declaration on its own and took a name with one
+        // of each for a name with one prototype.
+        const prototypeOf = async (call: string) => (await card('user.clw', call)).prototype;
+        test('called from a MEMBER module: the card shows the one the call picks', async () => {
+            assert.strictEqual(await prototypeOf('Mixed(M)'), 'Mixed PROCEDURE(*LONG pValue),LONG');
+            assert.strictEqual(await prototypeOf('Mixed(T)'), 'Mixed PROCEDURE(*STRING pText),LONG');
+        });
+        test('called from a MEMBER module: Go to Definition opens the one the call picks', async () => {
+            assert.strictEqual(await definition('user.clw', 'Mixed(M)'), lineOf('mixed.inc', 'Mixed PROCEDURE(*LONG p'));
+            assert.strictEqual(await definition('user.clw', 'Mixed(T)'), lineOf('mixed.inc', 'Mixed PROCEDURE(*STRING p'));
+        });
+        test('called from a MEMBER module: Go to Implementation opens the MODULE body for the call that picks it', async () => {
+            assert.strictEqual(await implementation('user.clw', 'Mixed(M)'), lineOf('mixed.clw', 'Mixed PROCEDURE(*LONG the'));
+        });
+        test('called from the PROGRAM: the card and Go to Definition show the one the call picks', async () => {
+            assert.strictEqual((await card('prog.clw', 'Mixed(S)')).prototype, 'Mixed PROCEDURE(*STRING pText),LONG');
+            assert.strictEqual(await definition('prog.clw', 'Mixed(S)'), lineOf('mixed.inc', 'Mixed PROCEDURE(*STRING p'));
+        });
+    });
+
     suite('arguments that leave the choice open: the first prototype, as before', () => {
         test('Go to Definition opens the first prototype', async () => {
             assert.strictEqual(await definition('prog.clw', 'Near(Mystery)'), lineOf('prog.clw', 'Near PROCEDURE(*LONG p'));
@@ -224,16 +291,24 @@ suite('One typed prototype pick for hover, Go to Definition and Go to Implementa
             MapProcedureResolver.prototype.overloadedPrototypes = originalListing;
         });
 
-        test('a name with one prototype: no feature lists its overloads, the lookup having met one prototype', async () => {
-            // The listing is where the declaring file's tokens are scanned and its prototype
-            // lines read; a declaring file not in hand is fetched only on the way to it.
-            for (const [file, call] of [['prog.clw', 'Lone(S)'], ['user.clw', 'Lone(T)']]) {
-                await new HoverProvider().provideHover(fx.open(file), callAt(file, call));
-                await new DefinitionProvider().provideDefinition(fx.open(file), callAt(file, call));
-                await new ImplementationProvider().provideImplementation(fx.open(file), callAt(file, call));
-                assert.strictEqual(listings, 0, `${call} from ${file}`);
+        // The listing is where the declaring file's tokens are scanned and its prototype lines
+        // read, and a declaring file not in hand is fetched on the way to it. Lone has one
+        // prototype, and prog.clw, which declares it, calls it too: the name is written as a
+        // procedure on two lines there, so only the count its lookup made keeps a feature from
+        // the listing. From user.clw the declaring file is another one, to be fetched.
+        const FEATURES: Array<[string, (file: string, call: string) => Promise<unknown>]> = [
+            ['hover', (file, call) => new HoverProvider().provideHover(fx.open(file), callAt(file, call))],
+            ['Go to Definition', (file, call) => new DefinitionProvider().provideDefinition(fx.open(file), callAt(file, call))],
+            ['Go to Implementation', (file, call) => new ImplementationProvider().provideImplementation(fx.open(file), callAt(file, call))],
+        ];
+        for (const [file, call] of [['prog.clw', 'Lone(S)'], ['user.clw', 'Lone(T)']]) {
+            for (const [feature, ask] of FEATURES) {
+                test(`a name with one prototype, ${call} from ${file}: ${feature} lists no overloads`, async () => {
+                    await ask(file, call);
+                    assert.strictEqual(listings, 0);
+                });
             }
-        });
+        }
         const ask = async (call: string) => {
             const before = typings;
             await new HoverProvider().provideHover(fx.open('prog.clw'), callAt('prog.clw', call));
@@ -251,4 +326,36 @@ suite('One typed prototype pick for hover, Go to Definition and Go to Implementa
             assert.deepStrictEqual(await ask('Near(S)'), { hover: 1, definition: 1, implementation: 1 });
         });
     });
+});
+
+suite('Two MAPs of one PROGRAM, a prototype of the name in each (#948)', () => {
+    let fx: ReferencesFixture;
+
+    setup(async () => {
+        setServerInitialized(true);
+        fx = await createReferencesFixture(TWO_MAPS, TWO_MAPS_PROJECTS);
+    });
+    teardown(async () => {
+        await fx.dispose();
+    });
+
+    // The lookup from a MEMBER module counted the prototypes of the first MAP that has the
+    // name, and with one there the call's arguments were never read.
+    for (const [file, call, type] of [['caller.clw', 'Twin(M)', 'LONG'], ['caller.clw', 'Twin(T)', 'STRING'], ['main.clw', 'Twin(S)', 'STRING']]) {
+        const proto = `Twin PROCEDURE(*${type} p`;
+        const body = lineOf('main.clw', `Twin PROCEDURE(*${type} the`);
+        test(`${call} from ${file}: the card shows the prototype the call picks and links its body`, async () => {
+            const hover = await new HoverProvider().provideHover(fx.open(file), callAt(file, call));
+            const value = (hover as { contents?: { value?: string } } | null)?.contents?.value ?? '';
+            const links = [...value.matchAll(/\[([^\]]+:\d+)\]\(/g)].map(m => m[1]);
+            assert.strictEqual((/```clarion\n([^\n]*)/.exec(value)?.[1] ?? '').trim(), TWO_MAPS['main.clw'].find(text => text.startsWith(proto)));
+            assert.strictEqual(links[links.length - 1], body);
+        });
+        test(`${call} from ${file}: Go to Definition opens that prototype`, async () => {
+            assert.strictEqual(show(await new DefinitionProvider().provideDefinition(fx.open(file), callAt(file, call))), lineOf('main.clw', proto));
+        });
+        test(`${call} from ${file}: Go to Implementation opens its body`, async () => {
+            assert.strictEqual(show(await new ImplementationProvider().provideImplementation(fx.open(file), callAt(file, call))), body);
+        });
+    }
 });
