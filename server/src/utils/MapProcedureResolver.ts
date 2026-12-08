@@ -894,7 +894,9 @@ export class MapProcedureResolver {
             // A file with no MAP of its own is an included one: its text is part of the MAP that
             // includes it, so every line there that declares the name is a prototype of that MAP,
             // in a MODULE block or bare (#948).
-            const declares = (t: Token) => isPrototype(t) || (named(t) && t.subType === TokenType.GlobalProcedure);
+            // A `Name PROCEDURE` with its CODE is a body, in whatever file.
+            const declares = (t: Token) => isPrototype(t) ||
+                (named(t) && t.subType === TokenType.GlobalProcedure && !t.executionMarker);
             if (!declTokens.some(t => t.line === declLine && declares(t))) return [];
             lines = declTokens.filter(declares).map(t => t.line);
         } else {
@@ -985,8 +987,13 @@ export class MapProcedureResolver {
             { label: 'direct', tokensFor: m => TokenHelper.findTokens(tokens, { afterLine: m.line, beforeLine: m.finishesAt! }) },
             { label: 'including INCLUDEs', tokensFor: m => this.scopeAnalyzer.getMapTokensWithIncludes(m, document, tokens) },
         ];
+        // #948 — every line met that may declare the name, a bare prototype in an included file
+        // too, which is no candidate here: the count that says whether the name is overloaded.
+        const lowerName = procName.toLowerCase();
+        const declaringLines = new Set<string>();
         for (const pass of passes) {
         if (candidates.length > 0) break;
+        declaringLines.clear();
         for (const mapToken of eligibleMaps) {
             const mapStartLine = mapToken.line;
 
@@ -998,6 +1005,9 @@ export class MapProcedureResolver {
             // The WHOLE name: an indented prototype's value is its name, so a prefix test
             // let `Log` match `LogViewer` and outrank the real global `Log` in hover.
             for (const t of tokensInMap) {
+                if (t.label?.toLowerCase() === lowerName || (t.type === TokenType.Function && t.value.toLowerCase() === lowerName)) {
+                    declaringLines.add(`${t.sourceFile ?? ''}|${t.line}`);
+                }
                 const isMatch = (t.subType === TokenType.MapProcedure && 
                                  (t.label?.toLowerCase() === procName.toLowerCase() || 
                                   t.value.toLowerCase() === procName.toLowerCase())) ||
@@ -1050,9 +1060,7 @@ export class MapProcedureResolver {
             logger.info(`No MAP declaration found for ${procName}`);
             return null;
         }
-        // A count only when every candidate is the document's own: an included file may hold
-        // another prototype of the name that is not among these, a bare one for instance.
-        if (found && !candidates.some(c => c.token.sourceContext?.isFromInclude)) found.prototypes = candidates.length;
+        if (found) found.prototypes = Math.max(candidates.length, declaringLines.size);
 
         // If only one candidate, return it
         if (candidates.length === 1) {

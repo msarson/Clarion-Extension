@@ -67,10 +67,11 @@ export async function choosePrototype(
 }
 
 /**
- * The cheap test ahead of everything else: a name with two prototypes is written as a
- * procedure on two lines of the declaring file at least. One pass over its tokens, stopped
- * at the second line; a call to the procedure in that file counts too, so true only means
- * the prototypes are worth listing.
+ * The cheap test ahead of everything else: a name with two prototypes in one file is written
+ * as a procedure on two lines of it at least, whether they sit in one MAP or two, in a MODULE
+ * block or bare in an included file. One pass over its tokens, stopped at the second line; a
+ * body of the procedure or a call to it in that file counts too, so true only means the
+ * prototypes are worth listing.
  */
 function namedOnTwoLines(declTokens: Token[], word: string): boolean {
     const lower = word.toLowerCase();

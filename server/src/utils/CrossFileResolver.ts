@@ -388,6 +388,12 @@ export class CrossFileResolver {
 
                 if (mapTokens.length > 0) {
                     const token = mapTokens[0];
+                    // #948 — every line of this MAP, its included files too, that may declare
+                    // the name: a bare prototype in an included file is not among mapTokens.
+                    const declaringLines = new Set(mergedMapTokens
+                        .filter(t => t.label?.toLowerCase() === procName.toLowerCase() ||
+                            (t.type === TokenType.Function && t.value.toLowerCase() === procName.toLowerCase()))
+                        .map(t => `${t.sourceFile ?? ''}|${t.line}`));
                     // A token carried in by an INCLUDE belongs to the INCLUDED file, and its line
                     // number is that file's. Reporting it against the parent would send F12 to
                     // whatever happens to sit at that line in the parent — a plausible-looking
@@ -403,11 +409,9 @@ export class CrossFileResolver {
                         file: declaringPath,
                         line: token.line,
                         location,
-                        // #948 — the count is this MAP's alone, and of the prototypes this search
-                        // can see. With another MAP in the parent, or with one of them in an
-                        // included file, where a bare prototype is not among these, it may be
-                        // short of the name's prototypes: then none is given.
-                        prototypes: parentMapBlocks.length === 1 && !mapTokens.some(t => t.sourceFile) ? mapTokens.length : undefined
+                        // The count is this MAP's alone: with another MAP in the parent it may
+                        // be short of the name's prototypes, and none is given.
+                        prototypes: parentMapBlocks.length === 1 ? Math.max(mapTokens.length, declaringLines.size) : undefined
                     };
                 }
             }
