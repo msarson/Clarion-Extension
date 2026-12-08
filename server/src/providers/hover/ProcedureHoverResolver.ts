@@ -12,18 +12,9 @@ import LoggerManager from '../../logger';
 import { getLocalMapScope } from '../../utils/LocalMapScopeHelper';
 import * as fs from 'fs';
 import { resolveMemberHeaderTokenForUri } from '../../utils/MemberHeaderResolver';
-import { CallSiteArgumentClassifier } from '../../utils/CallSiteArgumentClassifier';
-import { MethodOverloadResolver } from '../../utils/MethodOverloadResolver';
-import { ArgumentTypeResolver } from '../../utils/ArgumentTypeResolver';
+import { choosePrototype, OverloadChoice } from '../../utils/MapPrototypePick';
 import { readSourceText } from '../../utils/SourceText'; // #879
 import { findBodyOnlyProcedure } from '../../utils/BodyOnlyProcedure';
-
-/** #881 — which of a procedure's overloaded prototypes a call picks; see chooseOverload. */
-type Prototype = { line: number; text: string };
-type OverloadChoice =
-    | { kind: 'picked'; prototype: Prototype }
-    /** `noCall`: the hover is not on a call with arguments to read, as in `START(Name)`. */
-    | { kind: 'open'; list: Prototype[]; noCall: boolean };
 
 const logger = LoggerManager.getLogger("ProcedureHoverResolver");
 logger.setLevel("error");
@@ -37,7 +28,6 @@ export class ProcedureHoverResolver {
     private mapResolver: MapProcedureResolver;
     private crossFileResolver: CrossFileResolver;
     private formatter: HoverFormatter;
-    private argTypes = new ArgumentTypeResolver();
 
     constructor(
         mapResolver: MapProcedureResolver,
@@ -218,34 +208,14 @@ export class ProcedureHoverResolver {
     }
 
     /**
-     * #881 — of a procedure's overloaded prototypes, the one a call's arguments pick, typing
-     * variable arguments through the shared ArgumentTypeResolver as signature help and F12 do.
-     * 'picked' when the arguments choose one; otherwise 'open' with the prototypes they leave
-     * open, every one when nothing can be read from the call. Null when the name has a single
-     * prototype. The cost past the token scan (typing the arguments) is paid only for an
-     * overloaded name.
+     * #881 — of a procedure's overloaded prototypes, the one a call's arguments pick: the
+     * pick Go to Definition and Go to Implementation make too (#948, choosePrototype).
      */
-    private async chooseOverload(
+    private chooseOverload(
         word: string, declDoc: TextDocument, declTokens: Token[], declLine: number,
         document: TextDocument, position: Position, callLine: string, tokens: Token[],
     ): Promise<OverloadChoice | null> {
-        const protos = this.mapResolver.overloadedPrototypes(word, declTokens, declDoc, declLine);
-        if (protos.length < 2) return null;
-        const texts = MapProcedureResolver.callArgumentTexts(word, callLine, position.character);
-        if (!texts) return { kind: 'open', list: protos, noCall: true };
-
-        const classifier = new CallSiteArgumentClassifier();
-        const args = texts.map(s => classifier.classifyArgumentText(s, tokens));
-        await this.argTypes.enrichArgs(args, tokens, document, position);
-        const signatures = protos.map(p => p.text.trim());
-        const overloads = new MethodOverloadResolver();
-        const picked = overloads.findOverloadByArgClassifications(args, signatures);
-        if (!picked.matchedAll && picked.matchedIndex >= 0) {
-            return { kind: 'picked', prototype: protos[picked.matchedIndex] };
-        }
-        const compatible = overloads.filterOverloadsByArgClassifications(args, signatures);
-        if (compatible.length === 1) return { kind: 'picked', prototype: protos[compatible[0]] };
-        return { kind: 'open', list: compatible.length > 1 ? compatible.map(i => protos[i]) : protos, noCall: false };
+        return choosePrototype(this.mapResolver, word, declDoc, declTokens, declLine, { document, tokens, position, line: callLine });
     }
 
     /** #881 — a card for an undecided call lists every prototype left open. */

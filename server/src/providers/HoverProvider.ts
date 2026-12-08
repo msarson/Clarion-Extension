@@ -44,6 +44,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { resolveMemberHeaderTokenForUri } from '../utils/MemberHeaderResolver';
 import { readSourceText } from '../utils/SourceText'; // #879
+import { pickedPrototypeAt } from '../utils/MapPrototypePick'; // #948
 
 const logger = LoggerManager.getLogger("HoverProvider");
 logger.setLevel("error");
@@ -433,11 +434,18 @@ export class HoverProvider {
 
                     // First check if this is a procedure in the MAP (before treating as variable)
                     const localScope = getLocalMapScope(document.uri);
-                    const mapDecl = this.mapResolver.findMapDeclaration(word, parentTokens, parentDoc, line, localScope?.containingProcedure);
+                    let mapDecl = this.mapResolver.findMapDeclaration(word, parentTokens, parentDoc, line, localScope?.containingProcedure);
                     mark('parentMapDecl');
 
                     if (mapDecl) {
                         logger.info(`✅ Found MAP declaration for ${word} in parent - treating as procedure call`);
+
+                        // #948 — the declaration found is the first of the name's overloads unless the
+                        // kinds of the arguments told them apart; the call's own file types them.
+                        const picked = await pickedPrototypeAt(this.mapResolver, word, mapDecl.uri, mapDecl.range.start.line,
+                            { document, tokens, position, line },
+                            mapDecl.uri === parentDoc.uri ? { doc: parentDoc, tokens: parentTokens } : undefined);
+                        if (picked) mapDecl = picked.location;
 
                         const mapPosition: Position = { line: mapDecl.range.start.line, character: 0 };
                         const procImpl = await this.mapResolver.findProcedureImplementation(
@@ -445,7 +453,7 @@ export class HoverProvider {
                             parentTokens,
                             parentDoc,
                             mapPosition,
-                            line
+                            picked ? picked.prototype.text : line
                         );
                         mark('parentProcImpl');
 

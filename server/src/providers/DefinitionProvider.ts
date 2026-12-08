@@ -42,6 +42,7 @@ import { DefinitionTrace } from './utils/DefinitionTrace';
 import { getCrossFileEpoch } from '../utils/crossFileEpoch';
 import { resolveMemberHeaderTokenForUri } from '../utils/MemberHeaderResolver';
 import { readSourceText } from '../utils/SourceText'; // #879
+import { pickedPrototypeAt, CallSite } from '../utils/MapPrototypePick'; // #948
 
 /**
  * #945 — a file a kept Go to Definition answer points into: the text the editor held for it
@@ -753,9 +754,16 @@ export class DefinitionProvider {
             return { location: null };
         }
 
+        // #948 — each tier below finds the first prototype of the name, or the one the kinds of
+        // the arguments tell apart. The declared types of the call's arguments pick among the
+        // overloads, as they do for hover and Go to Implementation.
+        const call: CallSite = { document, tokens, position, line };
+        const pickedOr = async (found: Location, declaring?: { doc: TextDocument; tokens: Token[] }): Promise<Location> =>
+            (await pickedPrototypeAt(this.mapResolver, word, found.uri, found.range.start.line, call, declaring))?.location ?? found;
+
         if (mapDecl) {
             logger.info(`✅ Found MAP declaration for procedure call: ${word}`);
-            return { location: mapDecl };
+            return { location: await pickedOr(mapDecl) };
         }
 
         // If not found locally and file has MEMBER, check parent file's MAP
@@ -774,7 +782,7 @@ export class DefinitionProvider {
             );
             if (memberResult) {
                 logger.info(`✅ Found MAP declaration in MEMBER file for procedure call: ${word}`);
-                return { location: memberResult.location };
+                return { location: await pickedOr(memberResult.location) };
             }
         }
 
@@ -794,10 +802,10 @@ export class DefinitionProvider {
                 const nameStart = Math.max(0, declLineText.toLowerCase().indexOf(word.toLowerCase()));
                 logger.info(`✅ Found MAP-included declaration for procedure call: ${word}`);
                 return {
-                    location: Location.create(includeHit.doc.uri, {
+                    location: await pickedOr(Location.create(includeHit.doc.uri, {
                         start: { line: includeHit.declLine, character: nameStart },
                         end: { line: includeHit.declLine, character: nameStart + word.length }
-                    })
+                    }), { doc: includeHit.doc, tokens: includeHit.tokens })
                 };
             }
         }

@@ -43,6 +43,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { resolveMemberHeaderTokenForUri } from '../utils/MemberHeaderResolver';
 import { readSourceText } from '../utils/SourceText'; // #879
+import { pickedPrototypeAt, CallSite } from '../utils/MapPrototypePick'; // #948
 
 const logger = LoggerManager.getLogger("ImplementationProvider");
 logger.setLevel("error"); // Production: Only log errors
@@ -214,8 +215,14 @@ export class ImplementationProvider {
         isArgumentReference: boolean,
         token?: CancellationToken
     ): Promise<{ location: Location | null } | null> {
+        // #948 — each tier below finds the first prototype of the name, or the one the kinds of
+        // the arguments tell apart. The declared types of the call's arguments pick among the
+        // overloads, as they do for hover and Go to Definition; the body searched for is then
+        // the picked prototype's.
+        const call: CallSite = { document, tokens, position, line };
+
         // Find the MAP declaration first
-        const mapDecl = this.mapResolver.findMapDeclaration(word, tokens, document, line);
+        let mapDecl = this.mapResolver.findMapDeclaration(word, tokens, document, line);
 
         if (mapDecl) {
             // Check if MAP declaration is from an INCLUDE file
@@ -234,6 +241,10 @@ export class ImplementationProvider {
                     if (cached) {
                         const { document: includeDoc, tokens: includeTokens } = cached;
 
+                        const picked = await pickedPrototypeAt(this.mapResolver, word, mapDeclUri, mapDecl.range.start.line,
+                            call, { doc: includeDoc, tokens: includeTokens });
+                        if (picked) mapDecl = picked.location;
+
                         // Find implementation using INCLUDE file's document and tokens
                         const mapPosition: Position = { line: mapDecl.range.start.line, character: 0 };
                         implLocation = await this.mapResolver.findProcedureImplementation(
@@ -241,13 +252,16 @@ export class ImplementationProvider {
                             includeTokens,
                             includeDoc,
                             mapPosition,
-                            this.bodySearchSignature(includeDoc, mapPosition.line, line)
+                            picked ? picked.prototype.text : this.bodySearchSignature(includeDoc, mapPosition.line, line)
                         );
                     }
                 } catch (error) {
                     logger.info(`Error loading INCLUDE file: ${error}`);
                 }
             } else {
+                const picked = await pickedPrototypeAt(this.mapResolver, word, mapDeclUri, mapDecl.range.start.line, call);
+                if (picked) mapDecl = picked.location;
+
                 // Now find implementation using the MAP declaration position
                 const mapPosition: Position = { line: mapDecl.range.start.line, character: 0 };
                 implLocation = await this.mapResolver.findProcedureImplementation(
@@ -255,7 +269,7 @@ export class ImplementationProvider {
                     tokens,
                     document,
                     mapPosition, // Use MAP position, not call position
-                    this.bodySearchSignature(document, mapPosition.line, line),
+                    picked ? picked.prototype.text : this.bodySearchSignature(document, mapPosition.line, line),
                     this.tokenCache.getStructure(document) // #258: reuse cached structure
                 );
             }
@@ -307,18 +321,21 @@ export class ImplementationProvider {
                     if (cached) {
                         const { document: parentDoc, tokens: parentTokens } = cached;
 
-                        const mapPosition: Position = { line: memberResult.line, character: 0 };
+                        const picked = await pickedPrototypeAt(this.mapResolver, word, parentDoc.uri, memberResult.line,
+                            call, { doc: parentDoc, tokens: parentTokens });
+                        const declaration = picked?.location ?? memberResult.location;
+                        const mapPosition: Position = { line: declaration.range.start.line, character: 0 };
                         const implLocation = await this.mapResolver.findProcedureImplementation(
                             word,
                             parentTokens,
                             parentDoc,
                             mapPosition,
-                            this.bodySearchSignature(parentDoc, mapPosition.line, line)
+                            picked ? picked.prototype.text : this.bodySearchSignature(parentDoc, mapPosition.line, line)
                         );
 
                         if (implLocation) {
                             if (isArgumentReference &&
-                                !(await this.definitionNamesProcedure(document, position, [memberResult.location, implLocation]))) {
+                                !(await this.definitionNamesProcedure(document, position, [declaration, implLocation]))) {
                                 logger.info(`⏭️ ${word} is claimed by a declaration in scope — not a procedure reference here`);
                                 return null;
                             }
@@ -345,7 +362,7 @@ export class ImplementationProvider {
         //
         // Not for the weak argument shape: see obligation 2 above.
         if (!isArgumentReference) {
-            const viaMapInclude = await this.findImplementationViaMapIncludes(word, document, tokens);
+            const viaMapInclude = await this.findImplementationViaMapIncludes(word, document, tokens, call);
             if (viaMapInclude) {
                 logger.info(`✅ Found implementation via MAP-include MODULE declaration: ${word}`);
                 return { location: viaMapInclude };
@@ -418,11 +435,14 @@ export class ImplementationProvider {
     private async findImplementationViaMapIncludes(
         procName: string,
         document: TextDocument,
-        tokens: Token[]
+        tokens: Token[],
+        call: CallSite
     ): Promise<Location | null> {
         const hit = await this.mapResolver.findDeclarationInMapIncludes(procName, document, tokens, true);
         if (!hit) return null;
-        return this.mapResolver.findImplementationForMapInclude(procName, hit);
+        // #948 — the walk answers with the first prototype of the name.
+        const picked = await pickedPrototypeAt(this.mapResolver, procName, hit.doc.uri, hit.declLine, call, { doc: hit.doc, tokens: hit.tokens });
+        return this.mapResolver.findImplementationForMapInclude(procName, picked ? { ...hit, declLine: picked.prototype.line } : hit);
     }
 
     /**
