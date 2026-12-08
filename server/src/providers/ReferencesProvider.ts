@@ -1429,6 +1429,8 @@ export class ReferencesProvider {
         // implementation the cursor has no program, and a generated module's call on an
         // object declared in ITS program never resolved. One load per program, memoised.
         const scopeByFile = new Map<string, Map<string, string> | undefined>();
+        // #933 — the programs whose dates this request has checked: one stat each, not one per module.
+        const programDatesChecked = new Set<string>();
         for (const fileUri of filesToSearchDeduped) {
             if (await this.yieldIfNeeded(ycMember++, token)) return null;
             if (!refIdx.mayContain(fileUri, memberName)) { prunedCount++; continue; }
@@ -1436,7 +1438,7 @@ export class ReferencesProvider {
             const scopeKey = fileUri.toLowerCase();
             let scanScope = scopeByFile.get(scopeKey);
             if (!scopeByFile.has(scopeKey)) {
-                scanScope = this.scopeTypeIndex.loadGlobalScopeForFileUri(fileUri) ?? globalScope;
+                scanScope = this.scopeTypeIndex.loadGlobalScopeForFileUri(fileUri, programDatesChecked) ?? globalScope;
                 scopeByFile.set(scopeKey, scanScope);
             }
             const pendingChains: PendingChainHit[] = [];

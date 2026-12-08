@@ -1,6 +1,6 @@
 import { TextDocument } from 'vscode-languageserver-textdocument';
 import { Token, TokenType } from '../ClarionTokenizer';
-import { TokenCache } from '../TokenCache';
+import { ClosedFileDates, TokenCache } from '../TokenCache';
 import { FileRelationshipGraph } from '../FileRelationshipGraph';
 import { resolveFileInNoSolutionMode } from '../solution/findFileNoSolution';
 
@@ -372,20 +372,75 @@ export class ScopeTypeIndexService {
      * PROGRAM file, when the cursor's file is a MEMBER). Reuses the same module-scope
      * walk as `buildFileVarTypeIndex`. Returns empty map if the file can't be loaded.
      */
-    public loadGlobalScopeFromProgramFile(programFileUri: string): Map<string, string> {
+    public loadGlobalScopeFromProgramFile(programFileUri: string, datesChecked?: Set<string>): Map<string, string> {
+        // A program in the editor is answered from its buffer, unsaved changes and all: one scope
+        // per token array (#550), which the editor's cache replaces on every edit.
+        const open = this.tokenCache.getTokensByUri(programFileUri);
+        if (open) {
+            if (open.length === 0) return new Map();
+            const cached = ScopeTypeIndexService.programScopeByTokens.get(open);
+            if (cached) return cached;
+            const scope = this.buildFileVarTypeIndex(open).moduleScope;
+            ScopeTypeIndexService.programScopeByTokens.set(open, scope);
+            return scope;
+        }
+
+        // #933 — a closed program's scope is kept by what it was read from, not by its token
+        // array: the closed-file cache drops that array during a search wider than its cap, and
+        // every request then built the scope again from a fresh tokenize of the program.
+        const key = TokenCache.canonicalKey(programFileUri);
+        const kept = this.keptProgramScopes();
+        const entry = kept.get(key);
+        if (entry) {
+            // Thousands of modules share a handful of programs: a caller scanning many files
+            // passes one set for the request, and each program is then stat-ed once in it (#315).
+            if (datesChecked?.has(key)) return entry.scope;
+            if (this.tokenCache.closedFileUnchanged(programFileUri, entry.dates)) {
+                datesChecked?.add(key);
+                return entry.scope;
+            }
+            kept.delete(key);
+        }
         const tokens = this.getTokensForUri(programFileUri);
         if (!tokens || tokens.length === 0) return new Map();
-        // #550 — one module-scope index per program TOKEN ARRAY. The closed-file cache
-        // hands back the same array until the file changes on disk, so keying on it is
-        // mtime-correct for free; without this a scan over 71 modules of 17 programs
-        // rebuilt the index 71 times over the biggest files in the solution.
-        const cached = ScopeTypeIndexService.programScopeByTokens.get(tokens);
-        if (cached) return cached;
         const scope = this.buildFileVarTypeIndex(tokens).moduleScope;
-        ScopeTypeIndexService.programScopeByTokens.set(tokens, scope);
+        const dates = this.tokenCache.closedFileDates(programFileUri);
+        if (dates) {
+            kept.set(key, { scope, dates });
+            datesChecked?.add(key);
+        }
         return scope;
     }
     private static readonly programScopeByTokens = new WeakMap<Token[], Map<string, string>>();
+
+    /**
+     * #933 — the scopes of closed programs, by canonical file key, each with the dates its tokens
+     * were read at. One entry per program file. An entry goes when the token cache clears that
+     * file (a watched-file change, an edit, a close) or everything (an encoding change), and all
+     * go when the file graph is built again or reset, which is what a change of solution does.
+     */
+    private static readonly keptScopesByCache = new WeakMap<TokenCache, {
+        scopes: Map<string, { scope: Map<string, string>; dates: ClosedFileDates }>;
+        graphBuild: Date | undefined;
+    }>();
+    private keptProgramScopes(): Map<string, { scope: Map<string, string>; dates: ClosedFileDates }> {
+        let store = ScopeTypeIndexService.keptScopesByCache.get(this.tokenCache);
+        if (!store) {
+            const created = { scopes: new Map<string, { scope: Map<string, string>; dates: ClosedFileDates }>(), graphBuild: undefined as Date | undefined };
+            ScopeTypeIndexService.keptScopesByCache.set(this.tokenCache, created);
+            this.tokenCache.onTokensCleared(clearedKey => {
+                if (clearedKey === undefined) created.scopes.clear(); else created.scopes.delete(clearedKey);
+            });
+            store = created;
+        }
+        // Each build of the graph has its own start time, and a reset has none.
+        const graphBuild = FileRelationshipGraph.getInstance().buildStartTime;
+        if (store.graphBuild !== graphBuild) {
+            store.scopes.clear();
+            store.graphBuild = graphBuild;
+        }
+        return store.scopes;
+    }
 
     /**
      * Tier 6 entry point — resolve the PROGRAM file for the cursor's MEMBER (via FRG)
@@ -414,15 +469,19 @@ export class ScopeTypeIndexService {
      * A module headed by an INCLUDEd shim (`INCLUDE('member.clw')` in place of its own
      * MEMBER) belongs to the shim's program (#867). Null when the file has no program and is
      * not one itself.
+     *
+     * `datesChecked` (#933): one set for the whole of a request that scans many files. A closed
+     * program whose dates were checked once in it is not stat-ed again for the next file. Without
+     * it every call checks.
      */
-    public loadGlobalScopeForFileUri(fileUri: string): Map<string, string> | null {
+    public loadGlobalScopeForFileUri(fileUri: string, datesChecked?: Set<string>): Map<string, string> | null {
         const graph = FileRelationshipGraph.getInstance();
         if (!graph.isBuilt) return null;
         const fsPath = decodeURIComponent(fileUri.replace(/^file:\/\/\//i, '')).replace(/\//g, '\\');
         const programFsPath = graph.getModuleProgram(fsPath);
         if (programFsPath) {
             const programUri = 'file:///' + programFsPath.replace(/\\/g, '/');
-            if (programUri.toLowerCase() !== fileUri.toLowerCase()) return this.loadGlobalScopeFromProgramFile(programUri);
+            if (programUri.toLowerCase() !== fileUri.toLowerCase()) return this.loadGlobalScopeFromProgramFile(programUri, datesChecked);
         }
         if (programFsPath || graph.getMemberFiles(fsPath).length > 0) {
             // The file IS a program (self-MEMBER, or others MEMBER it): its own module scope.

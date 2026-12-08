@@ -3,6 +3,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { TextDocument } from 'vscode-languageserver-textdocument';
 import { TokenCache } from '../TokenCache';
+import { FileRelationshipGraph } from '../FileRelationshipGraph';
 import { ReferencesProvider } from '../providers/ReferencesProvider';
 import { ScopeTypeIndexService } from '../services/ScopeTypeIndexService';
 import { setServerInitialized } from '../serverState';
@@ -195,5 +196,37 @@ suite('#933 — a program\'s global scope is kept by file date', () => {
         TokenCache.getInstance().clearAllTokens(); // an encoding change
         scanModules(service);
         assert.strictEqual(builds.count(), 5, 'both again');
+    });
+
+    test('a file graph built again, as for another solution, drops every kept scope', async () => {
+        const service = new ScopeTypeIndexService(TokenCache.getInstance());
+        scanModules(service);
+        assert.strictEqual(builds.count(), 2);
+        await FileRelationshipGraph.getInstance().buildInBackground(
+            Object.keys(SOURCES).filter(f => f.endsWith('.clw')).map(f => path.join(root, f)));
+        scanModules(service);
+        assert.strictEqual(builds.count(), 4);
+    });
+
+    test('one request checks a kept program\'s dates once, however many of its modules ask', () => {
+        scanModules(new ScopeTypeIndexService(TokenCache.getInstance()));
+        const nodeFs = require('fs') as { statSync: (...args: unknown[]) => unknown };
+        const statSync = nodeFs.statSync;
+        let programStats = 0;
+        nodeFs.statSync = (...args: unknown[]) => {
+            if (String(args[0]).toLowerCase().endsWith('app.clw')) programStats++;
+            return statSync(...args);
+        };
+        try {
+            const service = new ScopeTypeIndexService(TokenCache.getInstance());
+            const checkedInRequest = new Set<string>();
+            for (const file of APP_MODULES) assert.strictEqual(service.loadGlobalScopeForFileUri(uriOf(file), checkedInRequest)?.get('helper'), 'Worker');
+            assert.strictEqual(programStats, 1, 'three modules, one stat of their program');
+            for (const file of APP_MODULES) service.loadGlobalScopeForFileUri(uriOf(file));
+            assert.strictEqual(programStats, 4, 'with no request to share, every call checks');
+        } finally {
+            nodeFs.statSync = statSync;
+        }
+        assert.strictEqual(builds.count(), 2, 'and none of it built a scope again');
     });
 });

@@ -35,6 +35,12 @@ interface CachedTokenData {
     uri: string;
 }
 
+/** When a closed file was read: its own date, and the dates of the files its COMPILE/OMIT decisions were read from. */
+export interface ClosedFileDates {
+    mtimeMs: number;
+    conditionalDeps?: Map<string, number>;
+}
+
 /**
  * TokenCache provides a centralized caching mechanism for document tokens
  * with line-based incremental updates for optimal performance.
@@ -80,12 +86,41 @@ export class TokenCache {
      * differences collapse to one key. Falls back to lowercased raw input on a
      * malformed escape (same discipline as canonicalLocationKey / #196).
      */
-    private static canonicalKey(uri: string): string {
+    public static canonicalKey(uri: string): string {
         try {
             return decodeURIComponent(uri).toLowerCase();
         } catch {
             return uri.toLowerCase();
         }
+    }
+
+    /**
+     * The one test of whether what was read from a closed file still holds: the file has the date
+     * it was read at, and so has every file its COMPILE/OMIT decisions were read from (#807).
+     */
+    private static sameDates(read: ClosedFileDates, mtimeMs: number): boolean {
+        return read.mtimeMs === mtimeMs && dependenciesUnchanged(read.conditionalDeps);
+    }
+
+    /** #933 — the dates the closed-file tokens of `uri` were read at; undefined when none are held. */
+    public closedFileDates(uri: string): ClosedFileDates | undefined {
+        const cached = this.closedFileCache.get(TokenCache.canonicalKey(uri));
+        return cached && { mtimeMs: cached.mtimeMs, conditionalDeps: cached.conditionalDeps };
+    }
+
+    /**
+     * #933 — whether something derived from the closed-file tokens of `uri` when they had the dates
+     * `read` is still what a fresh read would give. One stat of the file and one of each dependency.
+     */
+    public closedFileUnchanged(uri: string, read: ClosedFileDates): boolean {
+        const filePath = decodeURIComponent(uri.replace(/^file:\/\/\//, '')).replace(/\//g, '\\');
+        try { return TokenCache.sameDates(read, fs.statSync(filePath).mtimeMs); } catch { return false; }
+    }
+
+    /** #933 — called with a file's canonical key when its tokens are cleared, with none when all are. */
+    private readonly clearedListeners: Array<(canonicalKey?: string) => void> = [];
+    public onTokensCleared(listener: (canonicalKey?: string) => void): void {
+        this.clearedListeners.push(listener);
     }
 
     private constructor() {
@@ -371,7 +406,7 @@ export class TokenCache {
         // same file share one entry instead of tokenizing twice into divergence.
         const key = TokenCache.canonicalKey(uri);
         const cached = this.closedFileCache.get(key);
-        if (cached && cached.mtimeMs === mtimeMs && dependenciesUnchanged(cached.conditionalDeps)) { // #807
+        if (cached && TokenCache.sameDates(cached, mtimeMs)) { // #807
             // LRU touch: re-insert so this entry becomes newest.
             this.closedFileCache.delete(key);
             this.closedFileCache.set(key, cached);
@@ -418,6 +453,7 @@ export class TokenCache {
         const key = TokenCache.canonicalKey(uri);
         this.cache.delete(key);
         this.closedFileCache.delete(key); // #188
+        for (const listener of this.clearedListeners) listener(key);
     }
 
     /**
@@ -427,6 +463,7 @@ export class TokenCache {
         logger.info(`🗑️ Clearing all tokens`);
         this.cache.clear();
         this.closedFileCache.clear(); // #188
+        for (const listener of this.clearedListeners) listener();
     }
 
     /**
