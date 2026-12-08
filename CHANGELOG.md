@@ -59,6 +59,7 @@ All notable changes to the Clarion Extension are documented here.
 - **A repeated Find All References on a class member is faster in a solution with several programs.** The search, and a Rename, no longer works out each program's global data again on every request, only when a program's source has changed: about a seventh faster on a repeat. Results are unchanged. [#933](https://github.com/msarson/Clarion-Extension/issues/933)
 - **Find All References on an interface method or an `IMPLEMENTS` name is much faster in a large solution.** The search now reads only the files that mention the name, instead of every source file in the solution. Results are unchanged. [#934](https://github.com/msarson/Clarion-Extension/issues/934)
 - **Find All References no longer keeps the files it checks as if they were open in the editor.** Files that are not open are read through the bounded, date-checked cache instead, so memory grows far less with each wide search. Results are unchanged. [#935](https://github.com/msarson/Clarion-Extension/issues/935)
+- **Find All References and Rename on a class member are about twice as fast in a large solution.** In each file that is not open, the search now reads only the declarations and the lines that mention the name. Results are unchanged. [#936](https://github.com/msarson/Clarion-Extension/issues/936)
 
 ---
 
