@@ -1478,7 +1478,7 @@ export class ReferencesProvider {
         const scopeByFile = new Map<string, Map<string, string> | undefined>();
         // #933 — the programs whose dates this request has checked: one stat each, not one per module.
         const programDatesChecked = new Set<string>();
-        // #936 — how each scanned file was read: `sparse`, or the reason it was read in full.
+        // #936 — how each scanned file was read: `sparse`, `open`, `cached`, or `full_<reason>`.
         const scanReads: Record<string, number> = {};
         for (const fileUri of filesToSearchDeduped) {
             if (await this.yieldIfNeeded(ycMember++, token)) return null;
@@ -1499,13 +1499,16 @@ export class ReferencesProvider {
                 locations.push(...kept);
             }
         }
-        // #936: scan_sparse + scan_full = scan_files; each scan_full_<reason> is a part of scan_full.
-        const sparseReads = scanReads.sparse ?? 0;
+        // #936: how the scanned files were read. scan_sparse + scan_open + scan_cached + scan_full
+        // = scan_files; each scan_full_<reason> is a part of scan_full, the files read from disk
+        // and tokenized whole.
+        const sparseReads = scanReads.sparse ?? 0, openReads = scanReads.open ?? 0, cachedReads = scanReads.cached ?? 0;
         const fullReads: Record<string, number> = {};
-        for (const [how, count] of Object.entries(scanReads)) if (how !== 'sparse') fullReads[`scan_full_${how}`] = count;
+        for (const [how, count] of Object.entries(scanReads)) if (how.startsWith('full_')) fullReads[`scan_${how}`] = count;
         this.trace({
             scan_files: scanCount, scan_pruned: prunedCount, scan_ms: Date.now() - scanStart, index_built: String(refIdx.isBuilt),
-            scan_sparse: sparseReads, scan_full: scanCount - sparseReads, ...fullReads,
+            scan_sparse: sparseReads, scan_open: openReads, scan_cached: cachedReads,
+            scan_full: scanCount - sparseReads - openReads - cachedReads, ...fullReads,
         });
 
         // Optionally strip the declaration itself
@@ -2769,7 +2772,7 @@ export class ReferencesProvider {
         let tokens: Token[];
         if (nameSearchReads) {
             const read = this.tokenCache.getTokensForNameSearch(fileUri, memberName);
-            const how = read.read === 'full' ? read.reason ?? 'full' : read.read;
+            const how = read.read === 'full' ? `full_${read.reason ?? 'unknown'}` : read.read;
             nameSearchReads[how] = (nameSearchReads[how] ?? 0) + 1;
             tokens = read.tokens;
         } else {

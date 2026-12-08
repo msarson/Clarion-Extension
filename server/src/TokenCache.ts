@@ -488,6 +488,11 @@ export class TokenCache {
      * not a plain identifier, when no line can be passed over, and when the sparse tokens
      * cannot stand for the full ones (SparseLines.sparseReadFails, and a structure left open
      * where code begins).
+     *
+     * Cost of a fallback: one found from the plan (nothing to pass over, a name after a leading
+     * dot) pays the read and the plan and then a full read; one found after the sparse tokenize
+     * pays the read, the plan and the sparse tokenize and then a full read. The full read is
+     * getTokensForClosedFile's own: it stats and reads the file a second time.
      */
     public getTokensForNameSearch(uri: string, name: string): NameSearchRead {
         const open = this.getTokensByUri(uri);

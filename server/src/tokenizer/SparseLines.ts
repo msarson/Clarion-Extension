@@ -52,14 +52,18 @@ export function isPlainName(name: string): boolean {
  * the one other character that lower-cases to an ASCII letter.
  */
 function nameTest(name: string): RegExp {
+    // One search asks for the same name in every file it reads: the last test is kept.
+    if (lastNameTest && lastNameTest.name === name) return lastNameTest.test;
     let source = '';
     for (const ch of name) {
         const lower = ch.toLowerCase(), upper = ch.toUpperCase();
         if (lower === upper) source += ch; // a digit, `_` or `:`
         else source += lower === 'k' ? '[kK\\u212A]' : `[${lower}${upper}]`;
     }
-    return new RegExp(source);
+    lastNameTest = { name, test: new RegExp(source) };
+    return lastNameTest.test;
 }
+let lastNameTest: { name: string; test: RegExp } | undefined;
 
 /** The plan for a search for `name` (a plain name, see isPlainName) in a file of these lines. */
 export function planSparseLines(lines: string[], name: string): SparsePlan {
