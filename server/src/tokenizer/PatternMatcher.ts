@@ -5,8 +5,24 @@
 import { TokenType } from './TokenTypes';
 import { tokenPatterns, STRUCTURE_PATTERNS, orderedTokenTypes } from './TokenPatterns';
 
+/**
+ * #932 — the tokenizer tries a pattern on the rest of the line and accepts a match only at
+ * index 0. Left free, a pattern that does not match there searches the whole remainder
+ * before it fails. The anchored copy fails at once and answers the same otherwise: the
+ * engine tries index 0 first, so "the leftmost match is at 0" and "matches when anchored
+ * at 0" accept the same text with the same groups. The non-capturing wrapper keeps a
+ * top-level alternation together and the group numbers as they were.
+ *
+ * A sticky pattern on the whole line would not be the same: lookbehind, `^` and a leading
+ * `\b` would see the text before the position, which the slice hides from them today.
+ */
+function anchored(pattern: RegExp): RegExp {
+    return new RegExp(`^(?:${pattern.source})`, pattern.flags);
+}
+
 export class PatternMatcher {
     private static compiledPatterns: Map<TokenType, RegExp> | null = null;
+    private static structurePatterns: Record<string, RegExp> | null = null;
     private static orderedTypes: TokenType[] | null = null;
     private static patternsByCharClass: Map<string, TokenType[]> | null = null;
 
@@ -25,13 +41,20 @@ export class PatternMatcher {
         // This ensures consistency between pattern order definitions
         PatternMatcher.orderedTypes = orderedTokenTypes;
         
+        // Anchored COPIES: the definitions keep their source, which AttributeKeywords reads
+        // the attribute and data type keyword lists from.
         for (const type of PatternMatcher.orderedTypes) {
             const pattern = tokenPatterns[type];
             if (pattern) {
-                PatternMatcher.compiledPatterns.set(type, pattern);
+                PatternMatcher.compiledPatterns.set(type, anchored(pattern));
             }
         }
-        
+
+        PatternMatcher.structurePatterns = {};
+        for (const [name, pattern] of Object.entries(STRUCTURE_PATTERNS)) {
+            PatternMatcher.structurePatterns[name] = anchored(pattern);
+        }
+
         // 🚀 PERFORMANCE: Build pattern groups by character class
         // This allows us to skip entire groups of patterns based on first character
         const charClassGroups: Record<string, TokenType[]> = {
@@ -112,6 +135,17 @@ export class PatternMatcher {
             PatternMatcher.initializePatterns();
         }
         return PatternMatcher.compiledPatterns!;
+    }
+
+    /**
+     * The structure patterns the tokenizer loop executes: STRUCTURE_PATTERNS, anchored,
+     * in the same order.
+     */
+    public static getStructurePatterns(): Record<string, RegExp> {
+        if (!PatternMatcher.structurePatterns) {
+            PatternMatcher.initializePatterns();
+        }
+        return PatternMatcher.structurePatterns!;
     }
 
     /**

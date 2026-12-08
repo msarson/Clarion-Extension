@@ -3,7 +3,6 @@ import LoggerManager from './logger';
 import { TokenType, Token } from './tokenizer/TokenTypes';
 import { PatternMatcher } from './tokenizer/PatternMatcher';
 import { StructureProcessor } from './tokenizer/StructureProcessor';
-import { STRUCTURE_PATTERNS } from './tokenizer/TokenPatterns';
 import { ProcedureParameterParser } from './tokenizer/ProcedureParameterParser';
 import { DeclaredValueParser } from './tokenizer/DeclaredValueParser';
 
@@ -379,6 +378,7 @@ export class ClarionTokenizer {
     /** ✅ Step 1: Tokenize all lines */
     private tokenizeLines(lines: string[]): void {
         const patterns = PatternMatcher.getCompiledPatterns();
+        const structurePatterns = PatternMatcher.getStructurePatterns();
         const types = PatternMatcher.getOrderedTypes();
         
         // 🔬 PROFILING: Track time spent per pattern type
@@ -574,7 +574,7 @@ export class ClarionTokenizer {
                         }
                         
                         // Test each structure pattern individually
-                        for (const [structName, structPattern] of Object.entries(STRUCTURE_PATTERNS)) {
+                        for (const [structName, structPattern] of Object.entries(structurePatterns)) {
                             const testStart = TOKENIZER_TRACE ? performance.now() : 0;
                             const match = structPattern.exec(substring);
                             if (TOKENIZER_TRACE) {
