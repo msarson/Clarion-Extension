@@ -50,6 +50,11 @@ interface IncludeCache {
  * document, or one made of an open file's text) is a new object when the text is. Kept in a
  * WeakMap, the list holds no document and no text alive, and goes when the document does: a
  * closed file's text lives no longer than the closed-file cache keeps it.
+ *
+ * The invariant this rests on: no document's text changes under the same object and version.
+ * TokenCache makes a new entry, and so a new document, whenever it reads a closed file again;
+ * an open file is handed out as a new document each ask; and nothing in the server calls
+ * TextDocument.update on a document it holds.
  */
 interface DocumentIncludes {
     includes: IncludeStatement[];

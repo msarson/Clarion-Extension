@@ -348,6 +348,40 @@ suite('The remaining lookups into a closed file leave it out of the open-documen
         assert.deepStrictEqual([...kept.keys()].filter(key => !key.startsWith('path:')), []);
     });
 
+    test('a document\'s INCLUDE list is parsed once for the document at a version, again at another version, again after a clear', async () => {
+        const doc = open('modone.clw');
+        const verifier = IncludeVerifier.getInstance() as unknown as {
+            parseIncludes: (document: TextDocument) => Promise<unknown[]>;
+            getIncludesForFile: (document: TextDocument) => Promise<unknown[]>;
+            clearCache: () => void;
+        };
+        const parse = verifier.parseIncludes;
+        let parses = 0;
+        verifier.parseIncludes = function (this: unknown, document: TextDocument) {
+            if (document === doc) parses++;
+            return parse.call(this, document);
+        };
+        try {
+            const first = await verifier.getIncludesForFile(doc);
+            assert.strictEqual(await verifier.getIncludesForFile(doc), first, 'the same list is answered');
+            assert.strictEqual(parses, 1, 'the same document at the same version is parsed once');
+
+            // The same object with another version: the list held is of a text it no longer has.
+            TextDocument.update(doc, [{ text: doc.getText() }], doc.version + 1);
+            await verifier.getIncludesForFile(doc);
+            assert.strictEqual(parses, 2, 'a new version is parsed again');
+            await verifier.getIncludesForFile(doc);
+            assert.strictEqual(parses, 2, 'and once only');
+
+            verifier.clearCache();
+            await verifier.getIncludesForFile(doc);
+            assert.strictEqual(parses, 3, 'a full clear drops the lists kept against documents');
+        } finally {
+            // The stub shadows the method on the instance; removing it gives the method back.
+            delete (verifier as { parseIncludes?: unknown }).parseIncludes;
+        }
+    });
+
     test('signature help for a procedure of the PROGRAM\'s MAP: the same signature, nothing registered', async () => {
         const doc = open('modone.clw');
         const labels = await signatures(doc);
