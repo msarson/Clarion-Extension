@@ -458,14 +458,14 @@ suite('#936 - a member search reads a closed module sparsely: the answer is the 
                 '  CODE',                                      // 5
                 '  x# = 1',                                    // 6
                 '  x# = SELF |',                               // 7
-                '    .Hits',                                   // 8   what the member hangs off is on the line above
+                '    .Hits',                                   // 8   a hit (#940): what the member hangs off is on the line above
                 '  y# = 2',                                    // 9
                 '  SELF.Hits = 3',                             // 10  a hit
                 '  y# = 4',                                    // 11
             ),
         };
-        // The full read does not count line 8 (a known answer of today's search, not this test's subject).
-        await sameAnswer(files, FROM_HITS, ['meter.inc:1', 'mod.clw:10'], { 'mod.clw': 'full:leading_dot' });
+        // Line 8 is a reference (#940), found in the full read this shape asks for.
+        await sameAnswer(files, FROM_HITS, ['meter.inc:1', 'mod.clw:8', 'mod.clw:10'], { 'mod.clw': 'full:leading_dot' });
     });
 
     test('a last line that gives no token: the module is read in full', async () => {
