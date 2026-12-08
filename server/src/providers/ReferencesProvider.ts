@@ -823,6 +823,8 @@ export class ReferencesProvider {
         // skipped altogether. The implementing classes and the calls through a reference are
         // looked for only where the interface's name is as well: both are found from an
         // IMPLEMENTS or an &Interface in the same file.
+        // The cursor's file is never skipped: it is searched as the editor holds it, and the
+        // index's answer for it can be the one for the file on disk, without an unsaved edit.
         await ReferenceCountIndex.getInstance().verifyFilesFresh(filesToSearch);
         const mayHoldMethod = this.nameIndexProbe(methodName);
         const mayHoldInterface = this.nameIndexProbe(ifaceName);
@@ -831,9 +833,10 @@ export class ReferencesProvider {
         let ycIfacePrune = 0;
         for (const fileUri of filesToSearch) {
             if (await this.yieldIfNeeded(ycIfacePrune++, token)) return null;
-            if (!mayHoldMethod(fileUri)) continue;
+            const isCursorFile = fileUri === document.uri;
+            if (!isCursorFile && !mayHoldMethod(fileUri)) continue;
             methodFiles.push(fileUri);
-            if (mayHoldInterface(fileUri)) interfaceFiles.add(fileUri);
+            if (isCursorFile || mayHoldInterface(fileUri)) interfaceFiles.add(fileUri);
         }
 
         // Pre-build set of class names that implement this interface, per-file (keyed by fileUri)
@@ -982,14 +985,15 @@ export class ReferencesProvider {
             filesToSearch.map(f => `  ${path.basename(decodeURIComponent(f))}`).join('\n'));
 
         // #934 — the interface's own line and every IMPLEMENTS of it name the interface, so a
-        // file the name index knows to be without that name is not read.
+        // file the name index knows to be without that name is not read. The cursor's file is
+        // always read: the index may be answering for its copy on disk.
         await ReferenceCountIndex.getInstance().verifyFilesFresh(filesToSearch);
         const mayHoldInterface = this.nameIndexProbe(ifaceName);
 
         let ycImpl = 0;
         for (const fileUri of filesToSearch) {
             if (await this.yieldIfNeeded(ycImpl++, token)) return null;
-            if (!mayHoldInterface(fileUri)) continue;
+            if (fileUri !== document.uri && !mayHoldInterface(fileUri)) continue;
             const fileTokens = this.getTokensForUri(fileUri);
             if (!fileTokens || fileTokens.length === 0) continue;
 
