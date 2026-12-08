@@ -139,13 +139,82 @@ suite('Reads of a closed file\'s text by hover and navigation (#937)', () => {
         assert.deepStrictEqual(reads, ['prog.clw']);
     });
 
-    test('a file the editor has open is never read from disk', async () => {
+    test('the cache counts its hits, its misses, its reloads and the files it read', async () => {
+        const cache = TokenCache.getInstance();
+        cache.resetClosedFileStats();
+        await lookEverywhere();
+        const first = cache.closedFileStats();
+        assert.ok(first.misses >= 5, `a miss for each closed file, got ${first.misses}`);
+        assert.ok(first.textReads >= first.misses, 'each miss read a file');
+        assert.strictEqual(first.dateReloads, 0);
+        assert.strictEqual(first.evictions, 0);
+        assert.ok(first.entriesWithText >= 5 && first.entriesWithText <= first.entries);
+
+        await lookEverywhere();
+        const second = cache.closedFileStats();
+        assert.ok(second.hits > first.hits, 'the second round is answered from the cache');
+        assert.strictEqual(second.misses, first.misses);
+        assert.strictEqual(second.textReads, first.textReads, 'and reads no file');
+
         const progPath = path.join(root, 'prog.clw');
+        const later = Date.now() / 1000 + 120;
+        fs.utimesSync(progPath, later, later);
+        await new DefinitionProvider().provideDefinition(doc, positionOf('Second(1)', 'Second'));
+        const third = cache.closedFileStats();
+        assert.strictEqual(third.dateReloads, 1);
+        assert.strictEqual(third.textReads, second.textReads + 1);
+        assert.strictEqual(third.misses, second.misses);
+    });
+
+    // The document of a file the editor has open. A reader of a card's lines (a signature, a
+    // comment above a declaration) reads the saved file whether or not it is open, as it did
+    // before: that is not this call.
+    test('the document of a file the editor has open is the editor\'s text, and the file is not read', () => {
+        const cache = TokenCache.getInstance();
+        const progUri = `file:///${path.join(root, 'prog.clw').replace(/\\/g, '/')}`;
         const buffer = SOURCES['prog.clw'].map(l => l === 'GlobalCount  LONG' ? 'GlobalCount  BYTE' : l).join('\r\n');
-        TokenCache.getInstance().getTokens(TextDocument.create(`file:///${progPath.replace(/\\/g, '/')}`, 'clarion', 2, buffer));
+        const open = cache.getTokens(TextDocument.create(progUri, 'clarion', 2, buffer));
+        cache.resetClosedFileStats();
         reads.length = 0;
-        await lookEverywhere();
-        await lookEverywhere();
-        assert.ok(!reads.includes('prog.clw'), `prog.clw read ${reads.filter(f => f === 'prog.clw').length} times`);
+
+        const first = cache.closedFileDocumentFor(progUri);
+        const second = cache.closedFileDocumentFor(progUri);
+        assert.strictEqual(first?.getText(), buffer);
+        assert.strictEqual(second?.getText(), buffer);
+        assert.strictEqual(cache.getTokens(first!), open, 'its tokens are the editor\'s');
+        assert.deepStrictEqual(reads, []);
+        assert.strictEqual(cache.closedFileStats().textReads, 0);
+    });
+
+    test('the document of a closed file is read once, and a reader of its lines is given that text', () => {
+        const cache = TokenCache.getInstance();
+        const helperPath = path.join(root, 'helper.clw');
+        const helperUri = `file:///${helperPath.replace(/\\/g, '/')}`;
+        cache.clearTokens(helperUri);
+        reads.length = 0;
+
+        const document = cache.closedFileDocumentFor(helperUri);
+        assert.strictEqual(document?.getText(), fs.readFileSync(helperPath, 'utf8'));
+        reads.length = 0;
+        assert.strictEqual(cache.closedFileDocumentFor(helperUri), document, 'the same document while the file holds');
+        assert.strictEqual(cache.diskText(helperPath), document!.getText());
+        assert.deepStrictEqual(reads, []);
+
+        assert.strictEqual(cache.closedFileDocumentFor(`file:///${path.join(root, 'nothere.clw').replace(/\\/g, '/')}`), null);
+        assert.throws(() => cache.diskText(path.join(root, 'nothere.clw')));
+    });
+
+    test('tokens read without their structure keep no text', () => {
+        const cache = TokenCache.getInstance();
+        const helperPath = path.join(root, 'helper.clw');
+        const helperUri = `file:///${helperPath.replace(/\\/g, '/')}`;
+        cache.clearAllTokens();
+        cache.resetClosedFileStats();
+        assert.ok(cache.getTokensForClosedFile(helperUri).length > 0);
+        assert.ok(cache.getTokensForNameSearch(`file:///${path.join(root, 'modtwo.clw').replace(/\\/g, '/')}`, 'Second').tokens.length > 0);
+        assert.strictEqual(cache.closedFileStats().entriesWithText, 0);
+        reads.length = 0;
+        cache.diskText(helperPath);
+        assert.deepStrictEqual(reads, ['helper.clw'], 'a reader of its lines reads the file');
     });
 });
