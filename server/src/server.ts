@@ -49,6 +49,7 @@ import { readUnopenedSource } from './utils/RestoredTabSource'; // #696
 
 import { ClarionDocumentSymbolProvider } from './providers/ClarionDocumentSymbolProvider';
 import { ClarionSemanticTokensProvider } from './providers/ClarionSemanticTokensProvider';
+import { documentSymbolsOfClosedFile } from './utils/ClosedFileSymbols';
 
 import { Token } from './ClarionTokenizer';
 import { TokenCache } from './TokenCache';
@@ -3331,7 +3332,7 @@ connection.onRequest('clarion/getIncludedRedirectionFiles', (params: { projectPa
     return [];
 });
 connection.onRequest('clarion/documentSymbols', async (params: { uri: string }) => {
-    let document = documents.get(params.uri);
+    const document = documents.get(params.uri);
 
     if (!document) {
         logger.warn(`⚠️ Document not open, attempting to locate on disk: ${params.uri}`);
@@ -3345,9 +3346,9 @@ connection.onRequest('clarion/documentSymbols', async (params: { uri: string }) 
                 const result = await solutionManager.findFileWithExtension(fileName, fromFsPath);
 
                 if (result.path && fs.existsSync(result.path)) {
-                    const fileContent = readSourceText(result.path);
-                    document = TextDocument.create(params.uri, 'clarion', 1, fileContent);
-                    logger.info(`✅ Successfully loaded file from disk: ${result.path} (source: ${result.source})`);
+                    const symbols = documentSymbolsOfClosedFile(params.uri, result.path, clarionDocumentSymbolProvider, tokenCache);
+                    logger.info(`✅ [Server] Returning ${symbols.length} symbols of ${result.path}, not open (source: ${result.source})`);
+                    return symbols;
                 } else {
                     logger.warn(`⚠️ Could not find file on disk: ${fileName}`);
                     return [];
@@ -3363,17 +3364,15 @@ connection.onRequest('clarion/documentSymbols', async (params: { uri: string }) 
     }
 
     logger.info(`📜 [Server] Handling documentSymbols request for ${params.uri}`);
-    // #297 S5: open documents answer from the version-keyed cache (disk-loaded fallbacks
-    // above have no live version to key on, so they compute fresh).
-    if (documents.get(params.uri) && symbolCacheVersions.get(params.uri) === document.version && symbolCache.has(params.uri)) {
+    // #297 S5: open documents answer from the version-keyed cache (a file that is not open
+    // was answered above; it has no live version to key on, so it is computed each time).
+    if (symbolCacheVersions.get(params.uri) === document.version && symbolCache.has(params.uri)) {
         return symbolCache.get(params.uri)!;
     }
     const tokens = getTokens(document);
     const symbols = clarionDocumentSymbolProvider.provideDocumentSymbols(tokens, params.uri, document);
-    if (documents.get(params.uri)) {
-        symbolCache.set(params.uri, symbols);
-        symbolCacheVersions.set(params.uri, document.version);
-    }
+    symbolCache.set(params.uri, symbols);
+    symbolCacheVersions.set(params.uri, document.version);
     logger.info(`✅ [Server] Returning ${symbols.length} symbols`);
     return symbols;
 });
