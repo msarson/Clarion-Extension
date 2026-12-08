@@ -14,6 +14,8 @@ import { CrossFileResolver } from '../../utils/CrossFileResolver';
 import { getCrossFileEpoch } from '../../utils/crossFileEpoch';
 import { FileRelationshipGraph } from '../../FileRelationshipGraph';
 import { pathToCanonicalUri } from '../../utils/UriUtils';
+import { classifyIncludedPrototypes, includedSectionLines } from '../../utils/ScopeAnalyzer';
+import { fileMayHoldMapStructure, __resetMapStructureAnswersForTest } from '../../utils/MapStructureText';
 
 // #345 phase 4 — cross-pass RVD memos (see the per-pass → module-level note
 // inside validateDiscardedReturnValues). Keys carry (docUri, docVersion);
@@ -143,6 +145,7 @@ export function __resetRvdMemosForTest(): void {
     rvdClassMembersMemo.clear();
     rvdClassMembersFiles.clear();
     rvdDiskSeedAttempted.clear();
+    __resetMapStructureAnswersForTest();
 }
 
 import { makeTimeSlicer } from '../../utils/cooperativeScan';
@@ -386,33 +389,57 @@ export function __setDeclaringFileCapForTest(cap: number | undefined): void {
     declaringFileCap = cap ?? DECLARING_FILE_CAP;
 }
 
+/** #937 — files the last scan passed over on their text, without tokenizing them. */
+let lastCrossFileFilesSkipped = 0;
+
+/** #937 — test hook: how many files the last scan passed over without tokenizing them. */
+export function __lastCrossFileFilesSkippedForTest(): number {
+    return lastCrossFileFilesSkipped;
+}
+
+/** #937 — a file the cross-file pass is to look at, and how it was reached. */
+interface DeclaringFile {
+    /** The file graph's spelling of the path. */
+    path: string;
+    /** Reached by an INCLUDE inside a MAP: MAP content whatever it holds (#593). */
+    inMap: boolean;
+    /** The SECTION that INCLUDE named, if any. */
+    section?: string;
+}
+
 /**
- * #937 — the files that can declare a procedure a plain call in `currentPath` binds to, other
- * than the document itself: its PROGRAM, then what the document and the PROGRAM INCLUDE, in
- * the file graph's INCLUDE edges, nearest first. Graph lookups only; no file is read. A walk
- * that reaches the cap stops there and says so.
+ * #937 — the files `filePath` INCLUDEs, from the file graph's edges, each told apart by the
+ * INCLUDE that names it in `tokens`: inside a MAP of this file or not, and under which SECTION.
+ * With no tokens (a file passed over on its text holds no MAP) every include is outside one.
+ * An edge is matched to its INCLUDE by line, then by file name: the graph is rescanned after
+ * the tokens on an edit, and a line may have moved in between.
  */
-function declaringFilesOf(graph: FileRelationshipGraph, currentPath: string): { files: string[]; capped: boolean } {
-    const key = (p: string) => p.replace(/\\/g, '/').toLowerCase();
-    const seen = new Set<string>([key(currentPath)]);
-    const files: string[] = [];
-    const queue: string[] = [currentPath];
-    const program = graph.getModuleProgram(currentPath);
-    if (program && !seen.has(key(program))) {
-        seen.add(key(program));
-        files.push(program);
-        queue.push(program);
-    }
-    while (queue.length > 0) {
-        for (const edge of graph.getForwardEdges(queue.shift()!)) {
-            if (edge.type !== 'INCLUDE' || seen.has(key(edge.toFile))) continue;
-            if (files.length >= declaringFileCap) return { files, capped: true };
-            seen.add(key(edge.toFile));
-            files.push(edge.toFile);
-            queue.push(edge.toFile);
+function includesOf(graph: FileRelationshipGraph, filePath: string, tokens: Token[] | null): DeclaringFile[] {
+    const edges = graph.getForwardEdges(filePath).filter(e => e.type === 'INCLUDE');
+    if (edges.length === 0) return [];
+    const inMaps: { line: number; file: string; section?: string }[] = [];
+    if (tokens) {
+        const maps = tokens.filter(t => t.type === TokenType.Structure && t.finishesAt !== undefined && t.value.toUpperCase() === 'MAP');
+        if (maps.length > 0) {
+            for (let i = 0; i + 2 < tokens.length; i++) {
+                const t = tokens[i];
+                // The INCLUDEs ScopeAnalyzer.getMapTokensWithIncludes takes for a MAP's own.
+                if (t.inactiveByCondition || t.value.toUpperCase() !== 'INCLUDE') continue;
+                if (tokens[i + 1].value !== '(' || tokens[i + 2].type !== TokenType.String) continue;
+                if (!maps.some(m => t.line > m.line && t.line < m.finishesAt!)) continue;
+                const file = path.basename(tokens[i + 2].value.replace(/^'|'$/g, '').replace(/\\/g, '/')).toLowerCase();
+                const section = tokens[i + 3]?.value === ',' && tokens[i + 4]?.type === TokenType.String
+                    ? tokens[i + 4].value.replace(/^'|'$/g, '')
+                    : undefined;
+                inMaps.push({ line: t.line, file, section });
+            }
         }
     }
-    return { files: files.slice(0, declaringFileCap), capped: files.length > declaringFileCap };
+    return edges.map(edge => {
+        const base = path.basename(edge.toFile.replace(/\\/g, '/')).toLowerCase();
+        const include = inMaps.find(x => x.line === edge.fromLine && x.file === base) ?? inMaps.find(x => x.file === base);
+        return { path: edge.toFile, inMap: include !== undefined, section: include?.section };
+    });
 }
 
 async function validateCrossFilePlainCalls(
@@ -437,69 +464,44 @@ async function validateCrossFilePlainCalls(
     const warnableProcs = new Map<string, string>(); // nameUpper → returnType
     const excluded = new Set<string>();
 
-    // #937 — the files read are the ones that can declare the call: the document's PROGRAM and
-    // what the two INCLUDE, by the file graph (declaringFilesOf). The pass used to scan the files
+    // #937 — the files looked at are the ones that can declare the call: the document's PROGRAM
+    // and what the two INCLUDE, followed through the file graph. The pass used to scan the files
     // the open-document map held that the document could reach (#662), so a call warned only once
     // a hover, a Go to Definition or another check had read its declaring file there, and the
     // warnings of one file changed with what had been looked at. A module of the same PROGRAM is
     // not read: the MAP of a MEMBER module is that module's own.
+    //
+    // Of those files only the ones that can hold a prototype are tokenized:
+    //  - a file a MAP includes is MAP content whatever it holds. Its keyword-less prototypes are
+    //    classified here by the function the MAP walk uses (#593), under the SECTION the INCLUDE
+    //    names, so they warn on the first pass and not only once a hover has marked them;
+    //  - any other file is tokenized only when its text can hold a MAP or a MODULE block
+    //    (MapStructureText). A class header or an equates file is passed over, and the files it
+    //    includes are still followed, from the graph.
+    //
     // With no file graph for this document (no solution, or a graph not built yet) no file is
     // looked for: the scope stays every file the open-document map holds, as before.
+    //
+    // #162 V1 read EVERY unopened project source file here: with file resolution fixed (#293)
+    // that tokenized the whole solution per validated document. This reads within the include
+    // closure of one PROGRAM, capped (DECLARING_FILE_CAP). NOTE (no silent caps): the
+    // "validateDiscardedReturnValues complete" perf line carries crossfile_files_scanned (files
+    // whose tokens were read), crossfile_files_skipped and crossfile_scan_capped.
     const graph = FileRelationshipGraph.getInstance();
     const uriToPath = (u: string) => decodeURIComponent(u.replace(/^file:\/\/\/?/i, '')).replace(/\//g, '\\');
     const currentPath = uriToPath(currentUri);
     const graphKnowsDocument = graph.isKnown(currentPath);
 
-    const filesToScan = new Map<string, { uri: string; fsPath?: string }>();
     lastCrossFileScanCapped = false;
-    if (graphKnowsDocument) {
-        const declaring = declaringFilesOf(graph, currentPath);
-        lastCrossFileScanCapped = declaring.capped;
-        for (const file of declaring.files) {
-            const uri = pathToCanonicalUri(file);
-            filesToScan.set(uri.toLowerCase(), { uri, fsPath: file.replace(/\//g, '\\') });
-        }
-    } else {
-        for (const uri of cache.getAllCachedUris()) {
-            if (uri.toLowerCase() === currentUri.toLowerCase()) continue;
-            filesToScan.set(uri.toLowerCase(), { uri });
-        }
-    }
-
-    // #162 V1 included EVERY unopened project source file here. That was only ever affordable
-    // because the #293 resolution bug capped "every project file" at ~41; with resolution fixed
-    // (~3,016 files) this pass cold-loads and tokenizes the entire solution per validated
-    // document, freezing the server for minutes. REVERTED to cached/open files (pre-#162 scope)
-    // — identical to the behavior users actually observed. #937 reads the include closure of one
-    // PROGRAM instead, capped (DECLARING_FILE_CAP), never the solution. NOTE (no silent caps): the
-    // "validateDiscardedReturnValues complete" perf line carries crossfile_files_scanned and
-    // crossfile_scan_capped so the scope stays visible.
     lastCrossFileFilesScanned = 0;
+    lastCrossFileFilesSkipped = 0;
 
-    // A cold pass tokenizes each closed file it reads: let requests in between files (#297).
-    const timeSlice = makeTimeSlicer();
-    for (const { uri, fsPath } of filesToScan.values()) {
-        await timeSlice();
-        if (isStale?.()) return [];
-        // What the editor holds wins: the open-document map's entry, then the open buffer of a
-        // file whose entry an edit has just cleared (tokenized as an open document, which it is).
-        let otherTokens = cache.getTokensByUri(uri);
-        if (!otherTokens) {
-            const pathFromUri = fsPath ?? decodeURIComponent(uri.replace(/^file:\/\/\/?/i, '')).replace(/\//g, '\\');
-            const liveText = getOpenDocumentContent?.(pathFromUri);
-            if (liveText !== null && liveText !== undefined) {
-                otherTokens = CrossFileResolver.loadExternalFileTokens(cache, uri, pathFromUri, () => liveText)?.tokens ?? null;
-            } else {
-                // #937 — a closed file: the date-checked closed-file cache, which registers nothing.
-                otherTokens = cache.getTokensForClosedFile(uri);
-            }
-        }
-        if (!otherTokens || otherTokens.length === 0) continue;
-        lastCrossFileFilesScanned++;
-
+    /** The prototypes of one file: every MapProcedure token, or those on the lines of `lines`. */
+    const collect = (otherTokens: Token[], lines?: { lo: number; hi: number }): void => {
         for (let i = 0; i < otherTokens.length; i++) {
             const t = otherTokens[i];
             if (t.subType !== TokenType.MapProcedure) continue;
+            if (lines && (t.line <= lines.lo || t.line >= lines.hi)) continue;
 
             const name = (t.label ?? t.value.split('(')[0].trim()).toUpperCase();
             if (!name || excluded.has(name) || localMapNames.has(name)) continue;
@@ -515,6 +517,95 @@ async function validateCrossFilePlainCalls(
             }
             if (!excluded.has(name)) {
                 warnableProcs.set(name, returnType);
+            }
+        }
+    };
+
+    /**
+     * The tokens of a file the editor holds: the open-document map's entry, then the open buffer
+     * of a file whose entry an edit has just cleared (tokenized as an open document, which it
+     * is). Undefined for a file that is not open.
+     */
+    const openTokens = (uri: string, fsPath: string): Token[] | undefined => {
+        const held = cache.getTokensByUri(uri);
+        if (held) return held;
+        const liveText = getOpenDocumentContent?.(fsPath);
+        if (liveText === null || liveText === undefined) return undefined;
+        return CrossFileResolver.loadExternalFileTokens(cache, uri, fsPath, () => liveText)?.tokens ?? [];
+    };
+
+    // A cold pass tokenizes each closed file it reads: let requests in between files (#297).
+    const timeSlice = makeTimeSlicer();
+
+    if (!graphKnowsDocument) {
+        for (const uri of cache.getAllCachedUris()) {
+            if (uri.toLowerCase() === currentUri.toLowerCase()) continue;
+            await timeSlice();
+            if (isStale?.()) return [];
+            const otherTokens = cache.getTokensByUri(uri);
+            if (!otherTokens || otherTokens.length === 0) continue;
+            lastCrossFileFilesScanned++;
+            collect(otherTokens);
+        }
+    } else {
+        const key = (p: string) => p.replace(/\\/g, '/').toLowerCase();
+        const documentKey = key(currentPath);
+        const followed = new Set<string>([documentKey]);   // files whose INCLUDEs are queued
+        const handled = new Set<string>();                  // file, and file + how a MAP included it
+        const tokenized = new Set<string>();                // files whose tokens were read
+        const queue: DeclaringFile[] = [];
+        // The PROGRAM first, then what the document includes, then what those include.
+        const program = graph.getModuleProgram(currentPath);
+        if (program) queue.push({ path: program, inMap: false });
+        queue.push(...includesOf(graph, currentPath, currentTokens));
+
+        while (queue.length > 0) {
+            const file = queue.shift()!;
+            const fileKey = key(file.path);
+            if (fileKey === documentKey) continue;
+            const how = file.inMap ? `${fileKey}|map|${(file.section ?? '').toUpperCase()}` : fileKey;
+            if (handled.has(how)) continue;
+            handled.add(how);
+
+            await timeSlice();
+            if (isStale?.()) return [];
+
+            const uri = pathToCanonicalUri(file.path);
+            const fsPath = file.path.replace(/\//g, '\\');
+            let otherTokens = openTokens(uri, fsPath);
+            if (!otherTokens) {
+                // A closed file. Outside a MAP, its text says whether it is worth tokenizing.
+                if (!file.inMap && fileMayHoldMapStructure(fsPath) === false) {
+                    lastCrossFileFilesSkipped++;
+                    if (!followed.has(fileKey)) {
+                        followed.add(fileKey);
+                        queue.push(...includesOf(graph, file.path, null));
+                    }
+                    continue;
+                }
+                if (!tokenized.has(fileKey) && tokenized.size >= declaringFileCap) {
+                    lastCrossFileScanCapped = true;
+                    break;
+                }
+                // #937 — the date-checked closed-file cache, which registers nothing.
+                otherTokens = cache.getTokensForClosedFile(uri);
+            }
+            if (otherTokens.length === 0) continue;
+            tokenized.add(fileKey);
+            lastCrossFileFilesScanned = tokenized.size;
+
+            if (file.inMap) {
+                // Marks the shared token array, as the MAP walk does: the same marks whichever
+                // of the two reaches the file first, and none added by a second visit.
+                classifyIncludedPrototypes(otherTokens, file.section);
+                const lines = includedSectionLines(otherTokens, file.section);
+                if (lines) collect(otherTokens, file.section ? lines : undefined);
+            } else {
+                collect(otherTokens);
+            }
+            if (!followed.has(fileKey)) {
+                followed.add(fileKey);
+                queue.push(...includesOf(graph, file.path, otherTokens));
             }
         }
     }
@@ -1396,6 +1487,7 @@ export async function validateDiscardedReturnValues(
         dotcall_loop_ms: dotCallMs,
         crossfile_ms: crossFileMs,
         crossfile_files_scanned: lastCrossFileFilesScanned,
+        crossfile_files_skipped: lastCrossFileFilesSkipped,
         crossfile_scan_capped: lastCrossFileScanCapped ? 1 : 0,
         dotcall_sites: dotCallSites,
         enum_classes: rvdClassMembersMemo.size,

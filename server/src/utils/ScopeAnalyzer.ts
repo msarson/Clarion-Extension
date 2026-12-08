@@ -767,29 +767,10 @@ export class ScopeAnalyzer {
  * colon count and prefix length, and re-deriving that here is precisely how this family of bugs
  * keeps being reintroduced.
  */
-function classifyIncludedPrototypes(tokens: Token[], section?: string): void {
-    let lo = -1;
-    let hi = Number.POSITIVE_INFINITY;
-
-    if (section) {
-        const want = section.toUpperCase();
-        for (let i = 0; i < tokens.length; i++) {
-            const t = tokens[i];
-            if (t.type !== TokenType.Directive || t.value.toUpperCase() !== 'SECTION') continue;
-            // The section name is the string literal on the SECTION line, however the parens
-            // tokenize around it.
-            const nameToken = tokens.slice(i + 1, i + 4).find(x => x.type === TokenType.String && x.line === t.line);
-            if (!nameToken) continue;
-            const name = nameToken.value.replace(/^['"]|['"]$/g, '').toUpperCase();
-            if (lo === -1) {
-                if (name === want) lo = t.line;
-            } else if (t.line > lo) {
-                hi = t.line;
-                break;
-            }
-        }
-        if (lo === -1) return;   // the include names a section this file does not have
-    }
+export function classifyIncludedPrototypes(tokens: Token[], section?: string): void {
+    const range = includedSectionLines(tokens, section);
+    if (!range) return;   // the include names a section this file does not have
+    const { lo, hi } = range;
 
     let depth = 0;
     for (let i = 0; i < tokens.length; i++) {
@@ -819,4 +800,35 @@ function classifyIncludedPrototypes(tokens: Token[], section?: string): void {
         token.subType = TokenType.MapProcedure;
         token.label = prefixed.name;
     }
+}
+
+/**
+ * The lines of an INCLUDEd file that `INCLUDE('file','section')` brings in, as the open interval
+ * (lo, hi): the whole file with no section, the lines after the SECTION line of that name up to
+ * the next SECTION line, and null when the file has no section of that name (#593).
+ */
+export function includedSectionLines(tokens: Token[], section?: string): { lo: number; hi: number } | null {
+    let lo = -1;
+    let hi = Number.POSITIVE_INFINITY;
+
+    if (section) {
+        const want = section.toUpperCase();
+        for (let i = 0; i < tokens.length; i++) {
+            const t = tokens[i];
+            if (t.type !== TokenType.Directive || t.value.toUpperCase() !== 'SECTION') continue;
+            // The section name is the string literal on the SECTION line, however the parens
+            // tokenize around it.
+            const nameToken = tokens.slice(i + 1, i + 4).find(x => x.type === TokenType.String && x.line === t.line);
+            if (!nameToken) continue;
+            const name = nameToken.value.replace(/^['"]|['"]$/g, '').toUpperCase();
+            if (lo === -1) {
+                if (name === want) lo = t.line;
+            } else if (t.line > lo) {
+                hi = t.line;
+                break;
+            }
+        }
+        if (lo === -1) return null;
+    }
+    return { lo, hi };
 }
