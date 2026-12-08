@@ -49,9 +49,6 @@ function moduleSourceDocument(fsPath: string): TextDocument {
     if (text === undefined) throw new Error(`cannot read ${fsPath}`);
     return TokenCache.getInstance().closedFileDocument(uri, text);
 }
-function moduleSourceTokens(fsPath: string): Token[] {
-    return TokenCache.getInstance().getTokens(moduleSourceDocument(fsPath));
-}
 
 const logger = LoggerManager.getLogger("MapProcedureResolver");
 logger.setLevel("error");
@@ -708,6 +705,41 @@ export class MapProcedureResolver {
             startLine: moduleStartLine,
             endLine: moduleEndLine
         };
+    }
+
+    /**
+     * #946 — the body of `procName` among a module's tokens that `declarationSignature` asks
+     * for. Overloads share a name, so the module holds a body for each; the first with the
+     * name is the body of one of them only. A prototype picks the body whose parameter list
+     * is its own; a raw call line (#248) picks by the kinds of its arguments. With one body,
+     * no signature, or no body that matches, the first: the answer there has always been.
+     * `lines` is asked for only when the name has two bodies or more.
+     */
+    private pickBody(procName: string, moduleTokens: Token[], lines: () => string[], declarationSignature?: string): Token | undefined {
+        const nameLower = procName.toLowerCase();
+        const bodies = moduleTokens.filter(t =>
+            t.subType === TokenType.GlobalProcedure && t.label?.toLowerCase() === nameLower);
+        if (bodies.length < 2 || !declarationSignature) return bodies[0];
+
+        const text = lines();
+        const signatures = bodies.map(body => (text[body.line] ?? '').trim());
+        const byCall = this.pickCandidateByCallArgs(procName, declarationSignature, moduleTokens, signatures);
+        if (byCall >= 0) return bodies[byCall];
+
+        if (ProcedureUtils.containsProcedureKeyword(declarationSignature)) {
+            const declParams = ProcedureSignatureUtils.extractParameterTypes(declarationSignature);
+            const match = bodies.find((_body, i) => ProcedureSignatureUtils.parametersMatch(
+                declParams, ProcedureSignatureUtils.extractImplementationParameterTypes(signatures[i], true)));
+            if (match) return match;
+        }
+        return bodies[0];
+    }
+
+    /** pickBody over a module source as the server sees it: the open buffer, else disk (#711). */
+    private bodyInModuleSource(procName: string, fsPath: string, declarationSignature?: string): Token | undefined {
+        const moduleDocument = moduleSourceDocument(fsPath);
+        return this.pickBody(procName, TokenCache.getInstance().getTokens(moduleDocument),
+            () => moduleDocument.getText().split(/\r?\n/), declarationSignature);
     }
 
     /**
@@ -1521,13 +1553,8 @@ export class MapProcedureResolver {
                             const resolved = redirectionParser.findFile(clwFile);
                             if (resolved && resolved.path && fs.existsSync(resolved.path)) {
                                 logger.info(`✅ Resolved CLW file: ${resolved.path}`);
-                                const clwTokens = moduleSourceTokens(resolved.path); // #711 — the open buffer, not disk
-                                
-                                // Find the procedure implementation
-                                const impl = clwTokens.find(t =>
-                                    t.subType === TokenType.GlobalProcedure &&
-                                    t.label?.toLowerCase() === procName.toLowerCase()
-                                );
+                                // #711 — the open buffer, not disk. #946 — the body the prototype asks for.
+                                const impl = this.bodyInModuleSource(procName, resolved.path, declarationSignature);
                                 
                                 if (impl) {
                                     logger.info(`✅ Found implementation in ${path.basename(resolved.path)} at line ${impl.line}`);
@@ -1598,13 +1625,8 @@ export class MapProcedureResolver {
                                     const resolved = redirectionParser.findFile(moduleTokenInMap.referencedFile);
                                     if (resolved && resolved.path && fs.existsSync(resolved.path)) {
                                         logger.info(`✅ Resolved CLW file: ${resolved.path}`);
-                                        const clwTokens = moduleSourceTokens(resolved.path); // #711 — the open buffer, not disk
-                                        
-                                        // Find the procedure implementation
-                                        const impl = clwTokens.find(t =>
-                                            t.subType === TokenType.GlobalProcedure &&
-                                            t.label?.toLowerCase() === procName.toLowerCase()
-                                        );
+                                        // #711 — the open buffer, not disk. #946 — the body the prototype asks for.
+                                        const impl = this.bodyInModuleSource(procName, resolved.path, declarationSignature);
                                         
                                         if (impl) {
                                             logger.info(`✅ Found implementation in ${path.basename(resolved.path)} at line ${impl.line}`);
@@ -1631,7 +1653,8 @@ export class MapProcedureResolver {
             const tokenCache = TokenCache.getInstance();
             const moduleDocument = tokenCache.closedFileDocument(fileUri, content); // #937
             const moduleTokens = tokenCache.getTokens(moduleDocument);
-            
+            const moduleLines = () => content.split(/\r?\n/);
+
             // Find the MAP in this file
             const DocumentStructure = (await import('../DocumentStructure')).DocumentStructure;
             const docStructure = new DocumentStructure(moduleTokens);
@@ -1640,13 +1663,9 @@ export class MapProcedureResolver {
             if (mapBlocks.length === 0) {
                 logger.info(`⚠️ No MAP found in ${path.basename(resolvedPath)}, searching for procedure directly`);
                 // Fallback: search for procedure implementation directly in this file
-                const implementations = moduleTokens.filter(t =>
-                    t.subType === TokenType.GlobalProcedure &&
-                    t.label?.toLowerCase() === procName.toLowerCase()
-                );
+                const impl = this.pickBody(procName, moduleTokens, moduleLines, declarationSignature);
                 
-                if (implementations.length > 0) {
-                    const impl = implementations[0];
+                if (impl) {
                     logger.info(`✅ Found implementation directly in file at line ${impl.line}`);
                     return Location.create(pathToCanonicalUri(resolvedPath), procedureNameRange(impl)); // #251
                 }
@@ -1660,10 +1679,7 @@ export class MapProcedureResolver {
             // INCLUDEs its callout headers). The expansion below is for the rare
             // delegation shape where the module's MAP re-declares the procedure under
             // yet another MODULE.
-            const directImpl = moduleTokens.find(t =>
-                t.subType === TokenType.GlobalProcedure &&
-                t.label?.toLowerCase() === procName.toLowerCase()
-            );
+            const directImpl = this.pickBody(procName, moduleTokens, moduleLines, declarationSignature);
             if (directImpl) {
                 logger.info(`✅ #484: direct implementation in ${path.basename(resolvedPath)} at line ${directImpl.line} — no MAP expansion`);
                 return Location.create(pathToCanonicalUri(resolvedPath), procedureNameRange(directImpl)); // #251
@@ -1694,13 +1710,9 @@ export class MapProcedureResolver {
                 
                 // Fallback: The procedure might be declared in the parent file's MODULE block
                 // but implemented directly in this file
-                const implementations = moduleTokens.filter(t =>
-                    t.subType === TokenType.GlobalProcedure &&
-                    t.label?.toLowerCase() === procName.toLowerCase()
-                );
+                const impl = this.pickBody(procName, moduleTokens, moduleLines, declarationSignature);
                 
-                if (implementations.length > 0) {
-                    const impl = implementations[0];
+                if (impl) {
                     logger.info(`✅ Found direct implementation in file at line ${impl.line}`);
                     return Location.create(pathToCanonicalUri(resolvedPath), procedureNameRange(impl)); // #251
                 }
@@ -1746,13 +1758,8 @@ export class MapProcedureResolver {
                                     const resolved = redirectionParser.findFile(moduleToken.referencedFile);
                                     if (resolved && resolved.path && fs.existsSync(resolved.path)) {
                                         logger.info(`✅ Resolved CLW file: ${resolved.path}`);
-                                        const clwTokens = moduleSourceTokens(resolved.path); // #711 — the open buffer, not disk
-                                        
-                                        // Find the procedure implementation
-                                        const impl = clwTokens.find(t =>
-                                            t.subType === TokenType.GlobalProcedure &&
-                                            t.label?.toLowerCase() === procName.toLowerCase()
-                                        );
+                                        // #711 — the open buffer, not disk. #946 — the body the prototype asks for.
+                                        const impl = this.bodyInModuleSource(procName, resolved.path, declarationSignature);
                                         
                                         if (impl) {
                                             logger.info(`✅ Found implementation in ${path.basename(resolved.path)} at line ${impl.line}`);
@@ -1778,58 +1785,12 @@ export class MapProcedureResolver {
             }
             
             // If not in a MODULE, look for direct implementation in this file
-            logger.info(`🔍 Procedure not in a MODULE block, searching for direct implementation`);
-            const implementations = moduleTokens.filter(t =>
-                t.subType === TokenType.GlobalProcedure &&
-                t.label?.toLowerCase() === procName.toLowerCase()
-            );
-            
-            if (implementations.length === 0) {
+            const impl = this.pickBody(procName, moduleTokens, moduleLines, declarationSignature);
+            if (!impl) {
                 logger.info(`No implementation found in MODULE file for ${procName}`);
                 return null;
             }
-            
-            // If only one, return it
-            if (implementations.length === 1) {
-                const impl = implementations[0];
-                logger.info(`✅ Found implementation in MODULE file at line ${impl.line}`);
-                return Location.create(pathToCanonicalUri(resolvedPath), procedureNameRange(impl)); // #251
-            }
-            
-            // Multiple implementations - try overload resolution
-            logger.info(`Found ${implementations.length} overloaded implementations in MODULE file`);
-
-            if (declarationSignature) {
-                const lines = content.split('\n');
-
-                // #248: raw call-line "signatures" pick by classified call args first.
-                const moduleSigs = implementations.map(impl => (lines[impl.line] ?? '').trim());
-                const picked = this.pickCandidateByCallArgs(
-                    procName, declarationSignature, moduleTokens, moduleSigs);
-                if (picked >= 0) {
-                    const impl = implementations[picked];
-                    logger.info(`✅ [#248] Call-args matched MODULE implementation at line ${impl.line}`);
-                    return Location.create(pathToCanonicalUri(resolvedPath), procedureNameRange(impl)); // #251
-                }
-
-                if (ProcedureUtils.containsProcedureKeyword(declarationSignature)) {
-                    const declParams = ProcedureSignatureUtils.extractParameterTypes(declarationSignature);
-
-                    for (const impl of implementations) {
-                        const signature = lines[impl.line].trim();
-                        const implParams = ProcedureSignatureUtils.extractImplementationParameterTypes(signature, implementations.length > 1);
-
-                        if (ProcedureSignatureUtils.parametersMatch(declParams, implParams)) {
-                            logger.info(`✅ Found exact type match in MODULE file at line ${impl.line}`);
-                            return Location.create(pathToCanonicalUri(resolvedPath), procedureNameRange(impl)); // #251
-                        }
-                    }
-                }
-            }
-            
-            // Fallback to first implementation
-            const impl = implementations[0];
-            logger.info(`Returning first implementation from MODULE file at line ${impl.line}`);
+            logger.info(`Found implementation in MODULE file at line ${impl.line}`);
             return Location.create(pathToCanonicalUri(resolvedPath), procedureNameRange(impl)); // #251
             
         } catch (error) {

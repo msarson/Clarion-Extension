@@ -240,7 +240,7 @@ export class ImplementationProvider {
                             includeTokens,
                             includeDoc,
                             mapPosition,
-                            line
+                            this.bodySearchSignature(includeDoc, mapPosition.line, line)
                         );
                     }
                 } catch (error) {
@@ -254,7 +254,7 @@ export class ImplementationProvider {
                     tokens,
                     document,
                     mapPosition, // Use MAP position, not call position
-                    line,
+                    this.bodySearchSignature(document, mapPosition.line, line),
                     this.tokenCache.getStructure(document) // #258: reuse cached structure
                 );
             }
@@ -312,7 +312,7 @@ export class ImplementationProvider {
                             parentTokens,
                             parentDoc,
                             mapPosition,
-                            line
+                            this.bodySearchSignature(parentDoc, mapPosition.line, line)
                         );
 
                         if (implLocation) {
@@ -361,6 +361,17 @@ export class ImplementationProvider {
         }
 
         return null;
+    }
+
+    /**
+     * #946 — what the search for a body is told about the procedure: the prototype this
+     * call was resolved to, so the body found is that prototype's and not another overload's.
+     * A prototype written without PROCEDURE or FUNCTION cannot be told from a call by its
+     * text, so there the call line goes, as it always has.
+     */
+    private bodySearchSignature(declDoc: TextDocument, declLine: number, callLine: string): string {
+        const prototype = declDoc.getText({ start: { line: declLine, character: 0 }, end: { line: declLine, character: Number.MAX_SAFE_INTEGER } }).replace(/\r?\n$/, '');
+        return ProcedureUtils.containsProcedureKeyword(prototype) ? prototype : callLine;
     }
 
     /**

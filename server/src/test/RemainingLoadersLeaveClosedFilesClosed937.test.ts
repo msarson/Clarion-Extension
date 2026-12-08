@@ -44,7 +44,7 @@ const SOURCES: Sources = {
     'protos.inc': [
         "    MODULE('helper.clw')",
         'Helper PROCEDURE(LONG pValue),LONG',
-        'Helper PROCEDURE(STRING pText),LONG',
+        'Helper PROCEDURE(STRING pText, LONG pWidth),LONG',
         '    END',
     ],
     'widget.inc': [
@@ -89,7 +89,7 @@ const SOURCES: Sources = {
         'Round  CLASS,IMPLEMENTS(IShape)',
         '       END',
         '  CODE',
-        "  Got = Helper('two')",
+        "  Got = Helper('two', 2)",
         '  Got = ChainCount',
         '  Lonely()',
         '  Got = Second(',
@@ -132,7 +132,7 @@ const SOURCES: Sources = {
         'Helper PROCEDURE(LONG pValue)',
         '  CODE',
         '  RETURN pValue',
-        'Helper PROCEDURE(STRING pText)',
+        'Helper PROCEDURE(STRING pText, LONG pWidth)',
         '  CODE',
         '  RETURN 0',
     ],
@@ -230,8 +230,8 @@ suite('The remaining lookups into a closed file leave it out of the open-documen
 
     test('hover on a call whose prototype is one of two in a file the MAP INCLUDEs: the same card, nothing registered', async () => {
         const doc = open('modone.clw');
-        const hover = await new HoverProvider().provideHover(doc, at('modone.clw', "Helper('two')", 'Helper'));
-        assert.strictEqual(card(hover), '**Helper** (Procedure)\n\n```clarion\nHelper PROCEDURE(STRING pText),LONG\n```\n[protos.inc:3](protos.inc#L3) → [helper.clw:4](helper.clw#L4)');
+        const hover = await new HoverProvider().provideHover(doc, at('modone.clw', "Helper('two', 2)", 'Helper'));
+        assert.strictEqual(card(hover), '**Helper** (Procedure)\n\n```clarion\nHelper PROCEDURE(STRING pText, LONG pWidth),LONG\n```\n[protos.inc:3](protos.inc#L3) → [helper.clw:7](helper.clw#L7)');
         assert.deepStrictEqual(openMap(), ['modone.clw']);
     });
 
