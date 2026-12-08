@@ -679,6 +679,15 @@ documents.onDidOpen((event) => {
             return;
         }
 
+        // #938: the name index answers for an open file from the editor's text, and it is
+        // told here: the change the manager raises for this same open is dropped below as
+        // a repeat (#359) and never reaches the updateFile call in onDidChangeContent. A
+        // tab restored with unsaved text is the case that matters. One scan of the text,
+        // recorded whether or not the index is built yet.
+        void import('./services/ReferenceCountIndex').then(({ ReferenceCountIndex }) =>
+            ReferenceCountIndex.getInstance().updateFile(uri, document.getText())
+        ).catch(() => { /* non-fatal: the file is answered for from its disk copy */ });
+
         // #359 — snapshot the open content so the onDidChangeContent echo the
         // TextDocuments manager fires for this same didOpen is skipped.
         contentChangeGuard.snapshot(uri, document.getText());
@@ -1366,9 +1375,14 @@ connection.onCodeLensResolve(async (lens) => {
                 }
                 if (idxCount === undefined && refIndex.isBuilt) {
                     // File not indexed (e.g. outside the project list) — sync the
-                    // live buffer we already have in hand, then answer from it.
-                    refIndex.updateFile(data.uri, document.getText());
-                    idxCount = refIndex.getCountInFile(data.symbolName ?? '', data.uri);
+                    // live buffer, then answer from it. #938: updateFile marks the file
+                    // open, and this handler has awaited since it read `document`: ask
+                    // again, so a document closed meanwhile is not marked open for good.
+                    const stillOpen = documents.get(data.uri);
+                    if (stillOpen) {
+                        refIndex.updateFile(data.uri, stillOpen.getText());
+                        idxCount = refIndex.getCountInFile(data.symbolName ?? '', data.uri);
+                    }
                 }
             } else {
                 idxCount = refIndex.getCount(data.symbolName ?? '');
@@ -2113,6 +2127,10 @@ documents.onDidClose(event => {
 
         // #359 — drop the content snapshot; a later reopen must re-validate.
         contentChangeGuard.clear(uri);
+        // #938: a document opened again starts its versions over, and onDidChangeContent
+        // drops a version no higher than the last it handled for the URI. Left here, the
+        // old number made it drop every edit after a reopen until the numbers passed it.
+        lastProcessedVersions.delete(uri);
         diagnosticsStore.clear(uri); // #545
         lastPulledResultId.delete(uri);
 
