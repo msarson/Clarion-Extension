@@ -57,6 +57,7 @@ All notable changes to the Clarion Extension are documented here.
 - **Find All References on a procedure of a program outside the solution searches that program only.** For a PROGRAM file that no project of the loaded solution lists, the search read every project's files to find a list that never left the program. [#926](https://github.com/msarson/Clarion-Extension/issues/926)
 - **Source is read into tokens faster.** Everything that reads a source file gains: opening a file, diagnostics, and Find All References and Rename over a large solution, about a sixth faster on that step. Results are unchanged. [#932](https://github.com/msarson/Clarion-Extension/issues/932)
 - **A repeated Find All References on a class member is faster in a solution with several programs.** The search, and a Rename, no longer works out each program's global data again on every request, only when a program's source has changed: about a seventh faster on a repeat. Results are unchanged. [#933](https://github.com/msarson/Clarion-Extension/issues/933)
+- **Find All References on an interface method or an `IMPLEMENTS` name is much faster in a large solution.** The search now reads only the files that mention the name, instead of every source file in the solution. Results are unchanged. [#934](https://github.com/msarson/Clarion-Extension/issues/934)
 
 ---
 
