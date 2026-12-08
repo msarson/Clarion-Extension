@@ -1192,7 +1192,17 @@ export class DefinitionProvider {
         if (kept && kept.version === document.version && kept.targets.every(stamp => this.symDefTargetHolds(stamp))) {
             return kept.result;
         }
+        // The editor's document is one object, changed in place by an edit, and the walk
+        // yields: an answer worked out while the document or the epoch moved is of the text
+        // before, and is handed back without being kept. The files the answer points into
+        // are stamped after the walk, as they are then: what the walk itself read of them is
+        // not on hand here, so a change to one of them while the walk ran is not seen by this.
+        const version = document.version;
         const result = await this.findSymbolDefinitionUncached(word, document, position);
+        if (document.version !== version || getCrossFileEpoch() !== epoch) {
+            this.symDefCache.delete(cacheKey);
+            return result;
+        }
         const ownKey = TokenCache.canonicalKey(document.uri);
         const targets = (Array.isArray(result) ? result : result ? [result] : [])
             .filter(location => TokenCache.canonicalKey(location.uri) !== ownKey)
