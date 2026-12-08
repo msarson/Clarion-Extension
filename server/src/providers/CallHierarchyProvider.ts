@@ -1,5 +1,3 @@
-import * as fs from 'fs';
-import * as path from 'path';
 import { TextDocument } from 'vscode-languageserver-textdocument';
 import {
     CallHierarchyItem, CallHierarchyIncomingCall, CallHierarchyOutgoingCall,
@@ -16,7 +14,6 @@ import { ImplementationProvider } from './ImplementationProvider';
 import { ReferencesProvider } from './ReferencesProvider';
 import { isCall } from './diagnostics/UnresolvedProcedureCallDiagnostics';
 import LoggerManager from '../logger';
-import { readSourceText } from '../utils/SourceText'; // #879
 
 const logger = LoggerManager.getLogger('CallHierarchyProvider');
 logger.setLevel('error');
@@ -303,17 +300,17 @@ export class CallHierarchyProvider {
         return end;
     }
 
-    /** The document and tokens for a uri: the live copy when open, else read from disk. */
+    /**
+     * The document and tokens for a uri: what the editor holds when the file is open, and
+     * otherwise the closed-file cache's, which is bounded, checks the file's date and
+     * registers nothing in the open-document map (#941). An open file is left as it is: a
+     * plain document made from its text had version 1, and asking for its tokens set the
+     * open file's version back to that.
+     */
     private async load(uri: string): Promise<{ document: TextDocument; tokens: Token[] } | null> {
-        const live = this.tokenCache.getDocumentText(uri);
-        if (live !== undefined && live !== null) {
-            const document = TextDocument.create(uri, 'clarion', 1, live);
-            return { document, tokens: this.tokenCache.getTokens(document) };
-        }
-        const filePath = decodeURIComponent(uri.replace(/^file:\/\/\//i, '')).replace(/\//g, path.sep);
         try {
-            const text = readSourceText(filePath);
-            const document = TextDocument.create(uri, 'clarion', 1, text);
+            const document = this.tokenCache.closedFileDocumentFor(uri);
+            if (!document) return null;
             return { document, tokens: this.tokenCache.getTokens(document) };
         } catch (err) {
             logger.info(`cannot load ${uri}: ${err instanceof Error ? err.message : String(err)}`);
