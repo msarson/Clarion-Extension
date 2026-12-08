@@ -53,6 +53,12 @@ const SOURCES: Sources = {
         'Wrap PROCEDURE(*STRING pText, |',
         '       LONG pMore),LONG',
         '    END',
+        "    MODULE('noted.clw')",
+        'Noted PROCEDURE(*LONG pValue, | ! the number',
+        '       LONG pMore),LONG',
+        'Noted PROCEDURE(*STRING pText, | ! the text',
+        '       LONG pMore),LONG',
+        '    END',
         "    MODULE('fold.clw')",
         'Fold PROCEDURE(*LONG pValue, LONG pMore),LONG',
         'Fold PROCEDURE(*STRING pText, LONG pMore),LONG',
@@ -82,6 +88,8 @@ const SOURCES: Sources = {
         '  N = Terse(1, 2, 3)',
         '  N = Wrap(N, 1)',
         '  N = Wrap(S, 1)',
+        '  N = Noted(N, 1)',
+        '  N = Noted(S, 1)',
         '  N = Fold(N, 1)',
         '  N = Fold(S, 1)',
         '  Brief(S)',
@@ -179,6 +187,20 @@ const SOURCES: Sources = {
         '  CODE',
         '  RETURN 2',
     ],
+    // Bodies continued on a second line, a comment after the continuation character.
+    'noted.clw': [
+        "  MEMBER('prog.clw')",
+        '  MAP',
+        '  END',
+        'Noted PROCEDURE(*LONG pValue, | ! the number',
+        '       LONG pMore)',
+        '  CODE',
+        '  RETURN 1',
+        'Noted PROCEDURE(*STRING pText, | ! the text',
+        '       LONG pMore)',
+        '  CODE',
+        '  RETURN 2',
+    ],
     // Bodies whose parameter lists are continued on a second line.
     'fold.clw': [
         "  MEMBER('prog.clw')",
@@ -216,7 +238,7 @@ const SOURCES: Sources = {
     ],
 };
 const PROJECTS = {
-    App: ['prog.clw', 'plain.clw', 'helper.clw', 'tally.clw', 'fmt.clw', 'loose.clw', 'brief.clw', 'wrap.clw', 'fold.clw'],
+    App: ['prog.clw', 'plain.clw', 'helper.clw', 'tally.clw', 'fmt.clw', 'loose.clw', 'brief.clw', 'wrap.clw', 'fold.clw', 'noted.clw'],
     Shelf: ['shelf.clw', 'shelved.clw'],
 };
 
@@ -343,6 +365,12 @@ suite('The body of an overloaded procedure, found in the module its MODULE names
                 { prototype: 'Fold PROCEDURE(*STRING pText, LONG pMore),LONG', body: lineOf('fold.clw', 'Fold PROCEDURE(*STRING') });
             assert.deepStrictEqual(await card('Fold(N, 1)'),
                 { prototype: 'Fold PROCEDURE(*LONG pValue, LONG pMore),LONG', body: lineOf('fold.clw', 'Fold PROCEDURE(*LONG') });
+        });
+        test('a comment after the continuation character: the prototype and the body are still read whole', async () => {
+            assert.deepStrictEqual(await card('Noted(S, 1)'),
+                { prototype: 'Noted PROCEDURE(*STRING pText, | ! the text', body: lineOf('noted.clw', 'Noted PROCEDURE(*STRING') });
+            assert.strictEqual(await implementation('Noted(S, 1)'), lineOf('noted.clw', 'Noted PROCEDURE(*STRING'));
+            assert.strictEqual(await implementation('Noted(N, 1)'), lineOf('noted.clw', 'Noted PROCEDURE(*LONG'));
         });
         test('bodies continued on a second line: Go to Implementation opens the body the call picks', async () => {
             assert.strictEqual(await implementation('Fold(S, 1)'), lineOf('fold.clw', 'Fold PROCEDURE(*STRING'));

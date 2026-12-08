@@ -4,6 +4,7 @@ import { HoverProvider } from '../providers/HoverProvider';
 import { DefinitionProvider } from '../providers/DefinitionProvider';
 import { ImplementationProvider } from '../providers/ImplementationProvider';
 import { ArgumentTypeResolver } from '../utils/ArgumentTypeResolver';
+import { MapProcedureResolver } from '../utils/MapProcedureResolver';
 import { setServerInitialized } from '../serverState';
 import { createReferencesFixture, ReferencesFixture, Sources } from './support/referencesFixture';
 
@@ -102,6 +103,7 @@ const SOURCES: Sources = {
         '  M = Shared(T)',
         '  M = Tally(1)',
         "  M = Tally('a', 2)",
+        '  M = Lone(T)',
     ],
 };
 const PROJECTS = { App: ['prog.clw', 'boxed.clw', 'shared.clw', 'tally.clw', 'user.clw'] };
@@ -200,17 +202,37 @@ suite('One typed prototype pick for hover, Go to Definition and Go to Implementa
 
     suite('the arguments are typed only for a name with two prototypes or more', () => {
         let typings: number;
+        let listings: number;
         let original: typeof ArgumentTypeResolver.prototype.enrichArgs;
+        let originalListing: typeof MapProcedureResolver.prototype.overloadedPrototypes;
         setup(() => {
             typings = 0;
+            listings = 0;
             original = ArgumentTypeResolver.prototype.enrichArgs;
             ArgumentTypeResolver.prototype.enrichArgs = function (this: ArgumentTypeResolver, ...args: Parameters<typeof original>) {
                 typings++;
                 return original.apply(this, args);
             };
+            originalListing = MapProcedureResolver.prototype.overloadedPrototypes;
+            MapProcedureResolver.prototype.overloadedPrototypes = function (this: MapProcedureResolver, ...args: Parameters<typeof originalListing>) {
+                listings++;
+                return originalListing.apply(this, args);
+            };
         });
         teardown(() => {
             ArgumentTypeResolver.prototype.enrichArgs = original;
+            MapProcedureResolver.prototype.overloadedPrototypes = originalListing;
+        });
+
+        test('a name with one prototype: no feature lists its overloads, the lookup having met one prototype', async () => {
+            // The listing is where the declaring file's tokens are scanned and its prototype
+            // lines read; a declaring file not in hand is fetched only on the way to it.
+            for (const [file, call] of [['prog.clw', 'Lone(S)'], ['user.clw', 'Lone(T)']]) {
+                await new HoverProvider().provideHover(fx.open(file), callAt(file, call));
+                await new DefinitionProvider().provideDefinition(fx.open(file), callAt(file, call));
+                await new ImplementationProvider().provideImplementation(fx.open(file), callAt(file, call));
+                assert.strictEqual(listings, 0, `${call} from ${file}`);
+            }
         });
         const ask = async (call: string) => {
             const before = typings;
