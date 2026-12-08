@@ -9,6 +9,7 @@ import { FileRelationshipGraph } from '../FileRelationshipGraph';
 import { ReferenceCountIndex } from '../services/ReferenceCountIndex';
 import { ExpExportIndex } from '../services/ExpExportIndex';
 import { ReferencesProvider } from '../providers/ReferencesProvider';
+import { RenameProvider } from '../providers/RenameProvider';
 import { ClarionProjectServer } from '../solution/clarionProjectServer';
 import { ClarionSourcerFileServer } from '../solution/clarionSourceFileServer';
 import { SolutionManager } from '../solution/solutionManager';
@@ -65,9 +66,12 @@ suite('The name index answers for an open file\'s unsaved text (#938)', () => {
             "    MODULE('steady.clw')",                   // 12
             '      Steady PROCEDURE()',                   // 13
             '    END',                                    // 14
-            '  END',                                      // 15
-            '  CODE',                                     // 16
-            '  DoWork()',                                 // 17
+            "    MODULE('busy.clw')",                     // 15
+            '      Busy PROCEDURE()',                     // 16
+            '    END',                                    // 17
+            '  END',                                      // 18
+            '  CODE',                                     // 19
+            '  DoWork()',                                 // 20
         ].join('\r\n'),
         'ctTally.inc': [
             "ctTally CLASS,TYPE,MODULE('ctTally.clw'),LINK('ctTally.clw')", // 0
@@ -95,6 +99,8 @@ suite('The name index answers for an open file\'s unsaved text (#938)', () => {
         'saved.clw': idleModule('SavedOnce'),
         'added.clw': idleModule('AddedLater'),
         'steady.clw': idleModule('Steady'),
+        // On disk this one does call DoWork and use Bump.
+        'busy.clw': edited(idleModule('Busy')),
     };
 
     const uriOf = (rel: string) => `file:///${path.join(dir, rel).replace(/\\/g, '/')}`;
@@ -164,6 +170,16 @@ suite('The name index answers for an open file\'s unsaved text (#938)', () => {
         tc.getTokens(doc);
         ReferenceCountIndex.getInstance().updateFile(doc.uri, text);
         return doc;
+    };
+
+    /**
+     * What the server does when a document is closed: its tokens go, and the index is told.
+     * Whatever was typed and not saved is gone with it. The index has no such call yet, so
+     * it is made only where it exists.
+     */
+    const editorCloses = (rel: string) => {
+        TokenCache.getInstance().clearTokens(uriOf(rel));
+        (ReferenceCountIndex.getInstance() as unknown as { closeFile?: (uri: string) => void }).closeFile?.(uriOf(rel));
     };
 
     /** The file is written with `text` and its date moves on: a save, as the disk sees it. */
@@ -268,5 +284,277 @@ suite('The name index answers for an open file\'s unsaved text (#938)', () => {
             const found = await memberHits();
             assert.ok(found.includes(`added.clw${MEMBER_USE}`), `found: ${found.join(', ')}`);
         });
+    });
+
+    /** saved.clw as in (a): opened, a line added and saved, then the call and the use typed. */
+    const openSaveEditSaved = () => {
+        const firstEdit = files['saved.clw'].replace('Tally ctTally', 'Tally ctTally\r\nSeen  LONG');
+        editorHolds('saved.clw', 2, firstEdit);
+        saveToDisk('saved.clw', firstEdit);
+        editorHolds('saved.clw', 3, edited(firstEdit));
+    };
+
+    // Rename is built on the same search: a use it does not find is left with the old name.
+    suite('a rename started from another file', () => {
+        test('renames the unsaved call in a file saved once and edited again', async () => {
+            openSaveEditSaved();
+            letTheMemoLapse();
+            const doc = TextDocument.create(uriOf('app.clw'), 'clarion', 1, files['app.clw']);
+            TokenCache.getInstance().getTokens(doc);
+            const edit = await new RenameProvider().provideRename(doc, { line: 4, character: 8 }, 'DoTask');
+            const renamed: string[] = [];
+            for (const [uri, edits] of Object.entries(edit?.changes ?? {})) {
+                for (const e of edits) renamed.push(`${nameOf(uri)}:${e.range.start.line}:${e.range.start.character}`);
+            }
+            for (const change of edit?.documentChanges ?? []) {
+                if (!('textDocument' in change)) continue;
+                for (const e of change.edits) renamed.push(`${nameOf(change.textDocument.uri)}:${e.range.start.line}:${e.range.start.character}`);
+            }
+            assert.ok(renamed.includes('worker.clw:3:0'), `the implementation is renamed: ${renamed.join(', ')}`);
+            assert.ok(renamed.includes('saved.clw:8:2'), `the unsaved call is renamed: ${renamed.join(', ')}`);
+        });
+    });
+
+    // Once the document is closed, the file on disk is what there is to search.
+    suite('a file closed without saving', () => {
+        test('names typed and thrown away are not listed, and the file is skipped again', async () => {
+            editorHolds('steady.clw', 2, edited(files['steady.clw']));
+            editorCloses('steady.clw');
+            letTheMemoLapse();
+            const found = await procedureHits();
+            assert.ok(!found.some(h => h.startsWith('steady.clw:')), `nothing in the closed file: ${found.join(', ')}`);
+            const idx = ReferenceCountIndex.getInstance();
+            assert.strictEqual(idx.mayContain(uriOf('steady.clw'), 'DoWork'), false, 'the index answers for the disk copy again');
+            assert.strictEqual(idx.getCountInFile('DoWork', uriOf('steady.clw')), 0, 'and counts the disk copy');
+        });
+
+        test('names deleted and not saved are still on disk, and are listed', async () => {
+            editorHolds('busy.clw', 2, idleModule('Busy'));
+            editorCloses('busy.clw');
+            letTheMemoLapse();
+            const procedure = await procedureHits();
+            assert.ok(procedure.includes(`busy.clw${CALL}`), `the call on disk: ${procedure.join(', ')}`);
+            const member = await memberHits();
+            assert.ok(member.includes(`busy.clw${MEMBER_USE}`), `the member use on disk: ${member.join(', ')}`);
+        });
+
+        test('while it was still open, the deleted names were not listed', async () => {
+            editorHolds('busy.clw', 2, idleModule('Busy'));
+            letTheMemoLapse();
+            const found = await procedureHits();
+            assert.ok(!found.some(h => h.startsWith('busy.clw:')), `nothing in the edited file: ${found.join(', ')}`);
+        });
+
+        test('saved, edited again, then closed: the saved text is what is searched', async () => {
+            const firstEdit = files['saved.clw'].replace('Tally ctTally', 'Tally ctTally\r\nSeen  LONG');
+            editorHolds('saved.clw', 2, edited(firstEdit));
+            saveToDisk('saved.clw', edited(firstEdit));
+            editorHolds('saved.clw', 3, firstEdit);
+            editorCloses('saved.clw');
+            letTheMemoLapse();
+            const found = await procedureHits();
+            assert.ok(found.includes('saved.clw:8:2'), `the saved call: ${found.join(', ')}`);
+        });
+    });
+
+    // The index asked directly: the way a route that runs no freshness pass first asks it,
+    // and the way a reference-count lens does.
+    suite('the index asked directly about an open file', () => {
+        test('a question about a name the text lacks does not swap in the disk copy', () => {
+            openSaveEditSaved();
+            letTheMemoLapse();
+            const idx = ReferenceCountIndex.getInstance();
+            assert.strictEqual(idx.mayContain(uriOf('saved.clw'), 'NoSuchName'), false, 'the text has no such name');
+            assert.strictEqual(idx.mayContain(uriOf('saved.clw'), 'DoWork'), true, 'the unsaved call is still known');
+            assert.strictEqual(idx.mayContain(uriOf('saved.clw'), 'Bump'), true, 'and the unsaved member use');
+        });
+
+        test('the counts are those of the editor\'s text after a freshness pass', async () => {
+            openSaveEditSaved();
+            letTheMemoLapse();
+            const idx = ReferenceCountIndex.getInstance();
+            const before = idx.getCount('DoWork');
+            await idx.verifyFilesFresh(seedPaths);
+            assert.strictEqual(idx.getCountInFile('DoWork', uriOf('saved.clw')), 1, 'one unsaved call in the file');
+            assert.strictEqual(idx.getCountInFile('ctTally.Bump', uriOf('saved.clw')), 1, 'one unsaved member use');
+            assert.strictEqual(idx.getCount('DoWork'), before, 'the total still counts the unsaved call');
+        });
+
+        test('a file rewritten outside the editor while open is searched as the editor holds it', async () => {
+            editorHolds('steady.clw', 2, edited(files['steady.clw']));
+            saveToDisk('steady.clw', files['steady.clw'].replace('  RETURN', '  RETURN ! touched'));
+            letTheMemoLapse();
+            const found = await procedureHits();
+            assert.ok(found.includes(`steady.clw${CALL}`), `the editor's text is searched: ${found.join(', ')}`);
+        });
+    });
+});
+
+/**
+ * #938 — a search for a procedure a DLL exports gathers the projects that use the DLL, and
+ * asks the index about each of their files while it gathers: before any freshness pass. A
+ * question about a name the open file lacks made the index stat the file, find a date it had
+ * not recorded, and read the disk copy over the editor's text.
+ */
+suite('The name index answers for an open file\'s unsaved text: a DLL\'s users (#938)', () => {
+    let root: string;
+    let savedSm: SolutionManager | null;
+    let savedLibsrc: string[] = [];
+    let savedRed: string;
+    const realNow = Date.now;
+
+    const LIBRARY_MAIN = [
+        '  PROGRAM',                                  // 0
+        '  MAP',                                      // 1
+        "    MODULE('parts_toollib.clw')",            // 2
+        'Fetch       PROCEDURE(LONG pMode)',          // 3
+        'Spare       PROCEDURE()',                    // 4
+        '    END',                                    // 5
+        '  END',                                      // 6
+        '  CODE',                                     // 7
+        '  RETURN',                                   // 8
+    ].join('\r\n');
+    const LIBRARY_MEMBER = [
+        "  MEMBER('toollib.clw')",                    // 0
+        '  MAP',                                      // 1
+        '  END',                                      // 2
+        'Fetch  PROCEDURE(LONG pMode)',               // 3
+        '  CODE',                                     // 4
+        '  RETURN',                                   // 5
+        'Spare  PROCEDURE()',                         // 6
+        '  CODE',                                     // 7
+        '  RETURN',                                   // 8
+    ].join('\r\n');
+    const LIBRARY_EXP = [
+        "  LIBRARY 'TOOLLIB' GUI",
+        '',
+        '  EXPORTS',
+        '    FETCH@FRl',
+        '    SPARE@F',
+        '',
+    ].join('\r\n');
+    /** The user of the DLL on disk: it declares and calls nothing of the library's. */
+    const USER_ON_DISK = [
+        '  PROGRAM',                                  // 0
+        '  MAP',                                      // 1
+        '  END',                                      // 2
+        '  CODE',                                     // 3
+        '  RETURN',                                   // 4
+    ].join('\r\n');
+    /** The same program as the editor holds it: the DLL's procedure declared and called. */
+    const USER_EDITED = [
+        '  PROGRAM',                                  // 0
+        '  MAP',                                      // 1
+        "    MODULE('TOOLLIB.DLL')",                  // 2
+        'Fetch     PROCEDURE(LONG pMode),DLL',        // 3
+        '    END',                                    // 4
+        '  END',                                      // 5
+        '  CODE',                                     // 6
+        '  Fetch(2)',                                 // 7
+        '  RETURN',                                   // 8
+    ].join('\r\n');
+
+    const uriOf = (fsPath: string) => `file:///${fsPath.replace(/\\/g, '/')}`;
+    let userPath: string;
+    let memberPath: string;
+
+    setup(async () => {
+        setServerInitialized(true);
+        savedSm = (SolutionManager as unknown as { instance: SolutionManager | null }).instance;
+        savedLibsrc = serverSettings.libsrcPaths;
+        savedRed = serverSettings.redirectionFile;
+        serverSettings.redirectionFile = 'Clarion110.red';
+        serverSettings.libsrcPaths = [];
+        TokenCache.getInstance().clearAllTokens();
+        ExpExportIndex.getInstance().reset();
+        FileRelationshipGraph.getInstance().reset();
+
+        root = fs.mkdtempSync(path.join(os.tmpdir(), 'nameidx-unsaved-dll-'));
+        const userDir = path.join(root, 'Desk');
+        const libDir = path.join(root, 'ToolLib');
+        for (const d of [userDir, libDir]) {
+            fs.mkdirSync(d, { recursive: true });
+            fs.writeFileSync(path.join(d, 'Clarion110.red'), '[Common]\r\n*.clw = .\r\n*.inc = .\r\n*.exp = .\r\n');
+        }
+        userPath = path.join(userDir, 'desk.clw');
+        memberPath = path.join(libDir, 'parts_toollib.clw');
+        fs.writeFileSync(userPath, USER_ON_DISK);
+        fs.writeFileSync(path.join(libDir, 'toollib.clw'), LIBRARY_MAIN);
+        fs.writeFileSync(memberPath, LIBRARY_MEMBER);
+        fs.writeFileSync(path.join(libDir, 'ToolLib.exp'), LIBRARY_EXP);
+
+        const user = new ClarionProjectServer('Desk', 'app', userDir, '{DESK-938}');
+        user.sourceFiles.push(new ClarionSourcerFileServer('desk.clw', 'desk.clw', user));
+        user.projectReferences.push({ name: 'ToolLib', project: 'ToolLib.cwproj' });
+        const library = new ClarionProjectServer('ToolLib', 'app', libDir, '{TOOLLIB-938}');
+        library.sourceFiles.push(new ClarionSourcerFileServer('toollib.clw', 'toollib.clw', library));
+        library.sourceFiles.push(new ClarionSourcerFileServer('parts_toollib.clw', 'parts_toollib.clw', library));
+
+        const projects = [user, library];
+        const findProjectForFile = (fp: string) => {
+            const norm = path.normalize(fp).toLowerCase();
+            const byPath = projects.find(p => norm.startsWith(path.normalize(p.path).toLowerCase() + path.sep));
+            if (byPath) return byPath;
+            const base = path.basename(norm);
+            return projects.find(p => p.sourceFiles.some(sf => sf.name.toLowerCase() === base));
+        };
+        (SolutionManager as unknown as { instance: SolutionManager | null }).instance = {
+            solution: { projects },
+            findProjectForFile,
+            getProjectPathForFile: (fp: string) => findProjectForFile(fp)?.path ?? path.dirname(fp),
+        } as unknown as SolutionManager;
+
+        ReferenceCountIndex.getInstance().reset();
+        await ReferenceCountIndex.getInstance().buildInBackground([userPath, path.join(libDir, 'toollib.clw'), memberPath]);
+    });
+
+    teardown(() => {
+        Date.now = realNow;
+        (SolutionManager as unknown as { instance: SolutionManager | null }).instance = savedSm;
+        serverSettings.redirectionFile = savedRed;
+        serverSettings.libsrcPaths = savedLibsrc;
+        ExpExportIndex.getInstance().reset();
+        ReferenceCountIndex.getInstance().reset();
+        FileRelationshipGraph.getInstance().reset();
+        TokenCache.getInstance().clearAllTokens();
+        try { fs.rmSync(root, { recursive: true, force: true }); } catch { /* best-effort */ }
+    });
+
+    const editorHolds = (version: number, text: string) => {
+        const doc = TextDocument.create(uriOf(userPath), 'clarion', version, text);
+        TokenCache.getInstance().clearTokens(doc.uri);
+        TokenCache.getInstance().getTokens(doc);
+        ReferenceCountIndex.getInstance().updateFile(doc.uri, text);
+    };
+
+    /** Find All References from the library's implementation of the procedure on `line`. */
+    const hits = async (line: number): Promise<string[]> => {
+        const doc = TextDocument.create(uriOf(memberPath), 'clarion', 1, LIBRARY_MEMBER);
+        const locs = await new ReferencesProvider().provideReferences(doc, { line, character: 1 }, { includeDeclaration: true });
+        return (locs ?? []).map(l => `${path.basename(decodeURIComponent(l.uri)).toLowerCase()}:${l.range.start.line}`).sort();
+    };
+
+    test('the fixture: an unsaved declaration and call in a file not saved since the build are found', async () => {
+        editorHolds(2, USER_EDITED);
+        Date.now = () => realNow() + 6_000;
+        const found = await hits(3);
+        assert.ok(found.includes('desk.clw:3') && found.includes('desk.clw:7'), `found: ${found.join(', ')}`);
+    });
+
+    test('after a search for another exported name, the unsaved declaration and call are still found', async () => {
+        // Opened, a line added and saved, then the declaration and the call typed.
+        const firstEdit = `${USER_ON_DISK}\r\n! a note`;
+        editorHolds(2, firstEdit);
+        fs.writeFileSync(userPath, firstEdit);
+        const later = new Date(realNow() + 60_000);
+        fs.utimesSync(userPath, later, later);
+        editorHolds(3, USER_EDITED);
+        Date.now = () => realNow() + 6_000;
+
+        // The other procedure: the open file has no such name, so the index is asked about a
+        // name with a count of zero before any freshness pass has run.
+        await hits(6);
+        const found = await hits(3);
+        assert.ok(found.includes('desk.clw:3') && found.includes('desk.clw:7'), `found: ${found.join(', ')}`);
     });
 });
