@@ -9,7 +9,6 @@ import { ScopeKind } from '../scope/ScopeTypes';
 import { SolutionManager } from '../solution/solutionManager';
 import { pathToCanonicalUri } from '../utils/UriUtils';
 import LoggerManager from '../logger';
-import { readSourceText } from '../utils/SourceText'; // #879
 import { stripDeclarationComment } from '../utils/ClassMemberScan';
 
 const logger = LoggerManager.getLogger('IntroduceEquateCodeActionProvider');
@@ -267,10 +266,14 @@ export class IntroduceEquateCodeActionProvider {
             const programPath = this.resolveProgramFile(programName, currentPath);
             if (!programPath) return null;
 
-            const content = readSourceText(programPath);
+            // #941: the PROGRAM as the editor holds it when it is open there, so the line is
+            // one of the text the edit will be applied to; otherwise through the closed-file
+            // cache, which registers nothing.
             const programUri = pathToCanonicalUri(programPath);
-            const programDoc = TextDocument.create(programUri, 'clarion', 1, content);
-            const programTokens = TokenCache.getInstance().getTokens(programDoc);
+            const tokenCache = TokenCache.getInstance();
+            const programDoc = tokenCache.closedFileDocumentFor(programUri);
+            if (!programDoc) return null;
+            const programTokens = tokenCache.getTokens(programDoc);
             // Sanity: the resolved file must actually be a PROGRAM.
             if (!programTokens.some(t => t.value.toUpperCase() === 'PROGRAM')) return null;
 

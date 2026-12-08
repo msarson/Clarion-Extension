@@ -169,11 +169,13 @@ export class MapDeclarationCodeActionProvider {
         const implLineText = docLines[data.implLine] ?? '';
         const rawParams = ProcedureSignatureUtils.extractRawParameterList(implLineText);
 
-        // Tokenize parent file to find MODULE blocks
-        const parentContent = readSourceText(parentPath);
-        const parentLines = parentContent.split('\n');
-        const parentDoc = TextDocument.create(pathToUri(parentPath), 'clarion', 1, parentContent);
+        // The parent's tokens, to find its MODULE blocks. #941: as the editor holds it when it
+        // is open there, so the line is one of the text the edit will be applied to;
+        // otherwise through the closed-file cache, which registers nothing.
         const tokenCache = TokenCache.getInstance();
+        const parentDoc = tokenCache.closedFileDocumentFor(pathToUri(parentPath));
+        if (!parentDoc) return [];
+        const parentLines = parentDoc.getText().split('\n');
         const parentTokens = tokenCache.getTokens(parentDoc);
 
         // Current file basename for matching MODULE.referencedFile
@@ -437,13 +439,12 @@ export class MapDeclarationCodeActionProvider {
                     decodeURIComponent(uri.replace(/^file:\/\/\//i, '')).toLowerCase().replace(/\\/g, '/') === normalizedPath
                 );
                 const fileUri = liveUri ?? pathToUri(filePath);
-                const fileContent = (liveUri && tokenCache.getDocumentText(liveUri))
-                    ?? readSourceText(filePath);
-                const fileDoc = TextDocument.create(fileUri, 'clarion', 1, fileContent);
-                const fileTokens = liveUri
-                    ? (tokenCache.getTokensByUri(liveUri) ?? tokenCache.getTokens(fileDoc))
-                    : tokenCache.getTokens(fileDoc);
-                const fileLines = fileContent.split('\n');
+                // #941: an open file as the editor holds it, a closed one through the
+                // closed-file cache, which registers nothing.
+                const fileDoc = tokenCache.closedFileDocumentFor(fileUri);
+                if (!fileDoc) continue;
+                const fileTokens = tokenCache.getTokens(fileDoc);
+                const fileLines = fileDoc.getText().split('\n');
 
                 const moduleTokens = fileTokens.filter(t =>
                     t.type === TokenType.Structure &&
