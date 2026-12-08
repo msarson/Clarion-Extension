@@ -8,6 +8,7 @@ import { DefinitionProvider } from '../providers/DefinitionProvider';
 import { ImplementationProvider } from '../providers/ImplementationProvider';
 import { DiagnosticProvider } from '../providers/DiagnosticProvider';
 import { setServerInitialized } from '../serverState';
+import { bumpCrossFileEpoch } from '../utils/crossFileEpoch';
 import { createReferencesFixture, ReferencesFixture, Sources } from './support/referencesFixture';
 
 /**
@@ -270,6 +271,44 @@ suite('Go to Definition gives the place a word is declared at now (#945)', () =>
         assert.strictEqual(targets(await provider.provideDefinition(doc, at('GlobalCount = 1', 'GlobalCount'))), 'prog.clw:6');
         assert.strictEqual(count.walks, 1, 'the second and third asks were answered from the memo');
     });
+
+    /** As countWalks, and `during` runs when a walk has its answer and has not yet handed it back. */
+    const countWalksAnd = (provider: DefinitionProvider, during: () => void) => {
+        const inner = provider as unknown as { findSymbolDefinitionUncached: (...args: unknown[]) => Promise<unknown> };
+        const walk = inner.findSymbolDefinitionUncached.bind(provider);
+        const count = { walks: 0 };
+        inner.findSymbolDefinitionUncached = async (...args: unknown[]) => {
+            count.walks++;
+            const answer = await walk(...args);
+            if (count.walks === 1) during();
+            return answer;
+        };
+        return count;
+    };
+
+    // The editor's document is one object, changed in place by an edit. An answer worked out
+    // from the text before the edit must not be kept as the answer for the version after it.
+    test('an edit of the asking document that lands during the walk: the answer is not kept', async () => {
+        const provider = new DefinitionProvider();
+        const count = countWalksAnd(provider, () => {
+            TextDocument.update(doc, [{ text: [...MEMO_SOURCES['modone.clw'], '  Got = 4'].join('\r\n') }], doc.version + 1);
+            cache().getTokens(doc);
+        });
+        assert.strictEqual(targets(await provider.provideDefinition(doc, at('GlobalCount = 1', 'GlobalCount'))), 'prog.clw:6');
+        assert.strictEqual(doc.version, 2, 'the edit landed');
+        assert.strictEqual(targets(await provider.provideDefinition(doc, at('GlobalCount = 1', 'GlobalCount'))), 'prog.clw:6');
+        assert.strictEqual(count.walks, 2, 'the second ask was worked out for the document as it is now');
+        await provider.provideDefinition(doc, at('GlobalCount = 1', 'GlobalCount'));
+        assert.strictEqual(count.walks, 2, 'and that answer is kept');
+    });
+
+    test('a watched-file event that lands during the walk: the answer is not kept', async () => {
+        const provider = new DefinitionProvider();
+        const count = countWalksAnd(provider, () => bumpCrossFileEpoch());
+        await provider.provideDefinition(doc, at('GlobalCount = 1', 'GlobalCount'));
+        await provider.provideDefinition(doc, at('GlobalCount = 1', 'GlobalCount'));
+        assert.strictEqual(count.walks, 2);
+    });
 });
 
 // ─── 3. The VIEW field check's open, edited parent ─────────────────────────────────────────
@@ -348,5 +387,69 @@ suite('The VIEW field check with the MEMBER parent open and edited (#945)', () =
         const buffer = [...VIEW_SOURCES['prog.clw'], '  First()'].join('\r\n');
         assert.strictEqual(cache().getTokensByUri(uriOf(progPath)), null, 'no entry is held for the parent');
         assert.deepStrictEqual(await check(buffer), NOT_A_FIELD);
+    });
+});
+
+// The same check, where which INCLUDE compiles is decided by an EQUATE in a file beside the parent.
+const SWITCHED_SOURCES: Sources = {
+    'prog.clw': [
+        '  PROGRAM',
+        "  INCLUDE('layout.inc')",
+        "  COMPILE('***', WideLayout = 1)",
+        "  INCLUDE('wide.inc')",
+        '  ***',
+        "  COMPILE('***', WideLayout = 0)",
+        "  INCLUDE('narrow.inc')",
+        '  ***',
+        '  MAP',
+        "    MODULE('member.clw')",
+        'First PROCEDURE()',
+        '    END',
+        '  END',
+        '  CODE',
+    ],
+    'layout.inc': ['WideLayout  EQUATE(1)'],
+    'wide.inc': VIEW_SOURCES['live.inc'],
+    'narrow.inc': VIEW_SOURCES['dead.inc'],
+    'member.clw': VIEW_SOURCES['member.clw'],
+};
+
+suite('The VIEW field check with an open, edited parent whose INCLUDEs a file beside it decides (#945)', () => {
+    let fx: ReferencesFixture;
+    let dir: string;
+    let progPath: string;
+    let version = 1;
+
+    /** The check on the member as a document of a new version, so that its own answer is not the one kept. */
+    const check = async (buffer: string): Promise<string[]> => {
+        const member = TextDocument.create(uriOf(path.join(dir, 'member.clw')), 'clarion', ++version, SWITCHED_SOURCES['member.clw'].join('\r\n'));
+        const wanted = progPath.toLowerCase().replace(/\\/g, '/');
+        const editor = (absPath: string) => (absPath.toLowerCase().replace(/\\/g, '/') === wanted ? buffer : null);
+        return (await DiagnosticProvider.validateViewProjectFields(cache().getTokens(member), member, editor))
+            .map(d => `${d.range.start.line}:${d.message}`);
+    };
+
+    setup(async () => {
+        setServerInitialized(true);
+        fx = await createReferencesFixture(SWITCHED_SOURCES, { App: ['prog.clw', 'member.clw'] });
+        dir = fixtureDir(fx.open('member.clw'));
+        progPath = path.join(dir, 'prog.clw');
+    });
+    teardown(async () => { await fx.dispose(); });
+
+    test('the file beside it changes on disk, the buffer does not: the parent is decided again', async () => {
+        const buffer = [...SWITCHED_SOURCES['prog.clw'], '  First()'].join('\r\n');
+        assert.deepStrictEqual(await check(buffer), ["4:'CUS:Fax' is not a field on FILE 'Customers'."], 'the wide layout compiles');
+        assert.deepStrictEqual(await check(buffer), ["4:'CUS:Fax' is not a field on FILE 'Customers'."], 'asked again, the same');
+
+        const layout = path.join(dir, 'layout.inc');
+        fs.writeFileSync(layout, 'WideLayout  EQUATE(0)');
+        const later = Date.now() / 1000 + 120;
+        fs.utimesSync(layout, later, later);
+        assert.strictEqual(cache().getTokensByUri(uriOf(progPath)), null, 'no entry is held for the parent');
+        assert.deepStrictEqual(await check(buffer), [
+            "3:'CUS:Phone' is not a field on FILE 'Customers'.",
+            "4:'CUS:Fax' is not a field on FILE 'Customers'.",
+        ], 'the narrow layout compiles now');
     });
 });
