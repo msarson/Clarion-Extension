@@ -133,7 +133,8 @@ export class TokenCache {
             try {
                 listener(canonicalKey);
             } catch (error) {
-                logger.debug(`A tokens-cleared listener failed: ${error instanceof Error ? error.message : String(error)}`);
+                // What the listener keeps may now be stale, so this must show in a normal log.
+                logger.error(`A tokens-cleared listener failed: ${error instanceof Error ? `${error.message}\n${error.stack ?? ''}` : String(error)}`);
             }
         }
     }

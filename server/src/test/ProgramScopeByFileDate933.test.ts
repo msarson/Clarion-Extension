@@ -237,15 +237,21 @@ suite('#933 — a program\'s global scope is kept by file date', () => {
         let throwing = true;
         cache.onTokensCleared(() => { if (throwing) throw new Error('listener failed'); });
         cache.onTokensCleared(key => { if (throwing) heard.push(key); });
+        const programUri = uriOf('app.clw');
+        cache.getTokensForClosedFile(programUri);
+        assert.ok(cache.closedFileDates(programUri), 'the program\'s tokens are held before the clear');
         try {
-            cache.clearTokens(uriOf('app.clw'));
+            cache.clearTokens(programUri);
+            assert.strictEqual(cache.closedFileDates(programUri), undefined, 'the one file was cleared');
+            assert.ok(cache.closedFileCacheSize > 0, 'and only that one');
+            assert.deepStrictEqual(heard, [TokenCache.canonicalKey(programUri)], 'the listener after the failing one heard which file');
             cache.clearAllTokens();
         } finally {
             throwing = false;
         }
-        assert.strictEqual(heard.length, 2, 'the listener after the failing one heard both clears');
+        assert.strictEqual(heard.length, 2, 'and it heard the clear of everything');
         assert.strictEqual(heard[1], undefined);
-        assert.strictEqual(cache.closedFileCacheSize, 0, 'and the tokens were cleared');
+        assert.strictEqual(cache.closedFileCacheSize, 0, 'which cleared the rest');
     });
 
     test('a file graph built again, as for another solution, drops every kept scope', async () => {
