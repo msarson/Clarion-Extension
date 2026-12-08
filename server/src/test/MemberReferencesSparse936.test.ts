@@ -47,10 +47,14 @@ function watchReads(): { reads: NameSearchRead[]; restore(): void } {
     return { reads, restore: () => { delete target.getTokensForNameSearch; } };
 }
 
-/** The procedures, routines and column-0 labels of a token list, with their extents. */
+/**
+ * The procedures, routines, CLASS structures and column-0 labels of a token list, with their
+ * extents: what the member search reads besides the lines that hold the name.
+ */
 function skeleton(tokens: Token[]): string[] {
     return tokens
-        .filter(t => t.type === TokenType.Procedure || t.subType === TokenType.Routine || (t.type === TokenType.Label && t.start === 0))
+        .filter(t => t.type === TokenType.Procedure || t.subType === TokenType.Routine ||
+            (t.type === TokenType.Structure && t.subType === TokenType.Class) || (t.type === TokenType.Label && t.start === 0))
         .map(t => [`${t.line}:${t.start}`, TokenType[t.type], t.value, t.subType === undefined ? '' : TokenType[t.subType],
             t.label ?? '', t.finishesAt ?? '', t.structurePrefix ?? ''].join('|'));
 }
@@ -443,6 +447,31 @@ suite('#936 - a member search reads a closed module sparsely: the answer is the 
             ),
         };
         await sameAnswer(files, FROM_HITS, ['meter.inc:1', 'mod.clw:10', 'mod.clw:16', 'mod.clw:20'], { 'mod.clw': 'sparse' });
+    });
+
+    test('an IF that is never closed in an earlier procedure, then column-0 labels with the member\'s name', async () => {
+        const files = {
+            'meter.inc': INC,
+            'mod.clw': moduleOf(
+                'Motor.Spin PROCEDURE()',                      // 4
+                '  CODE',                                      // 5
+                '  IF x# = 1',                                 // 6   never closed: open for the rest of a full read
+                '    y# = 2',                                  // 7
+                'UseIt PROCEDURE',                             // 8
+                'Hits    LONG',                                // 9   a variable with the member's name
+                'Loc     CLASS',                               // 10
+                'Hits      LONG',                              // 11  Loc.Hits
+                '        END',                                 // 12
+                'G       Meter',                               // 13
+                '  CODE',                                      // 14
+                '  x# = 1',                                    // 15
+                '  Hits = 2',                                  // 16  the variable
+                '  Loc.Hits = 3',                              // 17  Loc.Hits
+                '  G.Hits = 4',                                // 18  a hit
+                '  y# = 5',                                    // 19
+            ),
+        };
+        await sameAnswer(files, FROM_HITS, ['meter.inc:1', 'mod.clw:18'], { 'mod.clw': 'sparse' });
     });
 
     test('a hit that goes to the chain check: the module is read sparsely, then in full for the check', async () => {
