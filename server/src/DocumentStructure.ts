@@ -207,7 +207,22 @@ export class DocumentStructure {
     /** Where the Directive tokens are, so the OMIT-body search need not walk every token (#733). */
     private directiveIndexes: number[] = [];
 
-    constructor(private tokens: Token[], private lines?: SourceLines) {
+    /**
+     * #936 — set by a pass over a sparse read (see the constructor) when a structure of a data
+     * section is still open where a CODE section begins. In a full read an END of that code
+     * could close it; the sparse pass does not read the code's ENDs, so its extents are not
+     * the full read's and the file has to be read in full.
+     */
+    public structureOpenWhereCodeBegins = false;
+
+    /**
+     * @param codeLines #936 — given for a sparse read only (tokenizer/SparseLines): per line, 1
+     *   inside a CODE section and 2 on the line that opens one. Most lines of code were passed
+     *   over, so the structures of the code that was read (an IF holding the searched name,
+     *   whose END was passed over) cannot be paired: on a line marked 1 a structure, an END and
+     *   a WHILE or UNTIL open and close nothing. Without it every token is read as before.
+     */
+    constructor(private tokens: Token[], private lines?: SourceLines, private readonly codeLines?: Uint8Array) {
         // 🚀 PERFORMANCE: Build indexes first for fast lookups
         this.buildIndexes();
         this.maxLabelWidth = this.processLabels();
@@ -730,8 +745,14 @@ export class DocumentStructure {
         this.omitFloor = 0;
         // The MAP/CLASS depth when the current OMIT body began; undefined outside one.
         let mapDepthAtOmit: number | undefined;
+        const codeLines = this.codeLines;
+        this.structureOpenWhereCodeBegins = false;
         for (let i = 0; i < this.tokens.length; i++) {
             const token = this.tokens[i];
+            // #936: in a sparse read, a line of code opens and closes no structure.
+            const codeMark = codeLines === undefined ? 0 : codeLines[token.line];
+            const sparseCode = codeMark === 1;
+            if (codeMark !== 0 && this.structureStack.length > 0) this.structureOpenWhereCodeBegins = true;
 
             // An unconditional OMIT body is not code: its structures and ENDs pair with each other
             // and never with the code around it. Compiler-verified (Clarion 12): an IF opened in an
@@ -782,13 +803,13 @@ export class DocumentStructure {
                     case "WHILE":
                     case "UNTIL":
                         // Check if this WHILE/UNTIL terminates a LOOP
-                        this.handleLoopTerminator(token, i);
+                        if (!sparseCode) this.handleLoopTerminator(token, i);
                         break;
                 }
             } else if (token.type === TokenType.Structure) {
-                this.handleStructureToken(token, i);
+                if (!sparseCode) this.handleStructureToken(token, i);
             } else if (token.type === TokenType.EndStatement) {
-                this.handleEndStatementForStructure(token, i);
+                if (!sparseCode) this.handleEndStatementForStructure(token, i);
             } else if (
                 (token.type === TokenType.Label && token.start === 0) ||
                 token.type === TokenType.Variable ||

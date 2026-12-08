@@ -5,6 +5,7 @@ import { PatternMatcher } from './tokenizer/PatternMatcher';
 import { StructureProcessor } from './tokenizer/StructureProcessor';
 import { ProcedureParameterParser } from './tokenizer/ProcedureParameterParser';
 import { DeclaredValueParser } from './tokenizer/DeclaredValueParser';
+import type { SparsePlan } from './tokenizer/SparseLines';
 
 const logger = LoggerManager.getLogger("Tokenizer");
 logger.setLevel("error"); // Only show errors and PERF
@@ -134,7 +135,12 @@ export class ClarionTokenizer {
     // 🚀 PERF: Cache analyzed procedures to avoid re-scanning in incremental updates
     private static analyzedProcedures = new Map<string, Set<number>>();  // uri -> Set of procedure line numbers
 
-    constructor(text: string, tabSize: number = 2, skipStructureProcessing: boolean = false, initialInCodeSection: boolean = false) {  // ✅ Default to 2 if not provided
+    /**
+     * #936 — with `sparse`, only the lines its plan keeps are tokenized (see tokenizer/SparseLines);
+     * the others are passed over as blank lines are. The plan was made from this text.
+     */
+    constructor(text: string, tabSize: number = 2, skipStructureProcessing: boolean = false, initialInCodeSection: boolean = false,
+        private readonly sparse?: SparsePlan) {  // ✅ Default to 2 if not provided
         this.text = text;
         this.tokens = [];
         this.lines = [];
@@ -288,7 +294,7 @@ export class ClarionTokenizer {
             }
             
             const splitStart = performance.now();
-            this.lines = this.text.split(/\r?\n/);
+            this.lines = this.sparse ? this.sparse.lines : this.text.split(/\r?\n/);
             const splitTime = performance.now() - splitStart;
             logger.info(`🔍 [DEBUG] Split into ${this.lines.length} lines (${splitTime.toFixed(2)}ms)`);
 
@@ -403,7 +409,11 @@ export class ClarionTokenizer {
         let openParensCarried = 0;
         let openBracketsCarried = 0;
 
+        // #936: the lines a sparse read passes over. None of them sets the state above.
+        const keep = this.sparse?.keep;
+
         for (let lineNumber = 0; lineNumber < lines.length; lineNumber++) {
+            if (keep !== undefined && keep[lineNumber] === 0) continue;
             const line = ClarionTokenizer.blankDirectiveTerminators(lines[lineNumber], openTerminators);
             ClarionTokenizer.collectDirectiveTerminators(lines[lineNumber], openTerminators);
             if (line.trim() === "") continue; // ✅ Skip blank lines
@@ -952,7 +962,7 @@ export class ClarionTokenizer {
 
         // ✅ Second Pass: Process Token Relationships
         // ✅ Create a DocumentStructure instance and process the tokens
-        const documentStructure = new DocumentStructure(this.tokens, this.lines);
+        const documentStructure = new DocumentStructure(this.tokens, this.lines, this.sparse?.codeLines);
         documentStructure.process();
         this._documentStructure = documentStructure;
     }

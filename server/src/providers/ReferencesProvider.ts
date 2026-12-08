@@ -1478,6 +1478,8 @@ export class ReferencesProvider {
         const scopeByFile = new Map<string, Map<string, string> | undefined>();
         // #933 — the programs whose dates this request has checked: one stat each, not one per module.
         const programDatesChecked = new Set<string>();
+        // #936 — how each scanned file was read: `sparse`, or the reason it was read in full.
+        const scanReads: Record<string, number> = {};
         for (const fileUri of filesToSearchDeduped) {
             if (await this.yieldIfNeeded(ycMember++, token)) return null;
             if (!refIdx.mayContain(fileUri, memberName)) { prunedCount++; continue; }
@@ -1489,7 +1491,7 @@ export class ReferencesProvider {
                 scopeByFile.set(scopeKey, scanScope);
             }
             const pendingChains: PendingChainHit[] = [];
-            const hits = this.findMemberReferencesInFile(fileUri, memberName, className ?? undefined, classFamily, beforeDot ?? undefined, overloadFilter, context.includeDeclaration, document, candidateOverloads, scanScope, pendingChains);
+            const hits = this.findMemberReferencesInFile(fileUri, memberName, className ?? undefined, classFamily, beforeDot ?? undefined, overloadFilter, context.includeDeclaration, document, candidateOverloads, scanScope, pendingChains, scanReads);
             locations.push(...hits);
             if (pendingChains.length > 0) {
                 const kept = await this.keepChainHitsOfClassFamily(pendingChains, fileUri, document, memberName, className ?? undefined, classFamily, token);
@@ -1497,7 +1499,14 @@ export class ReferencesProvider {
                 locations.push(...kept);
             }
         }
-        this.trace({ scan_files: scanCount, scan_pruned: prunedCount, scan_ms: Date.now() - scanStart, index_built: String(refIdx.isBuilt) });
+        // #936: scan_sparse + scan_full = scan_files; each scan_full_<reason> is a part of scan_full.
+        const sparseReads = scanReads.sparse ?? 0;
+        const fullReads: Record<string, number> = {};
+        for (const [how, count] of Object.entries(scanReads)) if (how !== 'sparse') fullReads[`scan_full_${how}`] = count;
+        this.trace({
+            scan_files: scanCount, scan_pruned: prunedCount, scan_ms: Date.now() - scanStart, index_built: String(refIdx.isBuilt),
+            scan_sparse: sparseReads, scan_full: scanCount - sparseReads, ...fullReads,
+        });
 
         // Optionally strip the declaration itself
         if (!context.includeDeclaration && declarationFile && declarationLine >= 0) {
@@ -2749,9 +2758,23 @@ export class ReferencesProvider {
         currentDocument?: TextDocument,
         candidateOverloads?: Array<{ signature: string; declarationLine: number }>,
         globalScope?: Map<string, string>,
-        pendingChains?: PendingChainHit[]
+        pendingChains?: PendingChainHit[],
+        nameSearchReads?: Record<string, number>
     ): Location[] {
-        const tokens = this.getTokensForUri(fileUri);
+        // #936 — with `nameSearchReads` (the member search's scan of candidate files), a closed
+        // file the cache does not hold may be read sparsely: this function reads the tokens on
+        // the lines that hold the name, and of the rest the procedures, the classes and what the
+        // variable-type index reads (labels and data sections), all of which a sparse read has.
+        // How the file was read is counted there. Every other caller reads the file's tokens.
+        let tokens: Token[];
+        if (nameSearchReads) {
+            const read = this.tokenCache.getTokensForNameSearch(fileUri, memberName);
+            const how = read.read === 'full' ? read.reason ?? 'full' : read.read;
+            nameSearchReads[how] = (nameSearchReads[how] ?? 0) + 1;
+            tokens = read.tokens;
+        } else {
+            tokens = this.getTokensForUri(fileUri);
+        }
         if (!tokens || tokens.length === 0) return [];
 
         // P2b track-(b) + Phase B+: file-level variable-type index covering Tiers 2-5.

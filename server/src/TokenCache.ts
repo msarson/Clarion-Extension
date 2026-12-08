@@ -5,6 +5,7 @@ import { DocumentStructure, SourceLines } from './DocumentStructure';
 import LoggerManager from './logger';
 import * as fs from 'fs';
 import { readSourceText } from './utils/SourceText'; // #879
+import { isPlainName, planSparseLines, sparseReadFails } from './tokenizer/SparseLines'; // #936
 
 const logger = LoggerManager.getLogger("TokenCache");
 logger.setLevel("error");
@@ -45,6 +46,17 @@ export interface ClosedFileDates {
 interface ClosedFileEntry extends ClosedFileDates {
     tokens: Token[];
     structure?: DocumentStructure;
+}
+
+/**
+ * #936 — the tokens a search for one name reads of a file, and where they came from: the
+ * editor (`open`), the closed-file cache (`cached`), a sparse read of the file (`sparse`), or
+ * a full read of it (`full`, with the reason no sparse read was made or kept).
+ */
+export interface NameSearchRead {
+    tokens: Token[];
+    read: 'open' | 'cached' | 'sparse' | 'full';
+    reason?: string;
 }
 
 /**
@@ -457,6 +469,58 @@ export class TokenCache {
         const open = this.getTokensByUriCaseInsensitive(uri);
         if (open) return open;
         return this.readClosedFile(uri, false)?.tokens ?? [];
+    }
+
+    /** #936 — whether a name search may read a closed file sparsely. For tests: no setting turns it off. */
+    public static sparseNameSearch = true;
+
+    /**
+     * #936 — the tokens of `uri` for a search for `name`, a search that reads the tokens on the
+     * lines holding the name and the declarations around them (labels, procedures, routines,
+     * data sections) and nothing else. A file the editor or the closed-file cache holds is
+     * answered from there. Any other is read sparsely (tokenizer/SparseLines): the lines of
+     * code that cannot matter to such a search are not tokenized. Those tokens are handed to
+     * the caller and kept nowhere: no other reader can be given them, and the caller must not
+     * pass them on as the file's tokens. Their structure is not the file's either (a structure
+     * in code is not paired with its END).
+     *
+     * The file is read in full, and kept as getTokensForClosedFile keeps it, when the name is
+     * not a plain identifier, when no line can be passed over, and when the sparse tokens
+     * cannot stand for the full ones (SparseLines.sparseReadFails, and a structure left open
+     * where code begins).
+     */
+    public getTokensForNameSearch(uri: string, name: string): NameSearchRead {
+        const open = this.getTokensByUri(uri);
+        if (open) return { tokens: open, read: 'open' };
+        const full = (reason: string): NameSearchRead => ({ tokens: this.readClosedFile(uri, false)?.tokens ?? [], read: 'full', reason });
+        // Known before the file is looked at: no plan is made for these.
+        if (!TokenCache.sparseNameSearch) return full('off');
+        if (!isPlainName(name)) return full('name');
+
+        const filePath = decodeURIComponent(uri.replace(/^file:\/\/\//, '')).replace(/\//g, '\\');
+        if (TokenCache.NON_SOURCE_EXTENSION.test(filePath)) return { tokens: [], read: 'full', reason: 'not_source' };
+        let mtimeMs: number;
+        try { mtimeMs = fs.statSync(filePath).mtimeMs; } catch { return { tokens: [], read: 'full', reason: 'unreadable' }; }
+        const key = TokenCache.canonicalKey(uri);
+        const cached = this.closedFileCache.get(key);
+        if (cached && TokenCache.sameDates(cached, mtimeMs)) {
+            // LRU touch, as readClosedFile does.
+            this.closedFileCache.delete(key);
+            this.closedFileCache.set(key, cached);
+            return { tokens: cached.tokens, read: 'cached' };
+        }
+
+        let content: string;
+        try { content = readSourceText(filePath); } catch { return { tokens: [], read: 'full', reason: 'unreadable' }; }
+        const plan = planSparseLines(content.split(/\r?\n/), name);
+        if (plan.unsafe) return full(plan.unsafe);
+        if (plan.skipped === 0) return full('nothing_skipped');
+        const tokenizer = new ClarionTokenizer(content, 2, false, false, plan);
+        const tokens = tokenizer.tokenize();
+        const failed = sparseReadFails(tokens, plan) ??
+            (tokenizer.getDocumentStructure()?.structureOpenWhereCodeBegins ? 'structure' : undefined);
+        if (failed) return full(failed);
+        return { tokens, read: 'sparse' };
     }
 
     /**
