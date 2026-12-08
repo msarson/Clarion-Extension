@@ -148,14 +148,15 @@ suite('Discarded-return check reads the files that can declare a call (#937)', (
         });
     });
 
-    test('the pass reads the PROGRAM and what it includes, whatever else is held', async () => {
+    test('the pass reads the PROGRAM and the file its MAP includes, whatever else is held', async () => {
         const doc = open('modone.clw');
         await warned(doc);
         const fresh = __lastCrossFileFilesScannedForTest();
         open('modtwo.clw'); // a sibling module: its MAP is its own
         await new HoverProvider().provideHover(doc, at('modone.clw', 'Got = Second(1)', 'Second'));
         await warned(doc);
-        assert.deepStrictEqual({ fresh, after: __lastCrossFileFilesScannedForTest() }, { fresh: 3, after: 3 });
+        // The class header the PROGRAM includes holds no MAP: it is not tokenized.
+        assert.deepStrictEqual({ fresh, after: __lastCrossFileFilesScannedForTest() }, { fresh: 2, after: 2 });
     });
 
     test('a declaring file open in the editor is read from the editor', async () => {
