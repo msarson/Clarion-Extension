@@ -407,6 +407,9 @@ export class ClarionTokenizer {
         let previousLineContinues = false;
         // #940: the last line with code opened with a dot and was no member of the line above it.
         let dotLineWithoutReceiver = false;
+        // #940: the last line with code ends in the continuation, and each line holding only the
+        // continuation since then hangs directly under a line that continues.
+        let codeContinuesToHere = false;
         // #821: open '(' / '<' depth at the end of the statement's lines so far.
         let openParensCarried = 0;
         let openBracketsCarried = 0;
@@ -931,9 +934,9 @@ export class ClarionTokenizer {
             let dot = 0;
             while (dot < line.length && (line[dot] === ' ' || line[dot] === '\t')) dot++;
             const opensWithDot = line[dot] === '.';
+            const directlyContinued = continuesStatement && lineNumber > 0 && ClarionTokenizer.endsWithContinuation(lines[lineNumber - 1]);
             let marked = false;
-            if (opensWithDot && !dotLineWithoutReceiver && continuesStatement &&
-                lineNumber > 0 && ClarionTokenizer.endsWithContinuation(lines[lineNumber - 1])) {
+            if (opensWithDot && !dotLineWithoutReceiver && directlyContinued && codeContinuesToHere) {
                 for (let t = firstTokenOfLine; t < this.tokens.length; t++) {
                     const first = this.tokens[t];
                     if (first.start !== dot + 1) continue;
@@ -941,13 +944,22 @@ export class ClarionTokenizer {
                     break;
                 }
             }
-            // A line holding only the continuation stands between two lines without changing this.
-            let barOnly = true;
-            for (let t = firstTokenOfLine; t < this.tokens.length && barOnly; t++) {
+            // A line holding only the continuation (and perhaps a comment) carries the line above
+            // it on to the next, when it hangs directly under a line that continues: under a
+            // finished statement, or after an empty line, nothing is continued through it.
+            let sawBar = false;
+            let sawCode = false;
+            for (let t = firstTokenOfLine; t < this.tokens.length && !sawCode; t++) {
                 const type = this.tokens[t].type;
-                barOnly = type === TokenType.LineContinuation || type === TokenType.Comment;
+                if (type === TokenType.LineContinuation) sawBar = true;
+                else if (type !== TokenType.Comment) sawCode = true;
             }
-            if (!barOnly) dotLineWithoutReceiver = opensWithDot && !marked;
+            if (sawBar && !sawCode) {
+                if (!directlyContinued) codeContinuesToHere = false;
+            } else {
+                dotLineWithoutReceiver = opensWithDot && !marked;
+                codeContinuesToHere = previousLineContinues; // this line ends in the continuation
+            }
         }
 
         // 🔬 PROFILING: Report pattern timing statistics (counters only populate under the trace flag — #353)
