@@ -387,6 +387,81 @@ suite('The name index answers for an open file\'s unsaved text (#938)', () => {
             const found = await procedureHits();
             assert.ok(found.includes(`steady.clw${CALL}`), `the editor's text is searched: ${found.join(', ')}`);
         });
+
+        test('a file deleted from disk while open is still answered for from the editor\'s text', () => {
+            editorHolds('steady.clw', 2, edited(files['steady.clw']));
+            fs.rmSync(path.join(dir, 'steady.clw'));
+            letTheMemoLapse();
+            const idx = ReferenceCountIndex.getInstance();
+            // A look at the disk would fail here, and a failed look answers "may contain".
+            assert.strictEqual(idx.mayContain(uriOf('steady.clw'), 'NoSuchName'), false, 'the text has no such name, and the disk is not asked');
+            assert.strictEqual(idx.mayContain(uriOf('steady.clw'), 'DoWork'), true, 'the unsaved call is known');
+        });
+
+        test('the editor may spell the path otherwise than the project does', async () => {
+            // Upper case throughout and the drive's colon encoded, as an editor may send it.
+            const spelled = `file:///${path.join(dir, 'saved.clw').replace(/\\/g, '/').toUpperCase().replace(':', '%3A')}`;
+            const idx = ReferenceCountIndex.getInstance();
+            const firstEdit = files['saved.clw'].replace('Tally ctTally', 'Tally ctTally\r\nSeen  LONG');
+            idx.updateFile(spelled, firstEdit);
+            saveToDisk('saved.clw', firstEdit);
+            idx.updateFile(spelled, edited(firstEdit));
+            letTheMemoLapse();
+            await idx.verifyFilesFresh(seedPaths);
+            assert.strictEqual(idx.mayContain(path.join(dir, 'saved.clw'), 'DoWork'), true, 'asked by the project\'s path: the unsaved call is known');
+            assert.strictEqual(idx.mayContain(uriOf('saved.clw'), 'Bump'), true, 'asked by a plain URI: the unsaved member use is known');
+        });
+    });
+
+    suite('a document and the build of the index', () => {
+        /** The cache the build leaves on disk for the next start, as it was written. */
+        const persisted = (rel: string): { [name: string]: number } | undefined => {
+            const idx = ReferenceCountIndex.getInstance() as unknown as { diskCachePath(list: string[]): string };
+            const cache = JSON.parse(fs.readFileSync(idx.diskCachePath(seedPaths), 'utf8')) as { files: { [p: string]: { counts: { [name: string]: number } } } };
+            return cache.files[path.join(dir, rel).toLowerCase().replace(/\\/g, '/')]?.counts;
+        };
+
+        test('open with unsaved text before the index is built: a search after the build finds the unsaved call', async () => {
+            ReferenceCountIndex.getInstance().reset();
+            editorHolds('steady.clw', 2, edited(files['steady.clw']));
+            await build();
+            letTheMemoLapse();
+            const found = await procedureHits();
+            assert.ok(found.includes(`steady.clw${CALL}`), `found: ${found.join(', ')}`);
+            assert.ok(!persisted('steady.clw')?.dowork, 'and what was typed is not in the cache kept for the next start');
+        });
+
+        test('edited while the index is being built: the build does not put the disk copy back', async () => {
+            const idx = ReferenceCountIndex.getInstance();
+            idx.reset();
+            // The build has begun and is waiting on the disk when the edit arrives.
+            const building = idx.buildInBackground(seedPaths);
+            editorHolds('steady.clw', 2, edited(files['steady.clw']));
+            await building;
+            letTheMemoLapse();
+            const found = await procedureHits();
+            assert.ok(found.includes(`steady.clw${CALL}`), `found: ${found.join(', ')}`);
+            assert.ok(!persisted('steady.clw')?.dowork, 'and what was typed is not in the cache kept for the next start');
+        });
+
+        test('a rebuild with a document open keeps the editor\'s text, and the cache holds the disk copy\'s names', async () => {
+            editorHolds('busy.clw', 2, idleModule('Busy'));
+            await build();
+            letTheMemoLapse();
+            const found = await procedureHits();
+            assert.ok(!found.some(h => h.startsWith('busy.clw:')), `the call deleted in the editor is not listed: ${found.join(', ')}`);
+            assert.strictEqual(ReferenceCountIndex.getInstance().mayContain(uriOf('busy.clw'), 'DoWork'), false, 'the index answers for the editor\'s text');
+            const kept = persisted('busy.clw');
+            assert.ok(kept === undefined || kept.dowork === 1, 'the cache has the disk copy\'s count or no entry, never the editor\'s');
+        });
+
+        test('closing a file the index was never told is open changes nothing', () => {
+            const idx = ReferenceCountIndex.getInstance();
+            editorCloses('worker.clw');
+            assert.strictEqual(idx.getCountInFile('DoWork', uriOf('worker.clw')), 1, 'its counts are kept');
+            // With its date forgotten the index could not say "not here" before the next freshness pass.
+            assert.strictEqual(idx.mayContain(uriOf('worker.clw'), 'Bump'), false, 'and so is the date they were read at');
+        });
     });
 });
 
