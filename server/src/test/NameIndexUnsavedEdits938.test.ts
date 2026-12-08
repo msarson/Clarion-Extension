@@ -499,14 +499,25 @@ suite('The name index answers for an open file\'s unsaved text (#938)', () => {
     // event still reaches the index. What the index does with it is tested above.
     suite('the server tells the index', () => {
         const src = fs.readFileSync(path.join(__dirname, '..', '..', '..', '..', 'server', 'src', 'server.ts'), 'utf8');
-        /** The text of the handler that starts with `opening`, to the line that closes it. */
+        /**
+         * The code of the handler that starts with `opening`, to the line that closes it. Lines
+         * that are only a comment are left out: a call that has been commented out is not a call.
+         */
         const handler = (opening: string) => {
             const start = src.indexOf(opening);
             assert.ok(start >= 0, `server.ts has ${opening}`);
             const end = src.indexOf('\n});', start);
             assert.ok(end > start, `${opening} is closed`);
-            return src.slice(start, end);
+            return src.slice(start, end).split('\n').filter(line => !/^\s*\/\//.test(line)).join('\n');
         };
+
+        test('a call that is commented out is not read as a call', () => {
+            const kept = ['    lastProcessedVersions.delete(uri);', '    // lastValidatedVersions.delete(uri);']
+                .filter(line => !/^\s*\/\//.test(line)).join('\n');
+            assert.match(kept, /lastProcessedVersions\.delete\(uri\)/);
+            assert.doesNotMatch(kept, /lastValidatedVersions\.delete\(uri\)/);
+            assert.doesNotMatch(handler('documents.onDidClose('), /^\s*\/\//m, 'no comment line is left in a handler\'s text');
+        });
 
         // The manager also raises a change for an open, and that one is dropped as a repeat of
         // text already seen (#359) before it reaches the index: a document opened with unsaved
@@ -529,6 +540,14 @@ suite('The name index answers for an open file\'s unsaved text (#938)', () => {
         // nor anything else the handler does.
         test('a close forgets the last version handled, so the edits after a reopen are not dropped', () => {
             assert.match(handler('documents.onDidClose('), /lastProcessedVersions\.delete\(uri\)/);
+        });
+
+        // The same cause, in the check that validates a document: it is skipped for a version
+        // already validated for that URI. A document closed and opened again at the version it
+        // was last validated at (opened, never edited, closed: version 1 both times) would be
+        // skipped, and its diagnostics were thrown away when it closed.
+        test('a close forgets the last version validated, so a document opened again is validated', () => {
+            assert.match(handler('documents.onDidClose('), /lastValidatedVersions\.delete\(uri\)/);
         });
 
         // The lens resolve awaits between reading the document and telling the index its text.
