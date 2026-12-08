@@ -2,6 +2,7 @@ import * as assert from 'assert';
 import * as fs from 'fs';
 import * as path from 'path';
 import { TextDocument } from 'vscode-languageserver-textdocument';
+import { DocumentValidationTracker } from '../utils/DocumentValidationTracker';
 
 /**
  * #943 — what a close leaves behind for validation.
@@ -62,36 +63,9 @@ suite('A close cancels the validation timer and a closed document is not validat
         tracker.lastValidated.delete(uri);
     };
 
-    /**
-     * The red run only: server.ts as it stands before the fix, line for line, in the tracker's
-     * shape, so that each test fails on what the server does and not on a missing module. A
-     * version is recorded for whatever document is passed; liveness is a comparison of version
-     * numbers; a close does not reach the timer. Replaced by the tracker with the fix.
-     */
-    class ServerBeforeTheFix implements Tracker {
-        readonly lastValidated = new Map<string, number>();
-        private readonly timers = new Map<string, NodeJS.Timeout>();
-        private readonly beingEdited = new Set<string>();
-        constructor(private readonly live: (uri: string) => TextDocument | undefined) {}
-        isLive(document: TextDocument): boolean { return this.live(document.uri)?.version === document.version; }
-        admit(document: TextDocument, force = false): Admission {
-            if (this.lastValidated.get(document.uri) === document.version && !force) return 'duplicate';
-            this.lastValidated.set(document.uri, document.version);
-            return 'run';
-        }
-        debounce(uri: string, delayMs: number, work: () => void): void {
-            const existing = this.timers.get(uri);
-            if (existing) clearTimeout(existing);
-            this.beingEdited.add(uri);
-            this.timers.set(uri, setTimeout(() => { this.beingEdited.delete(uri); work(); this.timers.delete(uri); }, delayMs));
-        }
-        cancel(_uri: string): void { /* onDidClose does nothing about the timer */ }
-        isBeingEdited(uri: string): boolean { return this.beingEdited.has(uri); }
-    }
-
     setup(() => {
         open = new Map();
-        tracker = new ServerBeforeTheFix(uri => open.get(uri));
+        tracker = new DocumentValidationTracker(uri => open.get(uri));
     });
 
     suite('the timer an edit starts', () => {

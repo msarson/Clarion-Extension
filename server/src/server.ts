@@ -711,8 +711,13 @@ const tokenCache = TokenCache.getInstance();
 
 export let globalClarionSettings: any = {};
 
+// #943: what validation remembers per open document (the last version validated, the timer
+// an edit starts, the documents being edited), and whether a document object is still the
+// one the editor holds. A document closed and opened again is a new object.
+import { DocumentValidationTracker } from './utils/DocumentValidationTracker';
+const validationTracker = new DocumentValidationTracker(uri => documents.get(uri) ?? unopenedDocs.get(uri));
 // Track last validated document versions to avoid duplicate work
-const lastValidatedVersions = new Map<string, number>();
+const lastValidatedVersions = validationTracker.lastValidated;
 
 // #359 — skip identical-content change events (the TextDocuments manager fires
 // onDidChangeContent for didOpen too, and clients emit no-op didChange on tab
@@ -769,8 +774,6 @@ function inUnopenedLane<T>(work: () => Promise<T>): Promise<T> {
     unopenedLane = run.catch(() => undefined).then(() => new Promise<void>(resolve => setImmediate(resolve)));
     return run;
 }
-/** The version a pass must still match: the open document's, else the unopened one being checked. */
-const liveVersion = (uri: string): number | undefined => documents.get(uri)?.version ?? unopenedDocs.get(uri)?.version;
 
 function publishDiagnostics(document: TextDocument, version: number, diagnostics: Diagnostic[], state: DiagnosticsState): void {
     const resultId = diagnosticsStore.record(document.uri, version, state, diagnostics);
@@ -816,8 +819,17 @@ async function validateTextDocumentInBackground(document: TextDocument, caller: 
         // Exception: cross-file re-validation must bypass this guard because the
         // document content hasn't changed but a *related* file has, so diagnostics
         // that reference the related file may now be stale.
-        const lastVersion = lastValidatedVersions.get(document.uri);
-        if (lastVersion === document.version && caller !== 'crossFileUpdate') {
+        // #943: and never for a document object the editor no longer holds. A timer or a
+        // re-check loop that took the object before a close still has it; validated here, its
+        // version would be recorded after the close forgot it, and the document opened again
+        // at that version would be skipped as a duplicate with its diagnostics gone.
+        // The version is recorded here, before any async work, so duplicate-skip still works.
+        const admission = validationTracker.admit(document, caller === 'crossFileUpdate');
+        if (admission === 'not-live') {
+            logger.info(`⚡ [DIAG] Skipping validation of a closed document caller=${caller} v${document.version} uri=${document.uri}`);
+            return;
+        }
+        if (admission === 'duplicate') {
             logger.info(`⚡ [DIAG] Skipping duplicate validation caller=${caller} v${document.version} uri=${document.uri}`);
             return;
         }
@@ -833,9 +845,7 @@ async function validateTextDocumentInBackground(document: TextDocument, caller: 
             });
         }
 
-        // Record version before any async work so duplicate-skip still works
         const startVersion = document.version;
-        lastValidatedVersions.set(document.uri, document.version);
 
         // Provide a live-document getter so both sync and async cross-file diagnostics
         // can read open files even when the TokenCache entry was cleared.
@@ -852,7 +862,10 @@ async function validateTextDocumentInBackground(document: TextDocument, caller: 
         const tokens = getTokens(document);
         // True once a newer version of this document exists: this pass's answer would be
         // discarded, so it stops at its next yield and the version is reported superseded.
-        const isStale = () => liveVersion(document.uri) !== startVersion; // #696
+        // #696: an unopened tab's document counts as live for the length of its pass. #943: the
+        // object is asked for, not only its version: closed and opened again at the same
+        // version, this pass belongs to a document that is gone.
+        const isStale = () => !validationTracker.isLive(document) || document.version !== startVersion;
         const syncStart = Date.now();
         // #715 step 2: the sync checks yield to requests between them. As one block they held
         // a hover that arrived during the pass for up to a second on a 60k-line module.
@@ -1019,7 +1032,7 @@ async function validateTextDocumentInBackground(document: TextDocument, caller: 
         const asyncMs = Date.now() - asyncStart;
 
         // Stale-version guard: document may have changed while we were resolving types
-        if (liveVersion(document.uri) !== startVersion) { // #696 — an unopened tab's pass counts too
+        if (isStale()) {
             perfLogger.perf("validateTextDocument stale-skip", {
                 total_ms: Date.now() - validateStart,
                 token_count: tokens.length,
@@ -1058,11 +1071,8 @@ async function validateTextDocumentInBackground(document: TextDocument, caller: 
 
 // ✅ Token Cache for Performance
 
-// 🚀 PERF: Per-document debounce map
-const debounceTimeouts = new Map<string, NodeJS.Timeout>();
-
-// 🚀 PERF: Track documents being actively edited (serve stale tokens during typing)
-const documentsBeingEdited = new Set<string>();
+// 🚀 PERF: the per-document debounce timers, and the documents being actively edited (stale
+// tokens are served during typing), are the validation tracker's (#943).
 
 // 🚀 PERF: Track last processed document version to avoid redundant work
 const lastProcessedVersions = new Map<string, number>();
@@ -1125,7 +1135,7 @@ connection.onFoldingRanges((params: FoldingRangeParams) => {
         logger.info(`📂 [DEBUG] Computing folding ranges for: ${uri}, language: ${document.languageId}`);
         
         // 🚀 PERF: If document is being edited, return cached folding ranges immediately
-        if (documentsBeingEdited.has(uri) && foldingCache.has(uri)) {
+        if (validationTracker.isBeingEdited(uri) && foldingCache.has(uri)) {
             logger.info(`⚡ [PERF] Document being edited, returning cached folding ranges`);
             return foldingCache.get(uri)!;
         }
@@ -1742,16 +1752,6 @@ documents.onDidChangeContent(event => {
         // Update last processed version
         lastProcessedVersions.set(uri, currentVersion);
 
-        // 🚀 PERF: Per-document debounce - clear existing timeout for THIS document
-        const existingTimeout = debounceTimeouts.get(uri);
-        if (existingTimeout) {
-            logger.info(`🔄 Resetting debounce for: ${uri}`);
-            clearTimeout(existingTimeout);
-        }
-
-        // 🚀 PERF: Mark document as being edited (serve stale tokens)
-        documentsBeingEdited.add(uri);
-        
         // 🚀 PERF: Invalidate caches immediately so fresh data is computed after debounce
         symbolCache.delete(uri);
         symbolCacheVersions.delete(uri);
@@ -1772,13 +1772,15 @@ documents.onDidChangeContent(event => {
 
         // 🚀 PERF: Don't clear cache until debounce completes
         // This allows other features to use stale tokens while user is typing
-        const timeout = setTimeout(async () => {
+        // 🚀 PERF: Per-document debounce: an earlier timer for THIS document is replaced, and
+        // the document counts as being edited (stale tokens are served) until the timer runs.
+        // #943: a close cancels it (onDidClose), so it never runs for a document that is gone.
+        validationTracker.debounce(uri, 500, async () => {
             try {
                 logger.info(`🔍 Debounce timeout triggered, refreshing tokens for: ${uri}`);
-                
-                // Clear "being edited" flag FIRST
-                documentsBeingEdited.delete(uri);
-                
+
+                // The "being edited" flag is already cleared (the tracker does it first).
+
                 // Caches already cleared immediately on change - no need to clear again
                 
                 // Token cache already cleared if structure-affecting (above)
@@ -1817,17 +1819,10 @@ documents.onDidChangeContent(event => {
                 // 🔄 Notify client that document symbols have changed
                 // This triggers structure view to refresh with fresh symbols
                 connection.sendNotification('clarion/symbolsRefreshed', { uri });
-                
-                // Clean up timeout from map
-                debounceTimeouts.delete(uri);
             } catch (tokenError) {
                 logger.error(`❌ Error refreshing tokens in debounce: ${tokenError instanceof Error ? tokenError.message : String(tokenError)}`);
-                documentsBeingEdited.delete(uri); // Cleanup on error
             }
-        }, 500);
-        
-        // Store timeout for this document
-        debounceTimeouts.set(uri, timeout);
+        });
     } catch (error) {
         logger.error(`❌ Error in onDidChangeContent: ${error instanceof Error ? error.message : String(error)}`);
         logger.error(`❌ Error stack: ${error instanceof Error && error.stack ? error.stack : 'No stack available'}`);
@@ -2135,6 +2130,9 @@ documents.onDidClose(event => {
         // document opened again at that version (opened, not edited, closed) was not
         // validated, and its stored diagnostics are dropped on the next line.
         lastValidatedVersions.delete(uri);
+        // #943: the timer a last edit started would run with the document object that has
+        // just gone: cancelled, and the document is no longer being edited.
+        validationTracker.cancel(uri);
         diagnosticsStore.clear(uri); // #545
         lastPulledResultId.delete(uri);
 
