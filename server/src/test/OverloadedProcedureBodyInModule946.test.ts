@@ -78,6 +78,8 @@ const SOURCES: Sources = {
         '  N = Terse(1, 2, 3)',
         '  N = Wrap(N, 1)',
         '  N = Wrap(S, 1)',
+        '  Brief(S)',
+        "  Terse('b', 3)",
     ],
     'protos.inc': [
         "    MODULE('helper.clw')",
@@ -204,8 +206,9 @@ const lineOf = (file: string, start: string): string => {
     assert.ok(line >= 0, `no line starting "${start}" in ${file}`);
     return `${file}:${line + 1}`;
 };
-const callAt = (call: string) => {
-    const line = SOURCES['prog.clw'].findIndex(text => text.includes(`= ${call}`));
+/** The call in an assignment, or with `statement` the call that is a line of its own. */
+const callAt = (call: string, statement = false) => {
+    const line = SOURCES['prog.clw'].findIndex(text => statement ? text.trim() === call : text.includes(`= ${call}`));
     assert.ok(line >= 0, call);
     return { line, character: SOURCES['prog.clw'][line].indexOf(call) + 1 };
 };
@@ -231,8 +234,8 @@ suite('The body of an overloaded procedure, found in the module its MODULE names
             body: links.length > 1 ? links[links.length - 1] : '(no body link)',
         };
     };
-    const implementation = async (call: string): Promise<string> => {
-        const found = await new ImplementationProvider().provideImplementation(fx.open('prog.clw'), callAt(call));
+    const implementation = async (call: string, statement = false): Promise<string> => {
+        const found = await new ImplementationProvider().provideImplementation(fx.open('prog.clw'), callAt(call, statement));
         const list = (Array.isArray(found) ? found : found ? [found] : []) as Array<{ uri: string; range: { start: { line: number } } }>;
         return list.map(l => `${path.basename(decodeURIComponent(l.uri)).toLowerCase()}:${l.range.start.line + 1}`).join(', ');
     };
@@ -269,8 +272,8 @@ suite('The body of an overloaded procedure, found in the module its MODULE names
         });
     });
 
-    // A prototype written `Name(types)`, with no PROCEDURE or FUNCTION, reads like a call. The
-    // search for the body takes it as one, and a type is not an argument it can read.
+    // A prototype written `Name(types)`, with no PROCEDURE or FUNCTION, reads like a call, and
+    // a call written as a statement reads like such a prototype.
     suite('prototypes written without PROCEDURE', () => {
         test('a different number of parameters: the card links the body the call\'s arguments pick', async () => {
             assert.deepStrictEqual(await card("Terse('a', 2)"),
@@ -280,9 +283,21 @@ suite('The body of an overloaded procedure, found in the module its MODULE names
             assert.strictEqual(await implementation("Terse('a', 2)"), lineOf('brief.clw', 'Terse PROCEDURE(STRING'));
             assert.strictEqual(await implementation('Terse(1)'), lineOf('brief.clw', 'Terse PROCEDURE(LONG'));
         });
-        test('known limitation: by-reference types, the card shows the *STRING prototype and links the first body', async () => {
+        test('by-reference types: the card for the *STRING call links the second body', async () => {
             assert.deepStrictEqual(await card('Brief(S)'),
-                { prototype: 'Brief(*STRING),LONG', body: lineOf('brief.clw', 'Brief PROCEDURE(*LONG') });
+                { prototype: 'Brief(*STRING),LONG', body: lineOf('brief.clw', 'Brief PROCEDURE(*STRING') });
+        });
+        test('by-reference types: the card for the *LONG call links the first body', async () => {
+            assert.deepStrictEqual(await card('Brief(N)'),
+                { prototype: 'Brief(*LONG),LONG', body: lineOf('brief.clw', 'Brief PROCEDURE(*LONG') });
+        });
+        test('a call written as a statement is still read as a call: its arguments pick the body', async () => {
+            assert.strictEqual(await implementation("Terse('b', 3)", true), lineOf('brief.clw', 'Terse PROCEDURE(STRING'));
+        });
+        test('a call written as a statement, its argument a variable: not taken for a prototype, the first body as before', async () => {
+            // Which prototype a variable argument picks is #948; here the call line `Brief(S)`
+            // must not be read as a prototype with a parameter of type S.
+            assert.strictEqual(await implementation('Brief(S)', true), lineOf('brief.clw', 'Brief PROCEDURE(*LONG'));
         });
         test('a call line that matches no body: the first body', async () => {
             assert.strictEqual(await implementation('Terse(1, 2, 3)'), lineOf('brief.clw', 'Terse PROCEDURE(LONG'));
