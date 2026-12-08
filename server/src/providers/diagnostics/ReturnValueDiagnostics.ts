@@ -12,7 +12,7 @@ import { DocumentStructure } from '../../DocumentStructure';
 import { SolutionManager } from '../../solution/solutionManager';
 import { CrossFileResolver } from '../../utils/CrossFileResolver';
 import { getCrossFileEpoch } from '../../utils/crossFileEpoch';
-import { FileRelationshipGraph } from '../../FileRelationshipGraph';
+import { FileEdge, FileRelationshipGraph } from '../../FileRelationshipGraph';
 import { pathToCanonicalUri } from '../../utils/UriUtils';
 import { classifyIncludedPrototypes, includedSectionLines } from '../../utils/ScopeAnalyzer';
 import { fileMayHoldMapStructure, __resetMapStructureAnswersForTest } from '../../utils/MapStructureText';
@@ -416,34 +416,58 @@ interface DeclaringFile {
  * #937 — the files `filePath` INCLUDEs, from the file graph's edges, each told apart by the
  * INCLUDE that names it in `tokens`: inside a MAP of this file or not, and under which SECTION.
  * With no tokens (a file passed over on its text holds no MAP) every include is outside one.
- * An edge is matched to its INCLUDE by line, then by file name: the graph is rescanned after
- * the tokens on an edit, and a line may have moved in between.
+ *
+ * #944 — each edge stands for one INCLUDE of the tokens, and a file may be included twice, inside
+ * a MAP and outside it, or under two SECTIONs. An edge is its INCLUDE of the same line and file
+ * name. The graph is rescanned after the tokens on an edit, and a line may have moved in between:
+ * an edge whose line holds no INCLUDE of its file takes the next INCLUDE of that name no edge has
+ * taken, in order, and when none is left the one nearest its line. An edge whose file the tokens
+ * do not include at all is outside a MAP.
  */
 function includesOf(graph: FileRelationshipGraph, filePath: string, tokens: Token[] | null): DeclaringFile[] {
     const edges = graph.getForwardEdges(filePath).filter(e => e.type === 'INCLUDE');
     if (edges.length === 0) return [];
-    const inMaps: { line: number; file: string; section?: string }[] = [];
+    interface Include { line: number; file: string; inMap: boolean; section?: string; taken: boolean }
+    const includes: Include[] = [];
     if (tokens) {
         const maps = tokens.filter(t => t.type === TokenType.Structure && t.finishesAt !== undefined && t.value.toUpperCase() === 'MAP');
-        if (maps.length > 0) {
-            for (let i = 0; i + 2 < tokens.length; i++) {
-                const t = tokens[i];
-                // The INCLUDEs ScopeAnalyzer.getMapTokensWithIncludes takes for a MAP's own.
-                if (t.inactiveByCondition || t.value.toUpperCase() !== 'INCLUDE') continue;
-                if (tokens[i + 1].value !== '(' || tokens[i + 2].type !== TokenType.String) continue;
-                if (!maps.some(m => t.line > m.line && t.line < m.finishesAt!)) continue;
-                const file = path.basename(tokens[i + 2].value.replace(/^'|'$/g, '').replace(/\\/g, '/')).toLowerCase();
-                const section = tokens[i + 3]?.value === ',' && tokens[i + 4]?.type === TokenType.String
-                    ? tokens[i + 4].value.replace(/^'|'$/g, '')
-                    : undefined;
-                inMaps.push({ line: t.line, file, section });
-            }
+        // With no MAP in the file no INCLUDE is inside one: nothing to tell apart.
+        for (let i = 0; maps.length > 0 && i + 2 < tokens.length; i++) {
+            const t = tokens[i];
+            // The INCLUDEs ScopeAnalyzer.getMapTokensWithIncludes takes for a MAP's own.
+            if (t.inactiveByCondition || t.value.toUpperCase() !== 'INCLUDE') continue;
+            if (tokens[i + 1].value !== '(' || tokens[i + 2].type !== TokenType.String) continue;
+            const inMap = maps.some(m => t.line > m.line && t.line < m.finishesAt!);
+            const file = path.basename(tokens[i + 2].value.replace(/^'|'$/g, '').replace(/\\/g, '/')).toLowerCase();
+            const section = inMap && tokens[i + 3]?.value === ',' && tokens[i + 4]?.type === TokenType.String
+                ? tokens[i + 4].value.replace(/^'|'$/g, '')
+                : undefined;
+            includes.push({ line: t.line, file, inMap, section, taken: false });
+        }
+    }
+    const baseOf = (edge: FileEdge) => path.basename(edge.toFile.replace(/\\/g, '/')).toLowerCase();
+    const matched = new Map<FileEdge, Include>();
+    if (includes.length > 0) {
+        for (const edge of edges) {
+            const base = baseOf(edge);
+            const own = includes.find(x => !x.taken && x.line === edge.fromLine && x.file === base);
+            if (own) { own.taken = true; matched.set(edge, own); }
+        }
+        for (const edge of edges) {
+            if (matched.has(edge)) continue;
+            const base = baseOf(edge);
+            const named = includes.filter(x => x.file === base);
+            if (named.length === 0) continue;
+            const line = edge.fromLine ?? 0;
+            const next = named.find(x => !x.taken)
+                ?? named.reduce((a, b) => Math.abs(b.line - line) < Math.abs(a.line - line) ? b : a);
+            next.taken = true;
+            matched.set(edge, next);
         }
     }
     return edges.map(edge => {
-        const base = path.basename(edge.toFile.replace(/\\/g, '/')).toLowerCase();
-        const include = inMaps.find(x => x.line === edge.fromLine && x.file === base) ?? inMaps.find(x => x.file === base);
-        return { path: edge.toFile, inMap: include !== undefined, section: include?.section };
+        const include = matched.get(edge);
+        return { path: edge.toFile, inMap: include?.inMap ?? false, section: include?.section };
     });
 }
 
