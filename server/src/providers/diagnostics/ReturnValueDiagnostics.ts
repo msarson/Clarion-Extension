@@ -13,6 +13,7 @@ import { SolutionManager } from '../../solution/solutionManager';
 import { CrossFileResolver } from '../../utils/CrossFileResolver';
 import { getCrossFileEpoch } from '../../utils/crossFileEpoch';
 import { FileRelationshipGraph } from '../../FileRelationshipGraph';
+import { pathToCanonicalUri } from '../../utils/UriUtils';
 
 // #345 phase 4 — cross-pass RVD memos (see the per-pass → module-level note
 // inside validateDiscardedReturnValues). Keys carry (docUri, docVersion);
@@ -365,19 +366,63 @@ function isNonProcReturnMethod(typeStr: string): boolean {
 
 /** #294 visibility: how many files the last cross-file plain-call scan actually covered. */
 let lastCrossFileFilesScanned = 0;
+/** #937 — whether the last scan stopped at the cap with declaring files left unread. */
+let lastCrossFileScanCapped = false;
 
 /** #662 — test hook: the file count of the last cross-file plain-call scan. */
 export function __lastCrossFileFilesScannedForTest(): number {
     return lastCrossFileFilesScanned;
 }
 
-function validateCrossFilePlainCalls(
+/**
+ * #937 — the most files one cross-file pass reads. Half the closed-file cache's bound, so the
+ * files of one pass are all still held when the next pass asks for them.
+ */
+const DECLARING_FILE_CAP = 256;
+let declaringFileCap = DECLARING_FILE_CAP;
+
+/** #937 — test hook: the cap on the files one pass reads; `undefined` restores it. */
+export function __setDeclaringFileCapForTest(cap: number | undefined): void {
+    declaringFileCap = cap ?? DECLARING_FILE_CAP;
+}
+
+/**
+ * #937 — the files that can declare a procedure a plain call in `currentPath` binds to, other
+ * than the document itself: its PROGRAM, then what the document and the PROGRAM INCLUDE, in
+ * the file graph's INCLUDE edges, nearest first. Graph lookups only; no file is read. A walk
+ * that reaches the cap stops there and says so.
+ */
+function declaringFilesOf(graph: FileRelationshipGraph, currentPath: string): { files: string[]; capped: boolean } {
+    const key = (p: string) => p.replace(/\\/g, '/').toLowerCase();
+    const seen = new Set<string>([key(currentPath)]);
+    const files: string[] = [];
+    const queue: string[] = [currentPath];
+    const program = graph.getModuleProgram(currentPath);
+    if (program && !seen.has(key(program))) {
+        seen.add(key(program));
+        files.push(program);
+        queue.push(program);
+    }
+    while (queue.length > 0) {
+        for (const edge of graph.getForwardEdges(queue.shift()!)) {
+            if (edge.type !== 'INCLUDE' || seen.has(key(edge.toFile))) continue;
+            if (files.length >= declaringFileCap) return { files, capped: true };
+            seen.add(key(edge.toFile));
+            files.push(edge.toFile);
+            queue.push(edge.toFile);
+        }
+    }
+    return { files: files.slice(0, declaringFileCap), capped: files.length > declaringFileCap };
+}
+
+async function validateCrossFilePlainCalls(
     currentTokens: Token[],
     document: TextDocument,
     docLines: string[],
     codeRanges: { start: number; end: number }[],
-    getOpenDocumentContent?: (absPath: string) => string | null
-): Diagnostic[] {
+    getOpenDocumentContent?: (absPath: string) => string | null,
+    isStale?: () => boolean
+): Promise<Diagnostic[]> {
     const cache = TokenCache.getInstance();
     const currentUri = document.uri;
 
@@ -392,48 +437,65 @@ function validateCrossFilePlainCalls(
     const warnableProcs = new Map<string, string>(); // nameUpper → returnType
     const excluded = new Set<string>();
 
-    // #662 — the cache holds whatever any feature has tokenized (hover, F12, include walks), so
-    // scanning all of it made this pass's cost and its warnings depend on unrelated activity, and
-    // let another project's same-named procedure warn here. Scan only cached files this document
-    // can see: itself, its PROGRAM, that PROGRAM's modules and what they INCLUDE (#483's rule).
-    // With no file graph for this document (no solution loaded) the scope stays every cached file.
+    // #937 — the files read are the ones that can declare the call: the document's PROGRAM and
+    // what the two INCLUDE, by the file graph (declaringFilesOf). The pass used to scan the files
+    // the open-document map held that the document could reach (#662), so a call warned only once
+    // a hover, a Go to Definition or another check had read its declaring file there, and the
+    // warnings of one file changed with what had been looked at. A module of the same PROGRAM is
+    // not read: the MAP of a MEMBER module is that module's own.
+    // With no file graph for this document (no solution, or a graph not built yet) no file is
+    // looked for: the scope stays every file the open-document map holds, as before.
     const graph = FileRelationshipGraph.getInstance();
     const uriToPath = (u: string) => decodeURIComponent(u.replace(/^file:\/\/\/?/i, '')).replace(/\//g, '\\');
     const currentPath = uriToPath(currentUri);
     const graphKnowsDocument = graph.isKnown(currentPath);
 
     const filesToScan = new Map<string, { uri: string; fsPath?: string }>();
-    for (const uri of cache.getAllCachedUris()) {
-        if (uri.toLowerCase() === currentUri.toLowerCase()) continue;
-        if (graphKnowsDocument && graph.isDeclarationReachableFrom(uriToPath(uri), currentPath) !== true) continue;
-        filesToScan.set(uri.toLowerCase(), { uri });
+    lastCrossFileScanCapped = false;
+    if (graphKnowsDocument) {
+        const declaring = declaringFilesOf(graph, currentPath);
+        lastCrossFileScanCapped = declaring.capped;
+        for (const file of declaring.files) {
+            const uri = pathToCanonicalUri(file);
+            filesToScan.set(uri.toLowerCase(), { uri, fsPath: file.replace(/\//g, '\\') });
+        }
+    } else {
+        for (const uri of cache.getAllCachedUris()) {
+            if (uri.toLowerCase() === currentUri.toLowerCase()) continue;
+            filesToScan.set(uri.toLowerCase(), { uri });
+        }
     }
 
     // #162 V1 included EVERY unopened project source file here. That was only ever affordable
     // because the #293 resolution bug capped "every project file" at ~41; with resolution fixed
     // (~3,016 files) this pass cold-loads and tokenizes the entire solution per validated
     // document, freezing the server for minutes. REVERTED to cached/open files (pre-#162 scope)
-    // per Mark's call — identical to the behavior users actually observed. True solution-wide
-    // coverage returns with the one-pass reference index (#294), which makes it O(total tokens)
-    // once instead of per-document sweeps. NOTE (no silent caps): the
-    // "validateDiscardedReturnValues complete" perf line carries crossfile_files_scanned so the
-    // reduced scope stays visible.
-    lastCrossFileFilesScanned = filesToScan.size;
+    // — identical to the behavior users actually observed. #937 reads the include closure of one
+    // PROGRAM instead, capped (DECLARING_FILE_CAP), never the solution. NOTE (no silent caps): the
+    // "validateDiscardedReturnValues complete" perf line carries crossfile_files_scanned and
+    // crossfile_scan_capped so the scope stays visible.
+    lastCrossFileFilesScanned = 0;
 
+    // A cold pass tokenizes each closed file it reads: let requests in between files (#297).
+    const timeSlice = makeTimeSlicer();
     for (const { uri, fsPath } of filesToScan.values()) {
+        await timeSlice();
+        if (isStale?.()) return [];
+        // What the editor holds wins: the open-document map's entry, then the open buffer of a
+        // file whose entry an edit has just cleared (tokenized as an open document, which it is).
         let otherTokens = cache.getTokensByUri(uri);
         if (!otherTokens) {
-            const pathFromUri = decodeURIComponent(uri.replace(/^file:\/\/\/?/i, '')).replace(/\//g, '\\');
-            const loaded = CrossFileResolver.loadExternalFileTokens(
-                cache,
-                uri,
-                fsPath ?? pathFromUri,
-                getOpenDocumentContent
-            );
-            if (!loaded) continue;
-            otherTokens = loaded.tokens;
+            const pathFromUri = fsPath ?? decodeURIComponent(uri.replace(/^file:\/\/\/?/i, '')).replace(/\//g, '\\');
+            const liveText = getOpenDocumentContent?.(pathFromUri);
+            if (liveText !== null && liveText !== undefined) {
+                otherTokens = CrossFileResolver.loadExternalFileTokens(cache, uri, pathFromUri, () => liveText)?.tokens ?? null;
+            } else {
+                // #937 — a closed file: the date-checked closed-file cache, which registers nothing.
+                otherTokens = cache.getTokensForClosedFile(uri);
+            }
         }
-        if (!otherTokens) continue;
+        if (!otherTokens || otherTokens.length === 0) continue;
+        lastCrossFileFilesScanned++;
 
         for (let i = 0; i < otherTokens.length; i++) {
             const t = otherTokens[i];
@@ -1318,7 +1380,7 @@ export async function validateDiscardedReturnValues(
     const dotCallMs = Date.now() - fnStart;
 
     const crossFileStart = Date.now();
-    const crossFileDiags = validateCrossFilePlainCalls(tokens, document, docLines, codeRanges, getOpenDocumentContent);
+    const crossFileDiags = await validateCrossFilePlainCalls(tokens, document, docLines, codeRanges, getOpenDocumentContent, isStale);
     diagnostics.push(...crossFileDiags);
     const crossFileMs = Date.now() - crossFileStart;
 
@@ -1334,6 +1396,7 @@ export async function validateDiscardedReturnValues(
         dotcall_loop_ms: dotCallMs,
         crossfile_ms: crossFileMs,
         crossfile_files_scanned: lastCrossFileFilesScanned,
+        crossfile_scan_capped: lastCrossFileScanCapped ? 1 : 0,
         dotcall_sites: dotCallSites,
         enum_classes: rvdClassMembersMemo.size,
         enum_resolved_sites: enumResolvedSites,
