@@ -220,7 +220,7 @@ Field      LONG
 
 #### Compiled-Out Code Is Skipped
 
-Code inside an **unconditional `OMIT`** block isn't part of the active build, so diagnostics are not raised inside it and it doesn't count toward reference-count lenses — matching how C++ IDEs treat `#if 0` regions. Structural checks (like the unterminated-block errors above) still apply. **Rename deliberately still rewrites omitted code** — Clarion projects build multiple configurations from one source, and skipping inactive regions would silently break the others. Conditional `OMIT`/`COMPILE` (with a define argument) is conservatively treated as live.
+Code inside an **unconditional `OMIT`** block isn't part of the active build, so diagnostics are not raised inside it. Structural checks (like the unterminated-block errors above) still apply. **Find All References, the reference count above a declaration, Call Hierarchy and Rename all include occurrences there** — Clarion projects build multiple configurations from one source, so a line omitted from this one may be compiled in another. Conditional `OMIT`/`COMPILE` (with a define argument) is conservatively treated as live.
 
 ---
 

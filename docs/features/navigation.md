@@ -344,7 +344,7 @@ A `N references` count appears above every procedure, method, CLASS declaration,
 - **Prototype parameters**: `*ClassName` and `ClassName` parameters in a prototype are both found (Clarion passes a complex type by reference whether or not the `*` is written)
 - **INCLUDE lines**: from an `INCLUDE('file.inc')` line, references list every file that includes it
 - **Include files a PROGRAM reaches**: the candidate set follows the include closure, so a symbol declared in an `.inc` is found wherever that `.inc` is pulled in
-- Occurrences inside unconditional `OMIT` blocks are excluded (they're not in the active build)
+- Occurrences inside `OMIT` blocks are listed, the same places Rename edits — other build configurations may compile that code
 - Works for procedures, classes, variables, methods, type names in declarations
 - Results grouped by file with line previews
 

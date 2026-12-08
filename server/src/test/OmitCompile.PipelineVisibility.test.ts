@@ -10,15 +10,12 @@ import { RenameProvider } from '../providers/RenameProvider';
 import { setServerInitialized } from '../serverState';
 
 /**
- * #255 — OMIT/COMPILE'd-out code was invisible to the pipeline gates. Decided
- * semantics (Mark + Claude 2026-07-07, modeled on clangd/VS inactive-region
- * handling with one deliberate deviation):
+ * #255 — what each feature does with code inside an unconditional OMIT block:
  *
- *   - Diagnostics: SKIP omitted lines (inactive code isn't in the active build)
- *   - References / CodeLens counts: INCLUDE omitted occurrences (#930 — they were
- *     excluded until then; the list is now the set of places Rename edits)
- *   - Rename: INCLUDE omitted occurrences (deviation — Clarion ships multiple
- *     configurations off one source; excluding them silently breaks the others)
+ *   - Diagnostics: SKIP omitted lines (they are not in the active build)
+ *   - References, CodeLens counts and Rename: INCLUDE omitted occurrences (#930
+ *     for the first two) — one source builds several configurations, so a line
+ *     omitted from this one may be compiled in another
  *
  * Plus a detector polarity fix found by the #255 audit: an UNCONDITIONAL
  * COMPILE block is the "always compile this" directive — its body is LIVE
@@ -94,7 +91,7 @@ suite('OMIT/COMPILE pipeline visibility (#255)', () => {
         '  CODE',               // 5
         '  GVar = 1',           // 6 — live use (IN)
         "  OMIT('***')",        // 7
-        '  GVar = 2',           // 8 — omitted use (IN for refs since #930, IN for rename)
+        '  GVar = 2',           // 8 — omitted use (IN for references and for rename)
         '  ***',                // 9
         '  RETURN',             // 10
     ].join('\n');
@@ -113,7 +110,7 @@ suite('OMIT/COMPILE pipeline visibility (#255)', () => {
             `omitted use (line 8) must be IN references — another configuration compiles it, and Rename edits it; got [${lines.join(',')}]`);
     });
 
-    test('rename INCLUDES occurrences inside OMIT blocks (deliberate deviation)', async () => {
+    test('rename INCLUDES occurrences inside OMIT blocks', async () => {
         const uri = 'file:///t255-rename.clw';
         const doc = makeDoc(REF_FIXTURE, uri);
         TokenCache.getInstance().getTokens(doc);
