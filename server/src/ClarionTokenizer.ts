@@ -405,6 +405,8 @@ export class ClarionTokenizer {
         const openTerminators: string[] = [];
         // #771: the previous line ended with '|', so this line continues its statement.
         let previousLineContinues = false;
+        // #940: the last line with code opened with a dot and was no member of the line above it.
+        let dotLineWithoutReceiver = false;
         // #821: open '(' / '<' depth at the end of the statement's lines so far.
         let openParensCarried = 0;
         let openBracketsCarried = 0;
@@ -924,18 +926,28 @@ export class ClarionTokenizer {
             // a name is a member of what the line above ends with. No token stands for that
             // dot, so the name's token carries the fact. The line directly above must end in the
             // continuation: an empty line in between ends the statement for the compiler.
-            if (continuesStatement && lineNumber > 0 && ClarionTokenizer.endsWithContinuation(lines[lineNumber - 1])) {
-                let dot = 0;
-                while (dot < line.length && (line[dot] === ' ' || line[dot] === '\t')) dot++;
-                if (line[dot] === '.') {
-                    for (let t = firstTokenOfLine; t < this.tokens.length; t++) {
-                        const first = this.tokens[t];
-                        if (first.start !== dot + 1) continue;
-                        if (/^[A-Za-z_]/.test(first.value)) first.afterContinuedDot = true;
-                        break;
-                    }
+            // A line above that opens with a dot itself (`.Inner |`) must be such a member too,
+            // or neither has a receiver.
+            let dot = 0;
+            while (dot < line.length && (line[dot] === ' ' || line[dot] === '\t')) dot++;
+            const opensWithDot = line[dot] === '.';
+            let marked = false;
+            if (opensWithDot && !dotLineWithoutReceiver && continuesStatement &&
+                lineNumber > 0 && ClarionTokenizer.endsWithContinuation(lines[lineNumber - 1])) {
+                for (let t = firstTokenOfLine; t < this.tokens.length; t++) {
+                    const first = this.tokens[t];
+                    if (first.start !== dot + 1) continue;
+                    if (/^[A-Za-z_]/.test(first.value)) marked = first.afterContinuedDot = true;
+                    break;
                 }
             }
+            // A line holding only the continuation stands between two lines without changing this.
+            let barOnly = true;
+            for (let t = firstTokenOfLine; t < this.tokens.length && barOnly; t++) {
+                const type = this.tokens[t].type;
+                barOnly = type === TokenType.LineContinuation || type === TokenType.Comment;
+            }
+            if (!barOnly) dotLineWithoutReceiver = opensWithDot && !marked;
         }
 
         // 🔬 PROFILING: Report pattern timing statistics (counters only populate under the trace flag — #353)

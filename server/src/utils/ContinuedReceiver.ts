@@ -57,7 +57,9 @@ export function textBeforeDot(lineAt: LineReader, line: number, dotIndex: number
         const lead = /^\s*\.(?=[A-Za-z_])/.exec(code);
         if (!lead) return code;
         const dot = lead[0].length - 1;
-        return textBeforeDot(lineAt, k, dot) + code.substring(dot);
+        const outer = textBeforeDot(lineAt, k, dot);
+        // That line continues nothing: it has no receiver, and so this member has none.
+        return outer.trim() === '' ? own : outer + code.substring(dot);
     }
     return own;
 }
@@ -65,10 +67,11 @@ export function textBeforeDot(lineAt: LineReader, line: number, dotIndex: number
 /**
  * True when the dot at `dotIndex` of line `line` opens a continuation line and a receiver
  * stands on the lines above: the one case in which a dot with nothing before it on its own
- * line is a member access.
+ * line is a member access. A name follows such a dot; `.5` after `1 + |` is a number.
  */
 export function isContinuedMemberDot(lineAt: LineReader, line: number, dotIndex: number): boolean {
     const text = lineAt(line) ?? '';
     return text.charAt(dotIndex) === '.' && text.substring(0, dotIndex).trim() === '' &&
+        /[A-Za-z_]/.test(text.charAt(dotIndex + 1)) &&
         textBeforeDot(lineAt, line, dotIndex).trim() !== '';
 }
