@@ -278,6 +278,12 @@ suite('Interface references: owner, references declared elsewhere, include direc
             'Hum       PROCEDURE()',
             '        END',
         ].join('\r\n'),
+        // An interface whose name holds a colon: the name index cannot say which files lack it.
+        'hwProbe.inc': [
+            'Hw:IProbe INTERFACE',
+            'Poll      PROCEDURE(),LONG',
+            '        END',
+        ].join('\r\n'),
         // Not a project item and not beside the sources: only the redirection file leads here.
         'incs/ctSpare.inc': [
             "  INCLUDE('iGauge.inc'),ONCE",
@@ -474,6 +480,15 @@ suite('Interface references: owner, references declared elsewhere, include direc
             test('the text of a file with the interface name and not the method name, and of no other', async () => {
                 await fromDeclaration();
                 assert.deepStrictEqual(textRead, ['app.clw']);
+            });
+
+            // The read is of the files the index says hold the interface's name. Asked about a
+            // name it cannot answer for, it says "may hold" of every file: none is read then,
+            // rather than all.
+            test('an interface name the index cannot answer for: no file is read for its text alone', async () => {
+                const found = await hits('hwProbe.inc', 'Poll      PROCEDURE', 'Poll');
+                assert.deepStrictEqual(found, [at('hwProbe.inc', 'Poll      PROCEDURE', 'Poll')]);
+                assert.deepStrictEqual(textRead, []);
             });
 
             test('with no index built, no file is read for its text alone', async () => {
