@@ -418,6 +418,9 @@ export class ScopeTypeIndexService {
      * were read at. One entry per program file. An entry goes when the token cache clears that
      * file (a watched-file change, an edit, a close) or everything (an encoding change), and all
      * go when the file graph is built again or reset, which is what a change of solution does.
+     *
+     * So it holds one small map of names to types per program file, and is emptied on a graph
+     * build or a token clear. No numeric cap is applied: a solution's programs are few.
      */
     private static readonly keptScopesByCache = new WeakMap<TokenCache, {
         scopes: Map<string, { scope: Map<string, string>; dates: ClosedFileDates }>;
@@ -433,7 +436,8 @@ export class ScopeTypeIndexService {
             });
             store = created;
         }
-        // Each build of the graph has its own start time, and a reset has none.
+        // Each build of the graph has its own start time, and a reset has none. Compared by Date
+        // object identity on purpose, not by value: two builds in the same millisecond still differ.
         const graphBuild = FileRelationshipGraph.getInstance().buildStartTime;
         if (store.graphBuild !== graphBuild) {
             store.scopes.clear();

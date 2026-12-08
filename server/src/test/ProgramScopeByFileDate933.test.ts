@@ -198,6 +198,56 @@ suite('#933 — a program\'s global scope is kept by file date', () => {
         assert.strictEqual(builds.count(), 5, 'both again');
     });
 
+    test('a program saved and then closed is read from the saved file', () => {
+        const service = new ScopeTypeIndexService(TokenCache.getInstance());
+        scanModules(service);
+        const buffer = TextDocument.create(uriOf('app.clw'), 'clarion', 2, program('Typed').join('\r\n'));
+        TokenCache.getInstance().getTokens(buffer);
+        assert.strictEqual(scanModules(service)[0]?.get('typed'), 'Worker');
+        rewrite('app.clw', program('Saved'));
+        TokenCache.getInstance().clearTokens(buffer.uri); // closed
+        const closed = scanModules(service);
+        APP_MODULES.forEach((_, i) => {
+            assert.strictEqual(closed[i]?.get('saved'), 'Worker', 'what the file now holds');
+            assert.strictEqual(closed[i]?.has('typed'), false, 'not what the buffer held');
+        });
+    });
+
+    test('a program asked for under another spelling of its URI uses the scope already kept', () => {
+        const service = new ScopeTypeIndexService(TokenCache.getInstance());
+        scanModules(service);
+        assert.strictEqual(builds.count(), 2);
+        const uri = uriOf('app.clw');
+        const rest = uri.slice('file:///'.length);
+        const spellings = [
+            'file:///' + rest.toUpperCase(),
+            'file:///' + rest.toLowerCase(),
+            'file:///' + rest.replace(':', '%3A'),
+        ];
+        assert.strictEqual(new Set([uri, ...spellings]).size, 4, 'four different strings for one file');
+        for (const spelling of spellings) assert.strictEqual(service.loadGlobalScopeFromProgramFile(spelling).get('helper'), 'Worker', spelling);
+        assert.strictEqual(builds.count(), 2, 'no spelling built the scope again');
+    });
+
+    test('a listener that throws stops neither the clear nor the listeners after it', () => {
+        const cache = TokenCache.getInstance();
+        const service = new ScopeTypeIndexService(cache);
+        scanModules(service); // the service's own listener is registered by now
+        const heard: Array<string | undefined> = [];
+        let throwing = true;
+        cache.onTokensCleared(() => { if (throwing) throw new Error('listener failed'); });
+        cache.onTokensCleared(key => { if (throwing) heard.push(key); });
+        try {
+            cache.clearTokens(uriOf('app.clw'));
+            cache.clearAllTokens();
+        } finally {
+            throwing = false;
+        }
+        assert.strictEqual(heard.length, 2, 'the listener after the failing one heard both clears');
+        assert.strictEqual(heard[1], undefined);
+        assert.strictEqual(cache.closedFileCacheSize, 0, 'and the tokens were cleared');
+    });
+
     test('a file graph built again, as for another solution, drops every kept scope', async () => {
         const service = new ScopeTypeIndexService(TokenCache.getInstance());
         scanModules(service);

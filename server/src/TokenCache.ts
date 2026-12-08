@@ -113,14 +113,29 @@ export class TokenCache {
      * `read` is still what a fresh read would give. One stat of the file and one of each dependency.
      */
     public closedFileUnchanged(uri: string, read: ClosedFileDates): boolean {
-        const filePath = decodeURIComponent(uri.replace(/^file:\/\/\//, '')).replace(/\//g, '\\');
-        try { return TokenCache.sameDates(read, fs.statSync(filePath).mtimeMs); } catch { return false; }
+        try {
+            // The decode is inside: a path it cannot read (a literal `%`) is "not unchanged", not an error.
+            const filePath = decodeURIComponent(uri.replace(/^file:\/\/\//, '')).replace(/\//g, '\\');
+            return TokenCache.sameDates(read, fs.statSync(filePath).mtimeMs);
+        } catch {
+            return false;
+        }
     }
 
     /** #933 — called with a file's canonical key when its tokens are cleared, with none when all are. */
     private readonly clearedListeners: Array<(canonicalKey?: string) => void> = [];
     public onTokensCleared(listener: (canonicalKey?: string) => void): void {
         this.clearedListeners.push(listener);
+    }
+    /** A listener that throws stops neither the clear nor the listeners after it. */
+    private tellCleared(canonicalKey?: string): void {
+        for (const listener of this.clearedListeners) {
+            try {
+                listener(canonicalKey);
+            } catch (error) {
+                logger.debug(`A tokens-cleared listener failed: ${error instanceof Error ? error.message : String(error)}`);
+            }
+        }
     }
 
     private constructor() {
@@ -453,7 +468,7 @@ export class TokenCache {
         const key = TokenCache.canonicalKey(uri);
         this.cache.delete(key);
         this.closedFileCache.delete(key); // #188
-        for (const listener of this.clearedListeners) listener(key);
+        this.tellCleared(key);
     }
 
     /**
@@ -463,7 +478,7 @@ export class TokenCache {
         logger.info(`🗑️ Clearing all tokens`);
         this.cache.clear();
         this.closedFileCache.clear(); // #188
-        for (const listener of this.clearedListeners) listener();
+        this.tellCleared();
     }
 
     /**
