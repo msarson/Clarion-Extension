@@ -15,7 +15,8 @@ import { setServerInitialized } from '../serverState';
  * handling with one deliberate deviation):
  *
  *   - Diagnostics: SKIP omitted lines (inactive code isn't in the active build)
- *   - References / CodeLens counts: EXCLUDE omitted occurrences
+ *   - References / CodeLens counts: INCLUDE omitted occurrences (#930 — they were
+ *     excluded until then; the list is now the set of places Rename edits)
  *   - Rename: INCLUDE omitted occurrences (deviation — Clarion ships multiple
  *     configurations off one source; excluding them silently breaks the others)
  *
@@ -93,12 +94,12 @@ suite('OMIT/COMPILE pipeline visibility (#255)', () => {
         '  CODE',               // 5
         '  GVar = 1',           // 6 — live use (IN)
         "  OMIT('***')",        // 7
-        '  GVar = 2',           // 8 — omitted use (OUT of refs, IN for rename)
+        '  GVar = 2',           // 8 — omitted use (IN for refs since #930, IN for rename)
         '  ***',                // 9
         '  RETURN',             // 10
     ].join('\n');
 
-    test('Find-All-References excludes occurrences inside OMIT blocks', async () => {
+    test('Find-All-References includes occurrences inside OMIT blocks (#930)', async () => {
         const doc = makeDoc(REF_FIXTURE, 'file:///t255-far.clw');
         TokenCache.getInstance().getTokens(doc);
         const provider = new ReferencesProvider();
@@ -108,8 +109,8 @@ suite('OMIT/COMPILE pipeline visibility (#255)', () => {
         assert.ok(refs, 'FAR should return references');
         const lines = [...new Set(refs!.map(r => r.range.start.line))].sort((a, b) => a - b);
         assert.ok(lines.includes(6), `live use (line 6) must be IN; got [${lines.join(',')}]`);
-        assert.ok(!lines.includes(8),
-            `omitted use (line 8) must be OUT of references — the index reflects the active configuration; got [${lines.join(',')}]`);
+        assert.ok(lines.includes(8),
+            `omitted use (line 8) must be IN references — another configuration compiles it, and Rename edits it; got [${lines.join(',')}]`);
     });
 
     test('rename INCLUDES occurrences inside OMIT blocks (deliberate deviation)', async () => {

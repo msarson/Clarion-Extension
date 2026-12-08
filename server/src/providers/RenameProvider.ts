@@ -142,7 +142,7 @@ export class RenameProvider {
             // not be stricter than the operation it gates.
             const locations = await this.referencesProvider.provideReferences(
                 document, position, { includeDeclaration: true },
-                undefined, { includeOmitted: true, crossProjectDll: false } // #255 pre-flight matches provideRename; #330: rename never touches generated consumer MAPs
+                undefined, { crossProjectDll: false } // #330: rename never touches generated consumer MAPs
             );
             if (!locations || locations.length === 0) {
                 throw new ResponseError(
@@ -201,10 +201,10 @@ export class RenameProvider {
         }
 
         // Gather all reference locations (include declaration so it gets renamed too).
-        // #255 — includeOmitted: rename must ALSO rewrite occurrences inside OMIT'd
-        // blocks (deliberate deviation from the C++-IDE model): Clarion projects
+        // #255 — rename ALSO rewrites occurrences inside OMIT'd blocks: Clarion projects
         // routinely build multiple configurations from one source, and skipping
-        // inactive regions silently breaks the other configurations.
+        // inactive regions silently breaks the other configurations. The reference
+        // search lists those occurrences for every caller (#930).
         // #527 — cross-project ON: the family is the same one references shows. The #330
         // rule (generated consumer re-declarations are not rewritten; the durable edit
         // belongs in the .app, see #325) is applied per FILE below, from the .cwproj's
@@ -341,8 +341,8 @@ export class RenameProvider {
     private preflight: { uri: string; version: number; line: number; character: number; locations: Location[] } | null = null;
 
     /**
-     * #528 — the full reference family for the symbol at the cursor (cross-project on,
-     * OMIT'd occurrences included), cached per document version and position so the
+     * #528 — the full reference family for the symbol at the cursor (cross-project on;
+     * OMIT'd occurrences are in every reference search, #930), cached per document version and position so the
      * pre-flight and the rename share one search.
      */
     private async gatherLocations(document: TextDocument, position: { line: number; character: number }): Promise<Location[] | null> {
@@ -351,7 +351,7 @@ export class RenameProvider {
             return c.locations;
         }
         const locations = await this.referencesProvider.provideReferences(
-            document, position, { includeDeclaration: true }, undefined, { includeOmitted: true, crossProjectDll: true });
+            document, position, { includeDeclaration: true }, undefined, { crossProjectDll: true });
         if (!locations || locations.length === 0) { this.preflight = null; return null; }
         this.preflight = { uri: document.uri, version: document.version, line: position.line, character: position.character, locations };
         return locations;

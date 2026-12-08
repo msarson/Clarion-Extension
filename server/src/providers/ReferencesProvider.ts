@@ -42,7 +42,6 @@ import { MapProcedureResolver } from '../utils/MapProcedureResolver';
 import { BuiltinFunctionService } from '../utils/BuiltinFunctionService';
 import { resolveFileInNoSolutionMode } from '../solution/findFileNoSolution';
 import { buildIncDirsToScan } from './incDirsScope';
-import { OmitCompileDetector, DirectiveBlock } from '../utils/OmitCompileDetector';
 import { cooperativeCheckpoint } from '../utils/cooperativeScan';
 import { ReferenceCountIndex } from '../services/ReferenceCountIndex';
 import { resolvePrefixedName } from '../utils/PrefixChain';
@@ -192,19 +191,18 @@ export class ReferencesProvider {
     /**
      * Find all references to the symbol at the given position.
      *
-     * #255 — occurrences inside unconditional OMIT blocks are EXCLUDED from the
-     * result (the index reflects the ACTIVE configuration, as in clangd), unless
-     * `opts.includeOmitted` is set. RenameProvider sets it: Clarion projects
-     * routinely ship multiple configurations off one source, so rename must
-     * rewrite compiled-out occurrences too — excluding them silently breaks
-     * the other configurations.
+     * #930 — an occurrence inside an OMIT block is listed like any other: one source
+     * routinely builds several configurations, so a line compiled out of this one is
+     * live in another. The list is the set of places Rename edits, apart from the
+     * rename-only rules (`opts.crossProjectDll`, generated code). A search that finds
+     * nothing answers null.
      */
     public async provideReferences(
         document: TextDocument,
         position: { line: number; character: number },
         context: { includeDeclaration: boolean },
         token?: CancellationToken,
-        opts?: { includeOmitted?: boolean; crossProjectDll?: boolean }
+        opts?: { crossProjectDll?: boolean }
     ): Promise<Location[] | null> {
         const traceStart = Date.now();
         this.farTrace = {
@@ -215,9 +213,7 @@ export class ReferencesProvider {
         let resultCount = -1; // -1 = null result
         try {
             // #557 — "who includes this file?" answers with INCLUDE lines wherever they sit:
-            // one inside an OMIT block is still an include statement, and the #255 omitted-
-            // line filter below would otherwise tokenize every file with a hit (876 files,
-            // 28s, for an ABC header) just to decide. Straight out, deduped.
+            // one inside an OMIT block is still an include statement. Straight out, deduped.
             const includeRefs = this.provideIncludeReferences(document, position);
             if (includeRefs) {
                 this.trace({ route: 'include', word: path.basename(decodeURIComponent(document.uri)) });
@@ -231,12 +227,7 @@ export class ReferencesProvider {
             // module.clw:196 in the same result set). Same discipline as the
             // #196/#252 rename-edit dedup: the key is the decoded lowercased path.
             const locations = rawLocations && this.restoreOnDiskSpelling(this.dedupeByNormalizedLocation(rawLocations));
-            if (!locations || opts?.includeOmitted) {
-                resultCount = locations?.length ?? -1;
-                return locations;
-            }
-            const filtered = this.filterOmittedLocations(locations, document);
-            const result = filtered.length > 0 ? filtered : null;
+            const result = locations && locations.length > 0 ? locations : null;
             resultCount = result?.length ?? -1;
             return result;
         } finally {
@@ -299,42 +290,7 @@ export class ReferencesProvider {
         if (this.farTrace) Object.assign(this.farTrace, fields);
     }
 
-    /**
-     * #255 — drop locations on OMIT-omitted lines, per containing file. Blocks
-     * are computed once per distinct file in the result set, and only when that
-     * file actually contains an unconditional OMIT directive (the common case
-     * exits after a cheap token scan).
-     */
-    private filterOmittedLocations(locations: Location[], cursorDocument: TextDocument): Location[] {
-        const blocksByUri = new Map<string, DirectiveBlock[]>();
-        const blocksFor = (uri: string): DirectiveBlock[] => {
-            const key = uri.toLowerCase();
-            let blocks = blocksByUri.get(key);
-            if (blocks === undefined) {
-                const tokens = this.getTokensForUri(uri);
-                if (!tokens || tokens.length === 0) {
-                    blocks = [];
-                } else {
-                    const text = uri.toLowerCase() === cursorDocument.uri.toLowerCase()
-                        ? cursorDocument.getText()
-                        : this.tokenCache.getDocumentTextByUriCaseInsensitive(uri)
-                          ?? this.readFileTextForUri(uri);
-                    blocks = text !== null
-                        ? OmitCompileDetector.findDirectiveBlocks(tokens, TextDocument.create(uri, 'clarion', 1, text))
-                        : [];
-                }
-                blocksByUri.set(key, blocks);
-            }
-            return blocks;
-        };
-        return locations.filter(loc => {
-            const blocks = blocksFor(loc.uri);
-            return blocks.length === 0 ||
-                !OmitCompileDetector.isLineOmittedWithBlocks(loc.range.start.line, blocks);
-        });
-    }
-
-    /** Disk-read fallback for #255 block scanning of closed files. */
+    /** The text of a file that is not open, read from disk; null when it cannot be read. */
     private readFileTextForUri(uri: string): string | null {
         try {
             const filePath = decodeURIComponent(uri.replace(/^file:\/\/\//i, '')).replace(/\//g, '\\');
