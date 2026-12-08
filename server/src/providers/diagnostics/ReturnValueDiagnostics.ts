@@ -374,7 +374,10 @@ function isNonProcReturnMethod(typeStr: string): boolean {
  */
 interface CrossFileCounts { scanned: number; skipped: number; capped: boolean }
 
-/** The counts of the pass that finished last, for the test hooks. */
+/**
+ * The counts of the pass that returned last, for the test hooks: any pass, one that stopped
+ * early as stale included.
+ */
 let lastCrossFileCounts: CrossFileCounts = { scanned: 0, skipped: 0, capped: false };
 
 /** #662 — test hook: the file count of the last cross-file plain-call scan. */

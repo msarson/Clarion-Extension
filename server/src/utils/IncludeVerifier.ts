@@ -40,13 +40,21 @@ interface IncludeStatement {
 interface IncludeCache {
     includes: IncludeStatement[];
     timestamp: number;
-    /**
-     * #937 — the text a document's list was parsed from. A list is the document's only while
-     * its text is this: a MEMBER parent or an including module open in the editor is read as
-     * the editor holds it, and an edit there must not be answered from the list of its
-     * earlier text. Absent on a list read from a file path.
-     */
-    text?: string;
+}
+
+/**
+ * #937 — the INCLUDE list parsed from a document, kept against the document object itself
+ * and the version it had. A MEMBER parent or an including module open in the editor is read
+ * as the editor holds it, so a list must not outlive the text it was parsed from: the editor's
+ * document changes its version on an edit, and a document made for a file (a closed-file
+ * document, or one made of an open file's text) is a new object when the text is. Kept in a
+ * WeakMap, the list holds no document and no text alive, and goes when the document does: a
+ * closed file's text lives no longer than the closed-file cache keeps it.
+ */
+interface DocumentIncludes {
+    includes: IncludeStatement[];
+    timestamp: number;
+    version: number;
 }
 
 /**
@@ -63,7 +71,8 @@ interface PathCache {
  */
 export class IncludeVerifier {
     private static instance: IncludeVerifier | undefined;
-    private includeCache = new Map<string, IncludeCache>(); // URI -> IncludeCache
+    private includeCache = new Map<string, IncludeCache>(); // `path:<file>` -> the list read from that file
+    private documentIncludes = new WeakMap<TextDocument, DocumentIncludes>(); // #937: see DocumentIncludes
     // #344: memoized owner-project key per from-file (findProjectForFile walks
     // projects x sourceFiles - too hot to run per resolveIncludePath call).
     private ownerKeyCache = new Map<string, { key: string; at: number }>();
@@ -661,12 +670,11 @@ export class IncludeVerifier {
      * @returns Array of include statements
      */
     private async getIncludesForFile(document: TextDocument): Promise<IncludeStatement[]> {
-        const cached = this.includeCache.get(document.uri);
+        const cached = this.documentIncludes.get(document);
         const now = Date.now();
 
-        // Return cached if still valid: within its time, and of this text (#937).
-        const text = document.getText();
-        if (cached && (now - cached.timestamp) < IncludeVerifier.CACHE_DURATION && cached.text === text) {
+        // Return cached if still valid: within its time, and of this document as it is (#937).
+        if (cached && (now - cached.timestamp) < IncludeVerifier.CACHE_DURATION && cached.version === document.version) {
             logger.info(`Using cached includes for ${document.uri} (${cached.includes.length} includes)`);
             return cached.includes;
         }
@@ -675,11 +683,7 @@ export class IncludeVerifier {
         logger.info(`Parsing includes for ${document.uri}`);
         const includes = await this.parseIncludes(document);
         
-        this.includeCache.set(document.uri, {
-            includes,
-            timestamp: now,
-            text
-        });
+        this.documentIncludes.set(document, { includes, timestamp: now, version: document.version });
 
         logger.info(`Cached ${includes.length} includes for ${document.uri}`);
         return includes;
@@ -828,7 +832,9 @@ export class IncludeVerifier {
      * #937 — whether a memoized parent document still stands for its file. A parent open in the
      * editor is read as the editor holds it, so its document is kept only while the editor's
      * text is the document's, and a parent opened or closed since is read again. A closed
-     * parent keeps the #366 memo as it was.
+     * parent keeps the #366 memo as it was: for CACHE_DURATION, or until a watched-file change
+     * of any workspace file (the parent's included), which clears every cache here
+     * (server.ts onDidChangeWatchedFiles, #340) as a drift found by the structure index does.
      */
     private heldParentIsCurrent(held: { parent: TextDocument | null; parentOpen: boolean }): boolean {
         if (!held.parent) return true;
@@ -934,11 +940,13 @@ export class IncludeVerifier {
      */
     clearCache(uri?: string): void {
         if (uri) {
-            this.includeCache.delete(uri);
+            // The document's own INCLUDE list needs no clearing: it is kept against the
+            // document and its version (#937), and an edit changes the version.
             this.memberParentCache.delete(uri.toLowerCase()); // #366
             logger.info(`Cleared include cache for ${uri}`);
         } else {
             this.includeCache.clear();
+            this.documentIncludes = new WeakMap();
             // #329: path resolutions are redirection-dependent — drop them on a
             // full clear (solution reload) alongside the include cache.
             this.pathCache.clear();
