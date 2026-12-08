@@ -1,4 +1,7 @@
 import * as assert from 'assert';
+import * as fs from 'fs';
+import * as os from 'os';
+import * as path from 'path';
 import { TextDocument } from 'vscode-languageserver-textdocument';
 import { TokenCache } from '../TokenCache';
 import { FileRelationshipGraph } from '../FileRelationshipGraph';
@@ -6,6 +9,7 @@ import { DiagnosticProvider } from '../providers/DiagnosticProvider';
 import { MemberLocatorService } from '../services/MemberLocatorService';
 import { __resetRvdMemosForTest } from '../providers/diagnostics/ReturnValueDiagnostics';
 import { setServerInitialized } from '../serverState';
+import { serverSettings } from '../serverSettings';
 import { createReferencesFixture, ReferencesFixture, Sources } from './support/referencesFixture';
 
 /**
@@ -153,5 +157,44 @@ suite('Discarded-return check: a document the file graph does not know (#944)', 
         await warned(doc);
         await warned(doc);
         assert.deepStrictEqual({ known: graph().isKnown(fsPathOf(doc)), builds: builds.calls }, { known: false, builds: 1 });
+    });
+
+    test('two passes of one document at once: both wait for the one update and warn the same', async () => {
+        fx = await createReferencesFixture(SOURCES, PROJECTS);
+        const doc = fx.open('stray.clw');
+        const updates = counting('updateFile');
+        // Not awaited in between: the second pass reaches the graph while the first is teaching it.
+        const [first, second] = await Promise.all([warned(doc), warned(doc)]);
+        assert.deepStrictEqual({ first, second, updates: updates.calls }, { first: ['Bare', 'Second'], second: ['Bare', 'Second'], updates: 1 });
+    });
+
+    test('no solution: a graph built around one document is not rebuilt around another by its pass', async () => {
+        fx = await createReferencesFixture(SOURCES);
+        // The fixture lists its folder as library source, which every build scans again. Without
+        // that a build around a document elsewhere holds nothing of this folder.
+        serverSettings.libsrcPaths = [];
+        const one = fx.open('modone.clw');
+        const builds = counting('ensureNoSolutionGraphForDocument');
+        const before = await warned(one);
+        const edgesBefore = graph().getForwardEdges(fsPathOf(one)).length;
+
+        // A module of another program, in another folder: the graph built around the first
+        // document has not seen it.
+        const elsewhere = fs.mkdtempSync(path.join(os.tmpdir(), 'refs-fixture-other-'));
+        restore.push(() => { try { fs.rmSync(elsewhere, { recursive: true, force: true }); } catch { /* best effort */ } });
+        const otherProgram = ['  PROGRAM', '  MAP', "    MODULE('modtwo.clw')", 'Third PROCEDURE()', '    END', '  END', '  CODE', '  Third()'];
+        const otherModule = ["  MEMBER('otherprog.clw')", '  MAP', '  END', 'Third PROCEDURE()', 'Count  LONG', '  CODE', '  Count = 1'];
+        fs.writeFileSync(path.join(elsewhere, 'otherprog.clw'), otherProgram.join('\r\n'));
+        fs.writeFileSync(path.join(elsewhere, 'modtwo.clw'), otherModule.join('\r\n'));
+        const two = TextDocument.create(`file:///${path.join(elsewhere, 'modtwo.clw').replace(/\\/g, '/')}`, 'clarion', 1, otherModule.join('\r\n'));
+        cache().getTokens(two);
+        // Its own warnings come from what the open-document map holds, as before #944.
+        await warned(two);
+
+        const after = await warned(one);
+        assert.deepStrictEqual(
+            { before, after, edges: graph().getForwardEdges(fsPathOf(one)).length, builds: builds.calls },
+            { before: ['Second'], after: ['Second'], edges: edgesBefore, builds: 1 });
+        assert.ok(edgesBefore > 0, 'the first document has its MEMBER edge');
     });
 });
