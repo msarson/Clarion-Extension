@@ -2641,6 +2641,10 @@ export class ReferencesProvider {
                     ctx = null;
                 } else {
                     const doc = isCursorFile ? cursorDocument : this.tokenCache.closedFileDocument(loc.uri, text);
+                    // The structure kept here may outlive its closed-file entry: a search over
+                    // more files than the closed-file cache holds evicts it, and the file is
+                    // then tokenized afresh for whoever asks next. That is sound because the
+                    // structure is asked by line, never matched against another token list.
                     ctx = { doc, lines: text.split(/\r?\n/), structure: this.tokenCache.getStructure(doc), verdicts: new Map() };
                 }
                 files.set(fileKey, ctx);

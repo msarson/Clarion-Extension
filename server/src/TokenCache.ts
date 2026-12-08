@@ -225,8 +225,13 @@ export class TokenCache {
             }
             
             // #935: a closed file's document is read through the closed-file cache, which
-            // answers the editor's tokens when the file is open, and is never registered.
-            if (this.closedFileDocuments.has(document)) return this.getTokensForClosedFile(document.uri);
+            // answers the editor's tokens when the file is open, and is never registered. The
+            // entry is read with its structure: the tokenizer has built it anyway, and the
+            // lookups that are handed such a document ask for it next, which on a tokens-only
+            // entry would tokenize the file a second time.
+            if (this.closedFileDocuments.has(document)) {
+                return this.getTokensByUri(document.uri) ?? this.readClosedFile(document.uri, true)?.tokens ?? [];
+            }
 
             const cached = this.cache.get(TokenCache.canonicalKey(document.uri));
             const currentText = document.getText();
@@ -450,9 +455,11 @@ export class TokenCache {
     /**
      * The closed-file entry of `uri`, read from disk when none is held or a date has moved;
      * undefined when the file is missing, unreadable or not Clarion source. `withStructure`
-     * (#935): the entry carries the DocumentStructure of its tokens. One is kept only once it
-     * has been asked for, and asking on an entry that has none tokenizes the file again: the
-     * structure is built with the tokens, and a second pass over processed tokens corrupts them.
+     * (#935): the entry carries the DocumentStructure of its tokens. One is kept only for a
+     * file handed out as a closed-file document (its tokens or its structure asked through the
+     * document); a read by URI keeps tokens alone. Asking on an entry that has none tokenizes
+     * the file again: the structure is built with the tokens, and a second pass over processed
+     * tokens corrupts them.
      */
     private readClosedFile(uri: string, withStructure: boolean): ClosedFileEntry | undefined {
         const filePath = decodeURIComponent(uri.replace(/^file:\/\/\//, '')).replace(/\//g, '\\');
@@ -483,6 +490,9 @@ export class TokenCache {
             const conditionalDeps = TokenCache.applyConditionalIncludes(tokens, uri, content); // #807
             const entry: ClosedFileEntry = { tokens, mtimeMs, conditionalDeps: conditionalDeps.size ? conditionalDeps : undefined };
             if (withStructure) entry.structure = tokenizer.getDocumentStructure() ?? TokenCache.emptyStructure();
+            // Delete first: set() on a key that is held keeps its old place in the order,
+            // and the entry just read would be the next one evicted.
+            this.closedFileCache.delete(key);
             this.closedFileCache.set(key, entry);
             // #260 — bounded: evict oldest entries past the cap (Map preserves
             // insertion order; hits above re-inserted, so first key = LRU).
