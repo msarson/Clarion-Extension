@@ -53,6 +53,10 @@ const SOURCES: Sources = {
         'Wrap PROCEDURE(*STRING pText, |',
         '       LONG pMore),LONG',
         '    END',
+        "    MODULE('fold.clw')",
+        'Fold PROCEDURE(*LONG pValue, LONG pMore),LONG',
+        'Fold PROCEDURE(*STRING pText, LONG pMore),LONG',
+        '    END',
         "    INCLUDE('protos.inc')",
         '  END',
         'N      LONG',
@@ -78,6 +82,8 @@ const SOURCES: Sources = {
         '  N = Terse(1, 2, 3)',
         '  N = Wrap(N, 1)',
         '  N = Wrap(S, 1)',
+        '  N = Fold(N, 1)',
+        '  N = Fold(S, 1)',
         '  Brief(S)',
         "  Terse('b', 3)",
     ],
@@ -173,6 +179,20 @@ const SOURCES: Sources = {
         '  CODE',
         '  RETURN 2',
     ],
+    // Bodies whose parameter lists are continued on a second line.
+    'fold.clw': [
+        "  MEMBER('prog.clw')",
+        '  MAP',
+        '  END',
+        'Fold PROCEDURE(*LONG pValue, |',
+        '       LONG pMore)',
+        '  CODE',
+        '  RETURN 1',
+        'Fold PROCEDURE(*STRING pText, |',
+        '       LONG pMore)',
+        '  CODE',
+        '  RETURN 2',
+    ],
     // The main source of a library: its MAP says which module holds the bodies.
     'shelf.clw': [
         '  PROGRAM',
@@ -196,7 +216,7 @@ const SOURCES: Sources = {
     ],
 };
 const PROJECTS = {
-    App: ['prog.clw', 'plain.clw', 'helper.clw', 'tally.clw', 'fmt.clw', 'loose.clw', 'brief.clw', 'wrap.clw'],
+    App: ['prog.clw', 'plain.clw', 'helper.clw', 'tally.clw', 'fmt.clw', 'loose.clw', 'brief.clw', 'wrap.clw', 'fold.clw'],
     Shelf: ['shelf.clw', 'shelved.clw'],
 };
 
@@ -305,15 +325,27 @@ suite('The body of an overloaded procedure, found in the module its MODULE names
         });
     });
 
-    suite('known limitation: a prototype continued with | on a second line', () => {
-        // Only the first line of the prototype is read, so the pair cannot be told apart:
-        // the first prototype and the first body, for either call.
-        test('the card shows the first prototype and links the first body', async () => {
+    suite('a prototype continued with | on a second line is read whole (#948)', () => {
+        test('the card for the *STRING call shows the second prototype and links the second body', async () => {
             assert.deepStrictEqual(await card('Wrap(S, 1)'),
+                { prototype: 'Wrap PROCEDURE(*STRING pText, |', body: lineOf('wrap.clw', 'Wrap PROCEDURE(*STRING') });
+        });
+        test('the card for the *LONG call shows the first prototype and links the first body', async () => {
+            assert.deepStrictEqual(await card('Wrap(N, 1)'),
                 { prototype: 'Wrap PROCEDURE(*LONG pValue, |', body: lineOf('wrap.clw', 'Wrap PROCEDURE(*LONG') });
         });
-        test('Go to Implementation opens the first body', async () => {
-            assert.strictEqual(await implementation('Wrap(S, 1)'), lineOf('wrap.clw', 'Wrap PROCEDURE(*LONG'));
+        test('Go to Implementation opens the body of the prototype the call picks', async () => {
+            assert.strictEqual(await implementation('Wrap(S, 1)'), lineOf('wrap.clw', 'Wrap PROCEDURE(*STRING'));
+            assert.strictEqual(await implementation('Wrap(N, 1)'), lineOf('wrap.clw', 'Wrap PROCEDURE(*LONG'));
+        });
+        test('bodies continued on a second line: the card links the body of the prototype it shows', async () => {
+            assert.deepStrictEqual(await card('Fold(S, 1)'),
+                { prototype: 'Fold PROCEDURE(*STRING pText, LONG pMore),LONG', body: lineOf('fold.clw', 'Fold PROCEDURE(*STRING') });
+            assert.deepStrictEqual(await card('Fold(N, 1)'),
+                { prototype: 'Fold PROCEDURE(*LONG pValue, LONG pMore),LONG', body: lineOf('fold.clw', 'Fold PROCEDURE(*LONG') });
+        });
+        test('bodies continued on a second line: Go to Implementation opens the body the call picks', async () => {
+            assert.strictEqual(await implementation('Fold(S, 1)'), lineOf('fold.clw', 'Fold PROCEDURE(*STRING'));
         });
     });
 
