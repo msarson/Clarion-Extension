@@ -32,6 +32,7 @@ import { ImplementationProvider } from '../providers/ImplementationProvider';
 import { ReferencesProvider } from '../providers/ReferencesProvider';
 import { RenameProvider } from '../providers/RenameProvider';
 import { setServerInitialized } from '../serverState';
+import { isContinuedMemberDot } from '../utils/ContinuedReceiver';
 import { definitionLocations, hoverLocations } from './support/hoverDefinitionAgreement';
 import { createReferencesFixture, ReferencesFixture } from './support/referencesFixture';
 
@@ -107,6 +108,8 @@ const SOURCE = [
     '    .Size = 6',                          // 68
     '  x# = 1 + |',                           // 69
     '    SELF.Total',                         // 70  a continuation line with no dot at its start
+    '  x# = 1 + |',                           // 71
+    '    .5',                                 // 72  a number: the dot opens no member access
 ];
 
 /** The member token's flag (#940), read without naming the field's type. */
@@ -217,7 +220,6 @@ suite('#940 - a member on a continuation line, through the five navigation featu
     const SHAPES: Array<[string, number, number, string, number]> = [
         ['a variable and a field', 20, 22, 'Total', 7],
         ['a variable and a call', 23, 25, 'Apply', 12],
-        ['an interface reference and a call', 26, 28, 'Start', 4],
         ['PARENT and a call', 38, 40, 'Work', 11],
         ['SELF and a field', 47, 49, 'Total', 7],
         ['SELF, a comment after the bar, the member in column 1', 47, 51, 'Total', 7],
@@ -228,13 +230,6 @@ suite('#940 - a member on a continuation line, through the five navigation featu
         ['a chain over three lines', 60, 65, 'Amount', 9],
         ['a GROUP and its field', 66, 68, 'Size', 44],
     ];
-
-    /**
-     * Started on a call through an interface reference, the search lists the declaration alone,
-     * on one line as well: the continuation line answers as its twin does, and the test from
-     * the declaration below is the one that lists it.
-     */
-    const NOT_LISTED_FROM_A_CALL = new Set([28]);
 
     for (const [what, twinLine, line, member, declaration] of SHAPES) {
         suite(`${what}: line ${line}, "${SOURCE[line].trim()}"`, () => {
@@ -259,7 +254,7 @@ suite('#940 - a member on a continuation line, through the five navigation featu
                 const place = `${line}:${SOURCE[line].lastIndexOf(member)}`;
                 assert.ok(twin.refs.length > 0, 'the one-line twin has references');
                 assert.deepStrictEqual(here.refs, twin.refs);
-                if (!NOT_LISTED_FROM_A_CALL.has(line)) assert.ok(here.refs.includes(place),`${place} is listed: ${here.refs.join(' ')}`);
+                assert.ok(here.refs.includes(place),`${place} is listed: ${here.refs.join(' ')}`);
             });
 
             test('Rename rewrites the name alone, here and from the one-line twin', async () => {
@@ -270,11 +265,38 @@ suite('#940 - a member on a continuation line, through the five navigation featu
                 assert.strictEqual(here.prepare, edit, 'the range offered for the new name');
                 assert.ok(Array.isArray(twin.rename), `the one-line twin renames: ${twin.rename}`);
                 assert.deepStrictEqual(here.rename, twin.rename);
-                if (!NOT_LISTED_FROM_A_CALL.has(line)) assert.ok((here.rename as string[]).includes(edit),`${edit} is rewritten: ${here.rename}`);
-                assert.deepStrictEqual((here.rename as string[]).filter(e => e.startsWith(`${line}:`)), NOT_LISTED_FROM_A_CALL.has(line) ? [] : [edit], 'one edit on the member line');
+                assert.ok((here.rename as string[]).includes(edit), `${edit} is rewritten: ${here.rename}`);
+                assert.deepStrictEqual((here.rename as string[]).filter(e => e.startsWith(`${line}:`)), [edit], 'one edit on the member line');
             });
         });
     }
+
+    // Started on a call through an interface reference, Find All References and Rename answer
+    // for the declaration alone, on one line as well (#950, item 6). Until that is fixed the
+    // continuation line can only be held to its twin; the search from the declaration, below,
+    // is what lists it.
+    test('a call through an interface reference answers as its one-line twin does (the one-line gap is #950, item 6)', async () => {
+        const twin = await ask(26, 'Start');
+        const here = await ask(28, 'Start');
+        assert.deepStrictEqual(twin.f12, [4], 'Go to Definition, the one-line twin');
+        assert.deepStrictEqual(here.f12, [4], 'Go to Definition');
+        assert.ok(twin.hover, 'the one-line twin has a card');
+        assert.deepStrictEqual(here.hover, twin.hover, 'hover');
+        assert.deepStrictEqual(here.impl, twin.impl, 'Go to Implementation');
+        assert.deepStrictEqual(here.refs, twin.refs, 'Find All References');
+        assert.deepStrictEqual(here.rename, twin.rename, 'Rename');
+        assert.strictEqual(here.prepare, '28:5-10', 'the range offered for the new name');
+    });
+
+    test('a number after a continuation is no member: `1 + |` and `.5` on the next line', async () => {
+        assert.strictEqual(isContinuedMemberDot(n => SOURCE[n], 72, 4), false, 'the dot of .5 opens no member access');
+        const digit = await ask(72, '5');
+        assert.deepStrictEqual(digit.f12, [], 'Go to Definition');
+        assert.strictEqual(digit.hover, null, 'hover');
+        assert.deepStrictEqual(digit.impl, [], 'Go to Implementation');
+        assert.deepStrictEqual(digit.refs, [], 'Find All References');
+        assert.ok(!Array.isArray(digit.rename) || digit.rename.length === 0, `Rename rewrites nothing: ${digit.rename}`);
+    });
 
     test('the receiver in the middle of a chain over three lines goes to its declaration', async () => {
         const inner = await ask(64, 'Inner');
@@ -312,7 +334,108 @@ suite('#940 - a member on a continuation line, through the five navigation featu
     });
 });
 
-/** Not Clarion: both compilers refuse lines 12-14 and 15-17. Lines 18-20 build. */
+/**
+ * Receivers of other kinds, each beside its one-line twin: a reference variable, a field of a
+ * prefixed GROUP written with its prefix, a nested GROUP reached by a dotted name, a procedure
+ * parameter. Built as it stands on Clarion 10 (10.0.12567) and the Clarion 12 beta (12.0.14204).
+ * A call's result has no members in Clarion (`GetThing().Total` is refused by both, on one line
+ * too), so there is no such receiver. Lines 29-31 (`Size` through `REC:Grp`) are legal and not
+ * asserted: the one-line form finds nothing either.
+ */
+const KINDS = [
+    '  PROGRAM',                        // 0
+    'Thing    CLASS,TYPE',              // 1
+    'Total      LONG',                  // 2
+    'Work       PROCEDURE()',           // 3
+    '         END',                     // 4
+    '  MAP',                            // 5
+    '    UseIt(Thing pThing)',          // 6
+    '  END',                            // 7
+    'Obj      Thing',                   // 8
+    'ObjRef   &Thing',                  // 9
+    'Rec      GROUP,PRE(REC)',          // 10
+    'Item       &Thing',                // 11
+    'Grp        GROUP',                 // 12
+    'Size         LONG',                // 13
+    '           END',                   // 14
+    '         END',                     // 15
+    '  CODE',                           // 16
+    '  ObjRef &= Obj',                  // 17
+    '  REC:Item &= Obj',                // 18
+    '  UseIt(Obj)',                     // 19
+    '  Obj.Total = 1',                  // 20
+    '  Obj |',                          // 21
+    '    .Total = 2',                   // 22
+    '  ObjRef.Total = 1',               // 23
+    '  ObjRef |',                       // 24
+    '    .Total = 2',                   // 25
+    '  REC:Item.Total = 1',             // 26
+    '  REC:Item |',                     // 27
+    '    .Total = 2',                   // 28
+    '  REC:Grp.Size = 1',               // 29
+    '  REC:Grp |',                      // 30
+    '    .Size = 2',                    // 31
+    '  Rec.Grp.Size = 1',               // 32
+    '  Rec.Grp |',                      // 33
+    '    .Size = 2',                    // 34
+    '',                                 // 35
+    'UseIt PROCEDURE(Thing pThing)',    // 36
+    '  CODE',                           // 37
+    '  pThing.Total = 1',               // 38
+    '  pThing |',                       // 39
+    '    .Total = 2',                   // 40
+    '',                                 // 41
+    'Thing.Work PROCEDURE()',           // 42
+    '  CODE',                           // 43
+];
+
+suite('#940 - receivers of other kinds before the continuation', () => {
+    let fx: ReferencesFixture;
+    let doc: TextDocument;
+
+    suiteSetup(async () => {
+        setServerInitialized(true);
+        fx = await createReferencesFixture({ 'kinds.clw': KINDS });
+        doc = fx.open('kinds.clw');
+    });
+    suiteTeardown(async () => {
+        await fx.dispose();
+        setServerInitialized(false);
+    });
+
+    const at = (line: number, word: string) => ({ line, character: KINDS[line].lastIndexOf(word) + 1 });
+    const refsAt = async (line: number, word: string) =>
+        ((await new ReferencesProvider().provideReferences(doc, at(line, word), { includeDeclaration: true })) ?? [])
+            .map(l => `${l.range.start.line}:${l.range.start.character}`).sort((a, b) => parseInt(a, 10) - parseInt(b, 10));
+    const f12At = async (line: number, word: string) =>
+        definitionLocations(await new DefinitionProvider().provideDefinition(doc, at(line, word))).map(l => l.line);
+    const hoverAt = async (line: number, word: string) => {
+        const hover = await new HoverProvider().provideHover(doc, at(line, word));
+        return hover ? hoverLocations(hover).map(l => l.line) : null;
+    };
+
+    const USES = ['2:0', '20:6', '22:5', '23:9', '25:5', '26:11', '28:5', '38:9', '40:5'];
+
+    test('from its declaration, the field lists the access through each kind of receiver, on one line and on two', async () => {
+        assert.deepStrictEqual(await refsAt(2, 'Total'), USES);
+    });
+
+    for (const [what, line] of [['a class instance', 22], ['a reference variable', 25], ['a reference in a prefixed GROUP', 28], ['a procedure parameter', 40]] as Array<[string, number]>) {
+        test(`${what}: the member on line ${line} goes to its declaration, has a card and lists every use`, async () => {
+            assert.deepStrictEqual(await f12At(line, 'Total'), [2], 'Go to Definition');
+            assert.deepStrictEqual(await hoverAt(line, 'Total'), [2], 'hover');
+            assert.deepStrictEqual(await refsAt(line, 'Total'), USES, 'Find All References');
+        });
+    }
+
+    test('a nested GROUP reached by a dotted name: its field goes where the one-line twin goes', async () => {
+        assert.deepStrictEqual(await f12At(32, 'Size'), [13], 'Go to Definition, the one-line twin');
+        assert.deepStrictEqual(await f12At(34, 'Size'), [13], 'Go to Definition');
+        assert.deepStrictEqual(await hoverAt(34, 'Size'), await hoverAt(32, 'Size'), 'hover');
+    });
+});
+
+/** Not Clarion: both compilers refuse lines 12-14 and 15-17, and 22-23. Lines 18-20 build. */
 const BROKEN = [
     '  PROGRAM',                 // 0
     '  MAP',                     // 1
@@ -335,6 +458,9 @@ const BROKEN = [
     '  SELF |',                  // 18
     '    |',                     // 19  a line holding only the continuation does not
     '    .Total = 4',            // 20
+    '  x# = 1',                  // 21
+    '    .Total |',              // 22  a dot that opens a line nothing continues into
+    '    .Total = 5',            // 23  so this member has no receiver either
 ];
 
 suite('#940 - an empty line between the receiver and the member ends the statement', () => {
@@ -366,7 +492,12 @@ suite('#940 - an empty line between the receiver and the member ends the stateme
         assert.deepStrictEqual(await refsAt(4), ['4:0', '11:7', '20:5']);
     });
 
-    for (const line of [14, 17]) {
+    test('a member under a line that opens with a dot and continues nothing has no receiver', () => {
+        assert.strictEqual(isContinuedMemberDot(n => BROKEN[n], 22, 4), false, 'line 22');
+        assert.strictEqual(isContinuedMemberDot(n => BROKEN[n], 23, 4), false, 'line 23');
+    });
+
+    for (const line of [14, 17, 22, 23]) {
         test(`line ${line}: no feature reads the member as SELF's`, async () => {
             const position = { line, character: BROKEN[line].lastIndexOf('Total') + 1 };
             assert.deepStrictEqual(definitionLocations(await new DefinitionProvider().provideDefinition(doc, position)).map(l => l.line), [], 'Go to Definition');
