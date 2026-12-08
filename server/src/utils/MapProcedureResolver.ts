@@ -726,8 +726,14 @@ export class MapProcedureResolver {
         const byCall = this.pickCandidateByCallArgs(procName, declarationSignature, moduleTokens, signatures);
         if (byCall >= 0) return bodies[byCall];
 
-        if (ProcedureUtils.containsProcedureKeyword(declarationSignature)) {
-            const declParams = ProcedureSignatureUtils.extractParameterTypes(declarationSignature);
+        // A prototype may be written `Name(types)`, with no keyword. Only a line that starts
+        // with the name can be one, and a call written as a statement starts the same way: its
+        // arguments then match a body only if they are spelled as that body's parameter types.
+        const escaped = procName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        const mayBePrototype = ProcedureUtils.containsProcedureKeyword(declarationSignature) ||
+            new RegExp(`^\\s*${escaped}\\s*\\(`, 'i').test(declarationSignature);
+        if (mayBePrototype) {
+            const declParams = ProcedureSignatureUtils.extractParameterTypes(declarationSignature.trim());
             const match = bodies.find((_body, i) => ProcedureSignatureUtils.parametersMatch(
                 declParams, ProcedureSignatureUtils.extractImplementationParameterTypes(signatures[i], true)));
             if (match) return match;
