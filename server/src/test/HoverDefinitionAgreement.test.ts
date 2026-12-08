@@ -23,97 +23,109 @@ const LINES = [
     '  MAP',                                            // 1
     'DoThing   PROCEDURE(LONG pValue)',                 // 2
     'Fn:Colon  PROCEDURE(LONG pValue)',                 // 3
-    '  END',                                            // 4
-    'MaxItems  EQUATE(10)',                             // 5
-    'GlobCount LONG',                                   // 6
-    'Grp       GROUP,PRE(GRP)',                         // 7
-    'Name        STRING(20)',                           // 8
-    '          END',                                    // 9
-    'Base      CLASS,TYPE',                             // 10
-    'Size        LONG',                                 // 11
-    'Work        PROCEDURE(LONG n)',                    // 12
-    '          END',                                    // 13
-    'Thing     CLASS(Base),TYPE',                       // 14
-    'Label       STRING(10)',                           // 15
-    'Work        PROCEDURE(LONG n),DERIVED',            // 16
-    'Show        PROCEDURE',                            // 17
-    '          END',                                    // 18
-    'Obj       Thing',                                  // 19
-    'Ref       &Thing',                                 // 20
-    '  CODE',                                           // 21
-    '  GlobCount = MaxItems',                           // 22
-    '  Grp.Name = \'x\'',                               // 23
-    '  GRP:Name = \'y\'',                               // 24
-    '  DoThing(GlobCount)',                             // 25
-    '  Obj.Show()',                                     // 26
-    '  Obj.Label = \'z\'',                              // 27
-    '  Ref &= Obj',                                     // 28
-    '',                                                 // 29
-    'DoThing   PROCEDURE(LONG pValue)',                 // 30
-    'Local       LONG',                                 // 31
-    '  CODE',                                           // 32
-    '  Local = pValue',                                 // 33
-    '  DO Tidy',                                        // 34
-    'Tidy      ROUTINE',                                // 35
-    '  Local = 0',                                      // 36
-    '',                                                 // 37
-    'Thing.Show PROCEDURE',                             // 38
-    '  CODE',                                           // 39
-    '  SELF.Label = \'a\'',                             // 40
-    '  SELF.Work(1)',                                   // 41
-    '  SELF.Size = 2',                                  // 42
-    '  PARENT.Work(3)',                                 // 43
-    '  x# = SELF',                                      // 44
-    '',                                                 // 45
-    'Thing.Work PROCEDURE(LONG n)',                     // 46
-    '  CODE',                                           // 47
-    '  PARENT.Work(n)',                                 // 48
-    '',                                                 // 49
-    'Base.Work  PROCEDURE(LONG n)',                     // 50
-    '  CODE',                                           // 51
-    '  Fn:Colon(n)',                                    // 52
-    '',                                                 // 53
-    'Fn:Colon  PROCEDURE(LONG pValue)',                 // 54
-    '  CODE',                                           // 55
-    '  Solo(1)',                                        // 56
-    '  So:Lo(1)',                                       // 57
+    'Pick      PROCEDURE(*LONG pValue)',                // 4
+    'Pick      PROCEDURE(*STRING pText)',               // 5
+    '  END',                                            // 6
+    'MaxItems  EQUATE(10)',                             // 7
+    'GlobCount LONG',                                   // 8
+    'GlobText  STRING(20)',                             // 9
+    'Grp       GROUP,PRE(GRP)',                         // 10
+    'Name        STRING(20)',                           // 11
+    '          END',                                    // 12
+    'Base      CLASS,TYPE',                             // 13
+    'Size        LONG',                                 // 14
+    'Work        PROCEDURE(LONG n)',                    // 15
+    '          END',                                    // 16
+    'Thing     CLASS(Base),TYPE',                       // 17
+    'Label       STRING(10)',                           // 18
+    'Work        PROCEDURE(LONG n),DERIVED',            // 19
+    'Show        PROCEDURE',                            // 20
+    '          END',                                    // 21
+    'Obj       Thing',                                  // 22
+    'Ref       &Thing',                                 // 23
+    '  CODE',                                           // 24
+    '  GlobCount = MaxItems',                           // 25
+    '  Grp.Name = \'x\'',                               // 26
+    '  GRP:Name = \'y\'',                               // 27
+    '  DoThing(GlobCount)',                             // 28
+    '  Obj.Show()',                                     // 29
+    '  Obj.Label = \'z\'',                              // 30
+    '  Ref &= Obj',                                     // 31
+    '  Pick(GlobCount)',                                // 32
+    '  Pick(GlobText)',                                 // 33
+    '',                                                 // 34
+    'DoThing   PROCEDURE(LONG pValue)',                 // 35
+    'Local       LONG',                                 // 36
+    '  CODE',                                           // 37
+    '  Local = pValue',                                 // 38
+    '  DO Tidy',                                        // 39
+    'Tidy      ROUTINE',                                // 40
+    '  Local = 0',                                      // 41
+    '',                                                 // 42
+    'Thing.Show PROCEDURE',                             // 43
+    '  CODE',                                           // 44
+    '  SELF.Label = \'a\'',                             // 45
+    '  SELF.Work(1)',                                   // 46
+    '  SELF.Size = 2',                                  // 47
+    '  PARENT.Work(3)',                                 // 48
+    '  x# = SELF',                                      // 49
+    '',                                                 // 50
+    'Thing.Work PROCEDURE(LONG n)',                     // 51
+    '  CODE',                                           // 52
+    '  PARENT.Work(n)',                                 // 53
+    '',                                                 // 54
+    'Base.Work  PROCEDURE(LONG n)',                     // 55
+    '  CODE',                                           // 56
+    '  Fn:Colon(n)',                                    // 57
     '',                                                 // 58
-    'Solo      PROCEDURE(LONG pValue)',                 // 59  a body nothing prototypes
+    'Fn:Colon  PROCEDURE(LONG pValue)',                 // 59
     '  CODE',                                           // 60
-    'So:Lo     PROCEDURE(LONG pValue)',                 // 61
-    '  CODE',                                           // 62
-    '  Tail:',                                          // 63  a bare call to a name ending in a colon
-    '',                                                 // 64
-    'Tail:     PROCEDURE()',                            // 65
-    '  CODE',                                           // 66
+    '  Solo(1)',                                        // 61
+    '  So:Lo(1)',                                       // 62
+    '',                                                 // 63
+    'Solo      PROCEDURE(LONG pValue)',                 // 64  a body nothing prototypes
+    '  CODE',                                           // 65
+    'So:Lo     PROCEDURE(LONG pValue)',                 // 66
+    '  CODE',                                           // 67
+    '  Tail:',                                          // 68  a bare call to a name ending in a colon
+    '',                                                 // 69
+    'Tail:     PROCEDURE()',                            // 70
+    '  CODE',                                           // 71
+    '',                                                 // 72
+    'Pick      PROCEDURE(*LONG pValue)',                // 73
+    '  CODE',                                           // 74
+    'Pick      PROCEDURE(*STRING pText)',               // 75
+    '  CODE',                                           // 76
 ];
 const SOURCE = LINES.join('\r\n');
 
 /** [description, line, word, occurrence on the line (0 = first)] */
 const CASES: Array<[string, number, string, number?]> = [
-    ['global variable',                     22, 'GlobCount'],
-    ['equate',                              22, 'MaxItems'],
-    ['GROUP field via dot',                 23, 'Name'],
-    ['GROUP field via prefix',              24, 'GRP:Name'],
-    ['MAP procedure call',                  25, 'DoThing'],
-    ['typed variable',                      26, 'Obj'],
-    ['typed variable method',               26, 'Show'],
-    ['typed variable property',             27, 'Label'],
-    ['reference variable',                  28, 'Ref'],
-    ['procedure local',                     33, 'Local'],
-    ['procedure parameter',                 33, 'pValue'],
-    ['routine',                             34, 'Tidy'],
-    ['local from inside a routine',         36, 'Local'],
-    ['SELF property',                       40, 'Label'],
-    ['SELF method',                         41, 'Work'],
-    ['SELF inherited property',             42, 'Size'],
-    ['PARENT method',                       43, 'Work'],
-    ['bare SELF',                           44, 'SELF'],
-    ['class type name',                     19, 'Thing'],
-    ['MAP procedure call, colon in the name (#922)', 52, 'Fn:Colon'],
-    ['procedure with a body and no prototype (#929)', 56, 'Solo'],
-    ['procedure with a body and no prototype, colon in the name (#929)', 57, 'So:Lo'],
-    ['bare statement call to a name ending in a colon (#929)', 63, 'Tail:'],
+    ['global variable',                     25, 'GlobCount'],
+    ['equate',                              25, 'MaxItems'],
+    ['GROUP field via dot',                 26, 'Name'],
+    ['GROUP field via prefix',              27, 'GRP:Name'],
+    ['MAP procedure call',                  28, 'DoThing'],
+    ['typed variable',                      29, 'Obj'],
+    ['typed variable method',               29, 'Show'],
+    ['typed variable property',             30, 'Label'],
+    ['reference variable',                  31, 'Ref'],
+    ['procedure local',                     38, 'Local'],
+    ['procedure parameter',                 38, 'pValue'],
+    ['routine',                             39, 'Tidy'],
+    ['local from inside a routine',         41, 'Local'],
+    ['SELF property',                       45, 'Label'],
+    ['SELF method',                         46, 'Work'],
+    ['SELF inherited property',             47, 'Size'],
+    ['PARENT method',                       48, 'Work'],
+    ['bare SELF',                           49, 'SELF'],
+    ['class type name',                     22, 'Thing'],
+    ['MAP procedure call, colon in the name (#922)', 57, 'Fn:Colon'],
+    ['procedure with a body and no prototype (#929)', 61, 'Solo'],
+    ['procedure with a body and no prototype, colon in the name (#929)', 62, 'So:Lo'],
+    ['bare statement call to a name ending in a colon (#929)', 68, 'Tail:'],
+    ['overloaded MAP procedure, a LONG variable picks the *LONG prototype (#948)', 32, 'Pick'],
+    ['overloaded MAP procedure, a STRING variable picks the *STRING prototype (#948)', 33, 'Pick'],
 ];
 
 /**

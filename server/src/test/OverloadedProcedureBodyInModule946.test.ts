@@ -294,10 +294,10 @@ suite('The body of an overloaded procedure, found in the module its MODULE names
         test('a call written as a statement is still read as a call: its arguments pick the body', async () => {
             assert.strictEqual(await implementation("Terse('b', 3)", true), lineOf('brief.clw', 'Terse PROCEDURE(STRING'));
         });
-        test('a call written as a statement, its argument a variable: not taken for a prototype, the first body as before', async () => {
-            // Which prototype a variable argument picks is #948; here the call line `Brief(S)`
-            // must not be read as a prototype with a parameter of type S.
-            assert.strictEqual(await implementation('Brief(S)', true), lineOf('brief.clw', 'Brief PROCEDURE(*LONG'));
+        test('a call written as a statement, its argument a variable: not taken for a prototype, the body its type picks', async () => {
+            // The call line `Brief(S)` must not be read as a prototype with a parameter of type
+            // S. The declared type of S picks the *STRING prototype, and so its body (#948).
+            assert.strictEqual(await implementation('Brief(S)', true), lineOf('brief.clw', 'Brief PROCEDURE(*STRING'));
         });
         test('a call line that matches no body: the first body', async () => {
             assert.strictEqual(await implementation('Terse(1, 2, 3)'), lineOf('brief.clw', 'Terse PROCEDURE(LONG'));
