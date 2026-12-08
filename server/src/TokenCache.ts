@@ -83,6 +83,11 @@ export class TokenCache {
      * closed-file cache and register nothing, so a search can hand it to the lookups that take
      * a document. If the file is open, or is opened before the document is used, they answer
      * what the editor holds.
+     *
+     * The tokens a caller holds from such a document are the entry's own array for as long as
+     * the entry lives. An eviction (more closed files than the cache's bound read while one
+     * file is being judged) or a change of the file on disk in mid-search gives later reads,
+     * the caller's or a lookup's, a new array: tokens of the two are then not the same objects.
      */
     public closedFileDocument(uri: string, text: string): TextDocument {
         const document = TextDocument.create(uri, 'clarion', 1, text);
@@ -356,7 +361,9 @@ export class TokenCache {
         const uri = TokenCache.canonicalKey(document.uri);
         const cached = this.cache.get(uri);
 
-        // #935: a closed file's document. The editor's entry answers when the file is open.
+        // #935: a closed file's document. The editor's entry answers when the file is open: an
+        // open entry always carries a structure (both places that create one set it), so the
+        // read from disk is for a file that is not open.
         if (this.closedFileDocuments.has(document)) {
             return cached?.structure ?? this.readClosedFile(document.uri, true)?.structure ?? TokenCache.emptyStructure();
         }
@@ -457,7 +464,8 @@ export class TokenCache {
      * undefined when the file is missing, unreadable or not Clarion source. `withStructure`
      * (#935): the entry carries the DocumentStructure of its tokens. One is kept only for a
      * file handed out as a closed-file document (its tokens or its structure asked through the
-     * document); a read by URI keeps tokens alone. Asking on an entry that has none tokenizes
+     * document); a read by URI never adds a structure, and a hit on an entry whose dates still
+     * hold keeps the one it has. Asking on an entry that has none tokenizes
      * the file again: the structure is built with the tokens, and a second pass over processed
      * tokens corrupts them.
      */
