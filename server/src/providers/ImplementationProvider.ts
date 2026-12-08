@@ -31,7 +31,7 @@ import LoggerManager from '../logger';
 import { ProcedureCallDetector } from './utils/ProcedureCallDetector';
 import { findBodyOnlyProcedure } from '../utils/BodyOnlyProcedure';
 import { CrossFileCache } from './hover/CrossFileCache';
-import { countParametersInCall, logicalLine } from '../utils/ClassMemberScan';
+import { countParametersInCall, logicalLineOf } from '../utils/ClassMemberScan';
 import { ChainedPropertyResolver } from '../utils/ChainedPropertyResolver';
 import { documentLines, isContinuedMemberDot, textBeforeDot } from '../utils/ContinuedReceiver';
 import { getLocalMapScope } from '../utils/LocalMapScopeHelper';
@@ -222,7 +222,8 @@ export class ImplementationProvider {
         const call: CallSite = { document, tokens, position, line };
 
         // Find the MAP declaration first
-        let mapDecl = this.mapResolver.findMapDeclaration(word, tokens, document, line);
+        const mapFound: { prototypes?: number } = {};
+        let mapDecl = this.mapResolver.findMapDeclaration(word, tokens, document, line, undefined, mapFound);
 
         if (mapDecl) {
             // Check if MAP declaration is from an INCLUDE file
@@ -242,7 +243,7 @@ export class ImplementationProvider {
                         const { document: includeDoc, tokens: includeTokens } = cached;
 
                         const picked = await pickedPrototypeAt(this.mapResolver, word, mapDeclUri, mapDecl.range.start.line,
-                            call, { doc: includeDoc, tokens: includeTokens });
+                            call, { prototypes: mapFound.prototypes, declaring: { doc: includeDoc, tokens: includeTokens } });
                         if (picked) mapDecl = picked.location;
 
                         // Find implementation using INCLUDE file's document and tokens
@@ -259,7 +260,8 @@ export class ImplementationProvider {
                     logger.info(`Error loading INCLUDE file: ${error}`);
                 }
             } else {
-                const picked = await pickedPrototypeAt(this.mapResolver, word, mapDeclUri, mapDecl.range.start.line, call);
+                const picked = await pickedPrototypeAt(this.mapResolver, word, mapDeclUri, mapDecl.range.start.line, call,
+                    { prototypes: mapFound.prototypes });
                 if (picked) mapDecl = picked.location;
 
                 // Now find implementation using the MAP declaration position
@@ -322,7 +324,7 @@ export class ImplementationProvider {
                         const { document: parentDoc, tokens: parentTokens } = cached;
 
                         const picked = await pickedPrototypeAt(this.mapResolver, word, parentDoc.uri, memberResult.line,
-                            call, { doc: parentDoc, tokens: parentTokens });
+                            call, { prototypes: memberResult.prototypes, declaring: { doc: parentDoc, tokens: parentTokens } });
                         const declaration = picked?.location ?? memberResult.location;
                         const mapPosition: Position = { line: declaration.range.start.line, character: 0 };
                         const implLocation = await this.mapResolver.findProcedureImplementation(
@@ -388,7 +390,7 @@ export class ImplementationProvider {
      * text, so there the call line goes, as it always has.
      */
     private bodySearchSignature(declDoc: TextDocument, declLine: number, callLine: string): string {
-        const prototype = logicalLine(declDoc.getText().split(/\r?\n/), declLine); // a continued prototype whole
+        const prototype = logicalLineOf(declDoc, declLine); // a continued prototype whole, read by its own lines
         return ProcedureUtils.containsProcedureKeyword(prototype) ? prototype : callLine;
     }
 
@@ -441,7 +443,8 @@ export class ImplementationProvider {
         const hit = await this.mapResolver.findDeclarationInMapIncludes(procName, document, tokens, true);
         if (!hit) return null;
         // #948 — the walk answers with the first prototype of the name.
-        const picked = await pickedPrototypeAt(this.mapResolver, procName, hit.doc.uri, hit.declLine, call, { doc: hit.doc, tokens: hit.tokens });
+        const picked = await pickedPrototypeAt(this.mapResolver, procName, hit.doc.uri, hit.declLine, call,
+            { prototypes: hit.overloaded === false ? 1 : undefined, declaring: { doc: hit.doc, tokens: hit.tokens } });
         return this.mapResolver.findImplementationForMapInclude(procName, picked ? { ...hit, declLine: picked.prototype.line } : hit);
     }
 

@@ -12,7 +12,7 @@ import LoggerManager from '../../logger';
 import { getLocalMapScope } from '../../utils/LocalMapScopeHelper';
 import * as fs from 'fs';
 import { resolveMemberHeaderTokenForUri } from '../../utils/MemberHeaderResolver';
-import { choosePrototype, OverloadChoice } from '../../utils/MapPrototypePick';
+import { choosePrototype, CallSite, OverloadChoice } from '../../utils/MapPrototypePick';
 import { readSourceText } from '../../utils/SourceText'; // #879
 import { findBodyOnlyProcedure } from '../../utils/BodyOnlyProcedure';
 
@@ -91,7 +91,12 @@ export class ProcedureHoverResolver {
         mk('tokens');
 
         // Find MAP declaration first
-        let mapDecl = this.mapResolver.findMapDeclaration(word, tokens, document, line);
+        // #948 — which of the name's overloaded prototypes the call picks (choosePrototype, the
+        // pick Go to Definition and Go to Implementation make too) is asked only when the
+        // lookup has not already met exactly one prototype.
+        const call: CallSite = { document, tokens, position, line };
+        const mapFound: { prototypes?: number } = {};
+        let mapDecl = this.mapResolver.findMapDeclaration(word, tokens, document, line, undefined, mapFound);
         mk('findMapDecl');
         logger.info(`MAP declaration found: ${!!mapDecl}`);
 
@@ -117,7 +122,7 @@ export class ProcedureHoverResolver {
             if (hit) {
                 // #881 — the walk answers with the first prototype of the name; the call's
                 // arguments pick among its overloads.
-                const choice = await this.chooseOverload(word, hit.doc, hit.tokens, hit.declLine, document, position, line, tokens);
+                const choice = hit.overloaded === false ? null : await choosePrototype(this.mapResolver, word, hit.doc, hit.tokens, hit.declLine, call);
                 const declLine = choice?.kind === 'picked' ? choice.prototype.line : hit.declLine;
                 mapDecl = this.lineLocation(hit.doc, declLine);
                 const includeImpl = await this.mapResolver.findImplementationForMapInclude(word, { ...hit, declLine });
@@ -147,7 +152,8 @@ export class ProcedureHoverResolver {
                     const includeTokens = this.tokenCache.getTokens(includeDoc);
 
                     // #881 — the declaration found may be the first of several overloads.
-                    choice = await this.chooseOverload(word, includeDoc, includeTokens, mapDecl.range.start.line, document, position, line, tokens);
+                    choice = mapFound.prototypes === 1 ? null
+                        : await choosePrototype(this.mapResolver, word, includeDoc, includeTokens, mapDecl.range.start.line, call);
                     if (choice?.kind === 'picked') mapDecl = this.lineLocation(includeDoc, choice.prototype.line);
 
                     // Find implementation using INCLUDE file's document and tokens
@@ -167,7 +173,8 @@ export class ProcedureHoverResolver {
                 logger.info(`Looking for implementation in current document at MAP line ${mapDecl.range.start.line}`);
                 // #881 — findMapDeclaration picks by argument kinds only; a variable argument
                 // needs its declared type to tell the overloads apart.
-                choice = await this.chooseOverload(word, document, tokens, mapDecl.range.start.line, document, position, line, tokens);
+                choice = mapFound.prototypes === 1 ? null
+                    : await choosePrototype(this.mapResolver, word, document, tokens, mapDecl.range.start.line, call);
                 if (choice?.kind === 'picked') mapDecl = this.lineLocation(document, choice.prototype.line);
                 const mapPosition: Position = { line: mapDecl.range.start.line, character: 0 };
                 procImpl = await this.mapResolver.findProcedureImplementation(
@@ -205,17 +212,6 @@ export class ProcedureHoverResolver {
         if (!ProcedureCallDetector.isProcedureCallOrReference(document, position, wordRange).isProcedure) return null;
         const body = await findBodyOnlyProcedure(word, document, position);
         return body ? this.formatter.formatProcedure(word, null, body, document, position, true) : null;
-    }
-
-    /**
-     * #881 — of a procedure's overloaded prototypes, the one a call's arguments pick: the
-     * pick Go to Definition and Go to Implementation make too (#948, choosePrototype).
-     */
-    private chooseOverload(
-        word: string, declDoc: TextDocument, declTokens: Token[], declLine: number,
-        document: TextDocument, position: Position, callLine: string, tokens: Token[],
-    ): Promise<OverloadChoice | null> {
-        return choosePrototype(this.mapResolver, word, declDoc, declTokens, declLine, { document, tokens, position, line: callLine });
     }
 
     /** #881 — a card for an undecided call lists every prototype left open. */

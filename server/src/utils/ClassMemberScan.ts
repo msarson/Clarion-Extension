@@ -57,6 +57,17 @@ export function logicalLine(lines: string[], k: number): string {
 }
 
 /**
+ * #948 — logicalLine for one line of a document, read by range: the document's text is not
+ * split, and the lines after it are read only when it is continued with `|`.
+ */
+export function logicalLineOf(doc: { getText(range: { start: { line: number; character: number }; end: { line: number; character: number } }): string; lineCount: number }, line: number): string {
+    const read = (l: number) => doc.getText({ start: { line: l, character: 0 }, end: { line: l, character: Number.MAX_SAFE_INTEGER } }).replace(/\r?\n$/, '');
+    const lines = [read(line)];
+    for (let l = line + 1; l < doc.lineCount && ClarionTokenizer.endsWithContinuation(lines[lines.length - 1]); l++) lines.push(read(l));
+    return lines.length === 1 ? lines[0] : withContinuations(lines, 0);
+}
+
+/**
  * A declaration without its comment: cut at the first `!` outside a string, the string text
  * kept, so the type text read from `Bang STRING(5),NAME('a!b'),PRIVATE` is all of
  * `STRING(5),NAME('a!b'),PRIVATE`. Trailing whitespace, a '\r' included, is dropped.

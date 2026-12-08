@@ -30,7 +30,7 @@ import * as fsSync from 'fs';
 import * as pathUtil from 'path';
 import { resolveMemberHeader } from './MemberHeaderResolver';
 import { readSourceText } from './SourceText'; // #879
-import { logicalLine } from './ClassMemberScan'; // #853
+import { logicalLine, logicalLineOf } from './ClassMemberScan'; // #853
 
 /**
  * #711 — a module source as the server sees it: the open buffer's text as the token cache last
@@ -71,7 +71,11 @@ interface MapDeclWalkHit { docUri: string; declLine: number; hostPath?: string; 
  * (acceptBarePrototype): the file whose MAP includes it, which is where its procedure is
  * implemented, as for a prototype written in that MAP directly.
  */
-export interface MapIncludeDeclaration { doc: TextDocument; tokens: Token[]; declLine: number; hostPath?: string; }
+export interface MapIncludeDeclaration {
+    doc: TextDocument; tokens: Token[]; declLine: number; hostPath?: string;
+    /** #948 — false when the declaring file names the procedure on one line only: not overloaded. */
+    overloaded?: boolean;
+}
 type WalkDeclaration = { doc: TextDocument; tokens: Token[]; declLine: number; bare?: true };
 const mapDeclWalkCache = new Map<string, MapDeclWalkHit | null>();
 let mapDeclWalkEpoch = -1;
@@ -116,6 +120,8 @@ interface FileWalkSummary {
     moduleDeclInMaps: Map<string, number>;
     /** A prototype outside any MODULE block (acceptBarePrototype). */
     bareDecl: Map<string, number>;
+    /** #948 — names declared on more than one line: overloads, or a prototype and its body. */
+    repeated: Set<string>;
     /** The file's INCLUDEs in text order; read from the text on first use. */
     includes?: Array<{ fileName: string; insideMap: boolean }>;
 }
@@ -177,7 +183,7 @@ export class MapProcedureResolver {
             // stale document object is never handed out.
             const reloaded = await this.loadDocForWalk(
                 decodeURIComponent(cached.docUri.replace(/^file:\/\/\/?/i, '')).replace(/\//g, '\\'));
-            if (reloaded) return { doc: reloaded.document, tokens: reloaded.tokens, declLine: cached.declLine, hostPath: cached.hostPath };
+            if (reloaded) return { doc: reloaded.document, tokens: reloaded.tokens, declLine: cached.declLine, hostPath: cached.hostPath, overloaded: this.summaryOf(reloaded.tokens).repeated.has(procName.toLowerCase()) };
             // Reload failed (file gone) — fall through to a fresh walk.
         }
 
@@ -219,7 +225,7 @@ export class MapProcedureResolver {
                 if (fastLine !== null) {
                     logger.info(`✅ #362: index fast-path — ${procName} in ${pathUtil.basename(reachableHits[0].filePath)}:${fastLine}`);
                     mapDeclWalkCache.set(cacheKey, { docUri: loaded.document.uri, declLine: fastLine });
-                    return { doc: loaded.document, tokens: loaded.tokens, declLine: fastLine };
+                    return { doc: loaded.document, tokens: loaded.tokens, declLine: fastLine, overloaded: this.summaryOf(loaded.tokens).repeated.has(procName.toLowerCase()) };
                 }
             }
         }
@@ -230,7 +236,7 @@ export class MapProcedureResolver {
             if (hit) {
                 const hostPath = hit.bare ? start : undefined;
                 mapDeclWalkCache.set(cacheKey, { docUri: hit.doc.uri, declLine: hit.declLine, hostPath });
-                return { doc: hit.doc, tokens: hit.tokens, declLine: hit.declLine, hostPath };
+                return { doc: hit.doc, tokens: hit.tokens, declLine: hit.declLine, hostPath, overloaded: this.summaryOf(hit.tokens).repeated.has(procName.toLowerCase()) };
             }
         }
         mapDeclWalkCache.set(cacheKey, null);
@@ -310,10 +316,12 @@ export class MapProcedureResolver {
         const moduleDecl = new Map<string, number>();
         const moduleDeclInMaps = new Map<string, number>();
         const bareDecl = new Map<string, number>();
+        const repeated = new Set<string>();
         const add = (to: Map<string, number>, name: string | undefined, line: number) => {
             if (name) {
                 const key = name.toLowerCase();
                 if (!to.has(key)) to.set(key, line);
+                else if (to.get(key) !== line) repeated.add(key);
             }
         };
         for (const t of tokens) {
@@ -327,7 +335,7 @@ export class MapProcedureResolver {
             }
             if (t.subType === TokenType.GlobalProcedure || t.subType === TokenType.MapProcedure) add(bareDecl, t.label, t.line);
         }
-        const summary: FileWalkSummary = { mapRanges, moduleDecl, moduleDeclInMaps, bareDecl };
+        const summary: FileWalkSummary = { mapRanges, moduleDecl, moduleDeclInMaps, bareDecl, repeated };
         walkSummaries.set(tokens, summary);
         return summary;
     }
@@ -409,7 +417,7 @@ export class MapProcedureResolver {
             };
             if (!hasMap && hasInclude) {
                 // A file without a MAP has no MAP ranges: every INCLUDE in it sits outside one.
-                const noMap: FileWalkSummary = { mapRanges: [], moduleDecl: new Map(), moduleDeclInMaps: new Map(), bareDecl: new Map() };
+                const noMap: FileWalkSummary = { mapRanges: [], moduleDecl: new Map(), moduleDeclInMaps: new Map(), bareDecl: new Map(), repeated: new Set() };
                 facts.passIncludes = this.includesOf(noMap, text!, filePath).map(i => i.fileName);
             }
             outsideMapTextCache.set(key, facts);
@@ -881,10 +889,9 @@ export class MapProcedureResolver {
             lines = declTokens.filter(t => named(t) && t.subType === TokenType.GlobalProcedure).map(t => t.line);
         }
         // A prototype continued with `|` is read whole (#948): from its first line alone the
-        // parameter list never closes, and two such overloads cannot be told apart.
-        const unique = [...new Set(lines)].sort((a, b) => a - b);
-        const docLines = unique.length > 0 ? declDoc.getText().split(/\r?\n/) : [];
-        return unique.map(line => ({ line, text: logicalLine(docLines, line) }));
+        // parameter list never closes, and two such overloads cannot be told apart. Each is
+        // read by its own lines; the document's text is not split.
+        return [...new Set(lines)].sort((a, b) => a - b).map(line => ({ line, text: logicalLineOf(declDoc, line) }));
     }
 
     /**
@@ -903,7 +910,9 @@ export class MapProcedureResolver {
         tokens: Token[], 
         document: TextDocument,
         implementationSignature?: string,
-        containingProcedure?: string
+        containingProcedure?: string,
+        /** #948 — set to how many prototypes of the name the lookup met: one means not overloaded. */
+        found?: { prototypes?: number }
     ): Location | null {
         logger.info(`Looking for MAP declaration for procedure: ${procName}`);
 
@@ -1019,6 +1028,7 @@ export class MapProcedureResolver {
             logger.info(`No MAP declaration found for ${procName}`);
             return null;
         }
+        if (found) found.prototypes = candidates.length;
 
         // If only one candidate, return it
         if (candidates.length === 1) {

@@ -1,6 +1,7 @@
 import { Location, Position } from 'vscode-languageserver-protocol';
 import { TextDocument } from 'vscode-languageserver-textdocument';
-import { Token } from '../ClarionTokenizer';
+import { Token, TokenType } from '../ClarionTokenizer';
+import { toFsPath } from './UriUtils';
 import { TokenCache } from '../TokenCache';
 import { ArgumentTypeResolver } from './ArgumentTypeResolver';
 import { CallSiteArgumentClassifier } from './CallSiteArgumentClassifier';
@@ -44,6 +45,7 @@ export async function choosePrototype(
     mapResolver: MapProcedureResolver, word: string,
     declDoc: TextDocument, declTokens: Token[], declLine: number, call: CallSite,
 ): Promise<OverloadChoice | null> {
+    if (!namedOnTwoLines(declTokens, word)) return null;
     const protos = mapResolver.overloadedPrototypes(word, declTokens, declDoc, declLine);
     if (protos.length < 2) return null;
     const texts = MapProcedureResolver.callArgumentTexts(word, call.line, call.position.character);
@@ -64,6 +66,24 @@ export async function choosePrototype(
     return { kind: 'open', list: compatible.length > 1 ? compatible.map(i => protos[i]) : protos, noCall: false };
 }
 
+/**
+ * The cheap test ahead of everything else: a name with two prototypes is written as a
+ * procedure on two lines of the declaring file at least. One pass over its tokens, stopped
+ * at the second line; a call to the procedure in that file counts too, so true only means
+ * the prototypes are worth listing.
+ */
+function namedOnTwoLines(declTokens: Token[], word: string): boolean {
+    const lower = word.toLowerCase();
+    let first = -1;
+    for (const t of declTokens) {
+        const procedure = t.subType === TokenType.MapProcedure || t.subType === TokenType.GlobalProcedure || t.type === TokenType.Function;
+        if (!procedure || (t.label?.toLowerCase() !== lower && t.value.toLowerCase() !== lower)) continue;
+        if (first === -1) first = t.line;
+        else if (t.line !== first) return true;
+    }
+    return false;
+}
+
 /** The prototype a call picks, with the file that declares it. */
 export interface PickedPrototype {
     doc: TextDocument;
@@ -77,12 +97,18 @@ export interface PickedPrototype {
  * choosePrototype from a declaration a lookup tier has found, given as its file and line.
  * The picked prototype, or null when there is nothing to change in the tier's answer: one
  * prototype, a choice the arguments leave open, or a declaring file that cannot be read.
+ *
+ * `known.prototypes` is the number of prototypes the tier's own lookup met, where it counted
+ * them: at one, nothing is read or scanned here. `known.declaring` is the declaring file
+ * when the tier has it in hand; otherwise it is fetched, and only for a name not known to
+ * have a single prototype.
  */
 export async function pickedPrototypeAt(
     mapResolver: MapProcedureResolver, word: string, declUri: string, declLine: number, call: CallSite,
-    declaring?: { doc: TextDocument; tokens: Token[] },
+    known: { prototypes?: number; declaring?: { doc: TextDocument; tokens: Token[] } } = {},
 ): Promise<PickedPrototype | null> {
-    const source = declaring ?? declaringSource(declUri, call);
+    if (known.prototypes === 1) return null;
+    const source = known.declaring ?? declaringSource(declUri, call);
     if (!source) return null;
     const choice = await choosePrototype(mapResolver, word, source.doc, source.tokens, declLine, call);
     if (choice?.kind !== 'picked') return null;
@@ -106,7 +132,7 @@ function declaringSource(declUri: string, call: CallSite): { doc: TextDocument; 
     try {
         const cache = TokenCache.getInstance();
         const doc = cache.closedFileDocumentFor(declUri)
-            ?? cache.closedFileDocument(declUri, readSourceText(decodeURIComponent(declUri.replace(/^file:\/\/\/?/i, ''))));
+            ?? cache.closedFileDocument(declUri, readSourceText(toFsPath(declUri)));
         return { doc, tokens: cache.getTokens(doc) };
     } catch {
         return null;

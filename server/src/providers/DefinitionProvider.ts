@@ -728,7 +728,8 @@ export class DefinitionProvider {
         logger.info(`Procedure call has ${paramCount} parameters`);
 
         // First, try to find MAP declaration in current file
-        const mapDecl = this.mapResolver.findMapDeclaration(word, tokens, document, line);
+        const mapFound: { prototypes?: number } = {};
+        const mapDecl = this.mapResolver.findMapDeclaration(word, tokens, document, line, undefined, mapFound);
 
         // Check if we're already AT the MAP declaration - if so, jump to implementation instead
         if (mapDecl &&
@@ -758,12 +759,12 @@ export class DefinitionProvider {
         // the arguments tell apart. The declared types of the call's arguments pick among the
         // overloads, as they do for hover and Go to Implementation.
         const call: CallSite = { document, tokens, position, line };
-        const pickedOr = async (found: Location, declaring?: { doc: TextDocument; tokens: Token[] }): Promise<Location> =>
-            (await pickedPrototypeAt(this.mapResolver, word, found.uri, found.range.start.line, call, declaring))?.location ?? found;
+        const pickedOr = async (found: Location, known: Parameters<typeof pickedPrototypeAt>[5]): Promise<Location> =>
+            (await pickedPrototypeAt(this.mapResolver, word, found.uri, found.range.start.line, call, known))?.location ?? found;
 
         if (mapDecl) {
             logger.info(`✅ Found MAP declaration for procedure call: ${word}`);
-            return { location: await pickedOr(mapDecl) };
+            return { location: await pickedOr(mapDecl, { prototypes: mapFound.prototypes }) };
         }
 
         // If not found locally and file has MEMBER, check parent file's MAP
@@ -782,7 +783,7 @@ export class DefinitionProvider {
             );
             if (memberResult) {
                 logger.info(`✅ Found MAP declaration in MEMBER file for procedure call: ${word}`);
-                return { location: await pickedOr(memberResult.location) };
+                return { location: await pickedOr(memberResult.location, { prototypes: memberResult.prototypes }) };
             }
         }
 
@@ -805,7 +806,7 @@ export class DefinitionProvider {
                     location: await pickedOr(Location.create(includeHit.doc.uri, {
                         start: { line: includeHit.declLine, character: nameStart },
                         end: { line: includeHit.declLine, character: nameStart + word.length }
-                    }), { doc: includeHit.doc, tokens: includeHit.tokens })
+                    }), { prototypes: includeHit.overloaded === false ? 1 : undefined, declaring: { doc: includeHit.doc, tokens: includeHit.tokens } })
                 };
             }
         }

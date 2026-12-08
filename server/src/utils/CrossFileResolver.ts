@@ -30,6 +30,8 @@ export interface MapDeclarationResult {
     file: string;
     line: number;
     location: Location;
+    /** #948 — how many prototypes of the name the parent's whole MAP holds, where the lookup counted them: one means not overloaded. */
+    prototypes?: number;
 }
 
 export interface GlobalVariableResult {
@@ -400,7 +402,8 @@ export class CrossFileResolver {
                         token,
                         file: declaringPath,
                         line: token.line,
-                        location
+                        location,
+                        prototypes: mapTokens.length
                     };
                 }
             }

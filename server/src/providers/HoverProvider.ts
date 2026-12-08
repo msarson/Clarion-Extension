@@ -434,7 +434,8 @@ export class HoverProvider {
 
                     // First check if this is a procedure in the MAP (before treating as variable)
                     const localScope = getLocalMapScope(document.uri);
-                    let mapDecl = this.mapResolver.findMapDeclaration(word, parentTokens, parentDoc, line, localScope?.containingProcedure);
+                    const mapFound: { prototypes?: number } = {};
+                    let mapDecl = this.mapResolver.findMapDeclaration(word, parentTokens, parentDoc, line, localScope?.containingProcedure, mapFound);
                     mark('parentMapDecl');
 
                     if (mapDecl) {
@@ -444,7 +445,7 @@ export class HoverProvider {
                         // kinds of the arguments told them apart; the call's own file types them.
                         const picked = await pickedPrototypeAt(this.mapResolver, word, mapDecl.uri, mapDecl.range.start.line,
                             { document, tokens, position, line },
-                            mapDecl.uri === parentDoc.uri ? { doc: parentDoc, tokens: parentTokens } : undefined);
+                            { prototypes: mapFound.prototypes, declaring: mapDecl.uri === parentDoc.uri ? { doc: parentDoc, tokens: parentTokens } : undefined });
                         if (picked) mapDecl = picked.location;
 
                         const mapPosition: Position = { line: mapDecl.range.start.line, character: 0 };
