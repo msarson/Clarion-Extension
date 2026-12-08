@@ -5,6 +5,7 @@ import { DefinitionProvider } from '../providers/DefinitionProvider';
 import { ImplementationProvider } from '../providers/ImplementationProvider';
 import { ArgumentTypeResolver } from '../utils/ArgumentTypeResolver';
 import { MapProcedureResolver } from '../utils/MapProcedureResolver';
+import { TokenCache } from '../TokenCache';
 import { declaringFiles } from '../utils/MapPrototypePick';
 import { setServerInitialized } from '../serverState';
 import { createReferencesFixture, ReferencesFixture, Sources } from './support/referencesFixture';
@@ -66,6 +67,7 @@ const SOURCES: Sources = {
         '  N = Bare(N)',
         '  N = Bare(S)',
         '  N = Lone(S)',
+        '  N = Solo(S)',
         '  N = Mixed(S)',
         '  N = Near(Mystery)',
         ...bodies('Near'),
@@ -76,6 +78,7 @@ const SOURCES: Sources = {
     'protos.inc': [
         "    MODULE('shared.clw')",
         ...pair('Shared'),
+        'Solo PROCEDURE(*STRING pText),LONG',
         '    END',
     ],
     // Prototypes in an included file, in no MODULE block: procedures of the including module.
@@ -89,7 +92,7 @@ const SOURCES: Sources = {
     ],
     'mixed.clw': ["  MEMBER('prog.clw')", ...bodies('Mixed').slice(0, 3)],
     'boxed.clw': ["  MEMBER('prog.clw')", ...bodies('Boxed')],
-    'shared.clw': ["  MEMBER('prog.clw')", ...bodies('Shared')],
+    'shared.clw': ["  MEMBER('prog.clw')", ...bodies('Shared'), 'Solo PROCEDURE(*STRING theText)', '  CODE', '  RETURN 3'],
     'tally.clw': [
         "  MEMBER('prog.clw')",
         'Tally PROCEDURE(LONG theValue)',
@@ -116,6 +119,7 @@ const SOURCES: Sources = {
         '  M = Tally(1)',
         "  M = Tally('a', 2)",
         '  M = Lone(T)',
+        '  M = Solo(T)',
         '  M = Mixed(M)',
         '  M = Mixed(T)',
     ],
@@ -322,6 +326,24 @@ suite('One typed prototype pick for hover, Go to Definition and Go to Implementa
             }
         }
         // Go to Definition is the feature that has only the declaring file's name at this point.
+        // The common shape of a generated application: the one prototype of a name is in a
+        // file the PROGRAM's MAP includes. The lookup counts it there, so nothing more is paid.
+        for (const [file, call] of [['prog.clw', 'Solo(S)'], ['user.clw', 'Solo(T)']]) {
+            test(`a name with one prototype in a file the MAP includes, ${call} from ${file}: Go to Definition lists nothing and reads no file for the pick`, async () => {
+                const read = declaringFiles.read;
+                const fetched: string[] = [];
+                declaringFiles.read = (uri, site) => {
+                    fetched.push(path.basename(decodeURIComponent(uri)).toLowerCase());
+                    return read(uri, site);
+                };
+                try {
+                    assert.strictEqual(await definition(file, call), lineOf('protos.inc', 'Solo PROCEDURE'));
+                    assert.deepStrictEqual({ listings, fetched }, { listings: 0, fetched: [] });
+                } finally {
+                    declaringFiles.read = read;
+                }
+            });
+        }
         test('a name with one prototype, called from a MEMBER module: Go to Definition does not fetch the file that declares it', async () => {
             const read = declaringFiles.read;
             const fetched: string[] = [];
@@ -394,4 +416,81 @@ suite('Two MAPs of one PROGRAM, a prototype of the name in each (#948)', () => {
             assert.strictEqual(show(await new ImplementationProvider().provideImplementation(fx.open(file), callAt(file, call))), body);
         });
     }
+});
+
+/**
+ * Which prototypes count as overloads of one another, asked of the listing itself. These
+ * files are read for their declarations only.
+ */
+const LISTED: Sources = {
+    // A prototype and the body of the same name in a file with no MAP: one prototype.
+    'both.inc': [
+        "    MODULE('both.clw')",
+        'Both PROCEDURE(*LONG pValue),LONG',
+        '    END',
+        'Both PROCEDURE(*LONG theValue)',
+        '  CODE',
+        '  RETURN 1',
+    ],
+    // One name in the PROGRAM's MAP and in the local MAP of two procedures: three procedures.
+    'scopes.clw': [
+        '  PROGRAM',
+        '  MAP',
+        'Scoped PROCEDURE(*LONG pValue),LONG',
+        'First PROCEDURE',
+        'Second PROCEDURE',
+        '  END',
+        'N      LONG',
+        '  CODE',
+        '  N = Scoped(N)',
+        'First PROCEDURE',
+        '  MAP',
+        'Scoped PROCEDURE(*STRING pText),LONG',
+        '  END',
+        'L      STRING(20)',
+        '  CODE',
+        '  N = Scoped(L)',
+        'Second PROCEDURE',
+        '  MAP',
+        'Scoped PROCEDURE(*STRING pName),LONG',
+        '  END',
+        'K      STRING(20)',
+        '  CODE',
+        '  N = Scoped(K)',
+    ],
+};
+
+suite('The prototypes listed as overloads of one another (#948)', () => {
+    let fx: ReferencesFixture;
+
+    setup(async () => {
+        setServerInitialized(true);
+        fx = await createReferencesFixture(LISTED, { App: ['scopes.clw'] });
+    });
+    teardown(async () => {
+        await fx.dispose();
+    });
+
+    /** The lines, as the editor numbers them, listed with the declaration that starts `start`. */
+    const listedWith = (file: string, name: string, start: string): number[] => {
+        const declLine = LISTED[file].findIndex(text => text.startsWith(start));
+        assert.ok(declLine >= 0, start);
+        const doc = fx.open(file);
+        return new MapProcedureResolver().overloadedPrototypes(name, TokenCache.getInstance().getTokens(doc), doc, declLine).map(p => p.line + 1);
+    };
+    const lineNumber = (file: string, start: string) => LISTED[file].findIndex(text => text.startsWith(start)) + 1;
+
+    test('in a file with no MAP, the body of the name is not one of its prototypes', () => {
+        assert.deepStrictEqual(listedWith('both.inc', 'Both', 'Both PROCEDURE(*LONG p'), [lineNumber('both.inc', 'Both PROCEDURE(*LONG p')]);
+    });
+    for (const start of ['Scoped PROCEDURE(*LONG pValue)', 'Scoped PROCEDURE(*STRING pText)', 'Scoped PROCEDURE(*STRING pName)']) {
+        test(`a name in the PROGRAM's MAP and in two procedures' local MAPs: ${start} is listed alone`, () => {
+            assert.deepStrictEqual(listedWith('scopes.clw', 'Scoped', start), [lineNumber('scopes.clw', start)]);
+        });
+    }
+    test('a local MAP belongs to its procedure, the PROGRAM\'s MAP to none', () => {
+        const maps = TokenCache.getInstance().getTokens(fx.open('scopes.clw'))
+            .filter(t => t.value.toUpperCase() === 'MAP' && t.finishesAt !== undefined);
+        assert.deepStrictEqual(maps.map(t => t.parent?.label ?? null), [null, 'First', 'Second']);
+    });
 });
