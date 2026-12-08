@@ -198,3 +198,86 @@ suite('Discarded-return check reads the files that can declare a call (#937)', (
         assert.strictEqual(__lastCrossFileFilesScannedForTest(), 1);
     });
 });
+
+/**
+ * The cap is on the files a pass tokenizes. A declaring file the pass does not have to
+ * tokenize (one open in the editor) is still read when it is queued behind a file the cap
+ * left unread.
+ */
+const CAPPED_SOURCES: Sources = {
+    'prog.clw': [
+        '  PROGRAM',
+        '  MAP',
+        "    INCLUDE('early.inc')",
+        "    INCLUDE('late.inc')",
+        "    MODULE('modone.clw')",
+        'First PROCEDURE()',
+        '    END',
+        '  END',
+        '  CODE',
+        '  First()',
+    ],
+    'early.inc': [
+        "    MODULE('helper.clw')",
+        'Early PROCEDURE(LONG pValue),LONG',
+        '    END',
+    ],
+    'late.inc': [
+        "    MODULE('helper.clw')",
+        'Late PROCEDURE(LONG pValue),LONG',
+        '    END',
+    ],
+    'modone.clw': [
+        "  MEMBER('prog.clw')",
+        '  MAP',
+        '  END',
+        'First PROCEDURE()',
+        '  CODE',
+        '  Early(1)',
+        '  Late(2)',
+    ],
+    'helper.clw': [
+        "  MEMBER('prog.clw')",
+        '  MAP',
+        '  END',
+        'Early PROCEDURE(LONG pValue)',
+        '  CODE',
+        '  RETURN pValue',
+        'Late PROCEDURE(LONG pValue)',
+        '  CODE',
+        '  RETURN pValue',
+    ],
+};
+
+suite('Discarded-return check: the cap leaves out files it would tokenize, no others (#937)', () => {
+    let fx: ReferencesFixture;
+
+    setup(async () => {
+        setServerInitialized(true);
+        __resetRvdMemosForTest();
+        fx = await createReferencesFixture(CAPPED_SOURCES, { App: ['prog.clw', 'modone.clw', 'helper.clw'] });
+    });
+
+    teardown(async () => {
+        setDeclaringFileCap(undefined);
+        await fx.dispose();
+    });
+
+    test('control: with no cap, both included declarations warn', async () => {
+        const doc = fx.open('modone.clw');
+        assert.deepStrictEqual(await warned(doc), ['Early', 'Late']);
+    });
+
+    test('control: capped at the PROGRAM, neither closed include is read', async () => {
+        const doc = fx.open('modone.clw');
+        setDeclaringFileCap(1);
+        assert.deepStrictEqual(await warned(doc), []);
+    });
+
+    test('a declaring file open in the editor, queued behind a file the cap left unread, still warns', async () => {
+        const doc = fx.open('modone.clw');
+        fx.open('late.inc');
+        setDeclaringFileCap(1);
+        assert.deepStrictEqual(await warned(doc), ['Late']);
+    });
+});

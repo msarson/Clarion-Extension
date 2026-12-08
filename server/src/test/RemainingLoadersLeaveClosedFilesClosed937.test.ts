@@ -298,6 +298,44 @@ suite('The remaining lookups into a closed file leave it out of the open-documen
         assert.strictEqual(cache().getDocumentText(`file:///${path.join(root, 'modfour.clw').replace(/\\/g, '/')}`)?.includes('! not included'), true, 'the editor\'s text is kept');
     });
 
+    test('the missing-include check run again sees an edit made in the open PROGRAM, the module unchanged', async () => {
+        const doc = open('modone.clw');
+        const withoutInclude = text('prog.clw').replace("  INCLUDE('widget.inc'),ONCE", '  ! not included');
+        openEdited('prog.clw', withoutInclude);
+        assert.deepStrictEqual(await missingIncludes(doc), [
+            "'Gizmo' is defined in 'gizmo.inc' which is not included.",
+            "'Widget' is defined in 'widget.inc' which is not included.",
+        ]);
+        // The INCLUDE is typed into the PROGRAM's buffer; nothing is saved and the module is as it was.
+        cache().getTokens(TextDocument.create(`file:///${path.join(root, 'prog.clw').replace(/\\/g, '/')}`, 'clarion', 3,
+            withoutInclude.replace('  ! not included', "  INCLUDE('widget.inc'),ONCE")));
+        assert.deepStrictEqual(await missingIncludes(doc), ["'Gizmo' is defined in 'gizmo.inc' which is not included."]);
+    });
+
+    test('the missing-include check run again sees an edit made in the open including module', async () => {
+        const doc = open('parts.inc');
+        const withoutInclude = text('modfour.clw').replace("  INCLUDE('gadget.inc'),ONCE", '  ! not included');
+        openEdited('modfour.clw', withoutInclude);
+        assert.deepStrictEqual(await missingIncludes(doc), [
+            "'Gadget' is defined in 'gadget.inc' which is not included.",
+            "'Gizmo' is defined in 'gizmo.inc' which is not included.",
+        ]);
+        cache().getTokens(TextDocument.create(`file:///${path.join(root, 'modfour.clw').replace(/\\/g, '/')}`, 'clarion', 3,
+            withoutInclude.replace('  ! not included', "  INCLUDE('gadget.inc'),ONCE")));
+        assert.deepStrictEqual(await missingIncludes(doc), ["'Gizmo' is defined in 'gizmo.inc' which is not included."]);
+    });
+
+    test('a class asked about again sees an edit made in the open PROGRAM, with the parent memo held', async () => {
+        const doc = open('modone.clw');
+        const verifier = IncludeVerifier.getInstance();
+        const withoutInclude = text('prog.clw').replace("  INCLUDE('widget.inc'),ONCE", '  ! not included');
+        openEdited('prog.clw', withoutInclude);
+        assert.strictEqual(await verifier.isClassIncluded('widget.inc', doc), false);
+        cache().getTokens(TextDocument.create(`file:///${path.join(root, 'prog.clw').replace(/\\/g, '/')}`, 'clarion', 3,
+            withoutInclude.replace('  ! not included', "  INCLUDE('widget.inc'),ONCE")));
+        assert.strictEqual(await verifier.isClassIncluded('widget.inc', doc), true);
+    });
+
     test('signature help for a procedure of the PROGRAM\'s MAP: the same signature, nothing registered', async () => {
         const doc = open('modone.clw');
         const labels = await signatures(doc);
