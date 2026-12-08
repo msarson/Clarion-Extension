@@ -14,7 +14,8 @@ import * as os from 'os';
 import * as path from 'path';
 import { TextDocument } from 'vscode-languageserver-textdocument';
 import { TokenCache } from '../TokenCache';
-import { TokenType } from '../ClarionTokenizer';
+import { ClarionTokenizer, Token, TokenType } from '../ClarionTokenizer';
+import { DocumentStructure } from '../DocumentStructure';
 
 suite('TokenCache: a closed file\'s document is not registered as open (#935)', () => {
     const cache = TokenCache.getInstance();
@@ -71,12 +72,61 @@ suite('TokenCache: a closed file\'s document is not registered as open (#935)', 
         assert.strictEqual(cache.getStructureByUri(uri), null);
     });
 
-    test('the structure is built only when it is asked for', () => {
+    /** Runs `work` and answers how many times a file was tokenized in it. */
+    const tokenizations = (work: () => void): number => {
+        const proto = ClarionTokenizer.prototype as unknown as { tokenize: (...args: unknown[]) => unknown };
+        const original = proto.tokenize;
+        let count = 0;
+        proto.tokenize = function (this: unknown, ...args: unknown[]) {
+            count++;
+            return original.apply(this, args);
+        };
+        try { work(); } finally { proto.tokenize = original; }
+        return count;
+    };
+
+    test('tokens then structure of one document tokenize the file once', () => {
+        // The order of a lookup that takes the tokens first and hands the document on to a
+        // callee that asks for the structure.
         const doc = closedFileDocument(uri, TEXT);
-        cache.getTokens(doc);
-        assert.strictEqual(holdsStructure(), false, 'tokens alone keep no structure');
-        cache.getStructure(doc);
-        assert.strictEqual(holdsStructure(), true);
+        let tokens: Token[] = [];
+        let structure: DocumentStructure | undefined;
+        const count = tokenizations(() => {
+            tokens = cache.getTokens(doc);
+            structure = cache.getStructure(doc);
+        });
+
+        assert.strictEqual(count, 1, 'the file is tokenized once');
+        assert.strictEqual(cache.getTokens(doc), tokens, 'the token list is not replaced by asking for the structure');
+        const procedure = tokens.find(t => t.subType === TokenType.GlobalProcedure);
+        assert.ok(procedure, 'the procedure is among the tokens');
+        assert.strictEqual(structure!.getTokensByLine(procedure!.line)?.includes(procedure!), true, 'the structure is of the same tokens');
+        assert.deepStrictEqual(cache.getAllCachedUris(), []);
+    });
+
+    test('a structure is kept only for a file handed out as a document', () => {
+        cache.getTokensForClosedFile(uri);
+        assert.strictEqual(holdsStructure(), false, 'a read by URI keeps tokens alone');
+        cache.getTokens(closedFileDocument(uri, TEXT));
+        assert.strictEqual(holdsStructure(), true, 'a document\'s tokens come with their structure');
+    });
+
+    test('an entry read again with its structure becomes the newest', () => {
+        TokenCache.closedFileCacheMax = 2;
+        const second = path.join(dir, 'second.clw');
+        const third = path.join(dir, 'third.clw');
+        fs.writeFileSync(second, TEXT);
+        fs.writeFileSync(third, TEXT);
+        const uriOf = (p: string) => 'file:///' + p.replace(/\\/g, '/');
+        const store = (cache as unknown as { closedFileCache: Map<string, unknown> }).closedFileCache;
+
+        cache.getTokensForClosedFile(uri);
+        cache.getTokensForClosedFile(uriOf(second));
+        cache.getStructure(closedFileDocument(uri, TEXT)); // read again, with its structure
+        cache.getTokensForClosedFile(uriOf(third));        // one over the bound: the oldest goes
+
+        assert.strictEqual(store.has(TokenCache.canonicalKey(uri)), true, 'the entry just used is kept');
+        assert.strictEqual(store.has(TokenCache.canonicalKey(uriOf(second))), false, 'the one not used since goes');
     });
 
     test('a change on disk is seen: tokens and structure are read again', () => {
