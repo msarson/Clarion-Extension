@@ -697,6 +697,22 @@ export class MemberLocatorService {
         return methods;
     }
 
+    /**
+     * #939 — `ifaceName` and the interfaces it derives from (`IChild INTERFACE(IParent)`),
+     * nearest first, in lower case. A method a class implements as `Cls.IChild.Method` may be
+     * declared by any of them (#797). The walk stops at a parent that cannot be found; the
+     * name asked about is always the first entry.
+     */
+    async interfaceAncestry(ifaceName: string, document: TextDocument): Promise<string[]> {
+        const chain: string[] = [];
+        let current: string | undefined = ifaceName;
+        while (current && !chain.includes(current.toLowerCase())) {
+            chain.push(current.toLowerCase());
+            current = (await this.enumerateOwnInterfaceMembersWithParamCounts(current, document))?.parentName;
+        }
+        return chain;
+    }
+
     /** The methods `ifaceName` declares itself, and the parent interface it names, if any. */
     private async enumerateOwnInterfaceMembersWithParamCounts(
         ifaceName: string,

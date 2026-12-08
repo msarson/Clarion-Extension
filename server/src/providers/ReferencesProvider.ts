@@ -778,37 +778,30 @@ export class ReferencesProvider {
         //   (b) the INC that DECLARES the interface itself (ifaceName INTERFACE) → add that INC
         // This covers both: starting from the interface declaration AND starting from an implementation.
         // RED-derived layer added by 8f1965c3 (audit follow-up Q1).
-        const currentFilePath = decodeURIComponent(document.uri.replace(/^file:\/\/\//, '')).replace(/\//g, '\\');
-        const dirsToScan = buildIncDirsToScan(currentFilePath, sm);
-        const implementsRe = new RegExp(`\\bIMPLEMENTS\\s*\\(\\s*${ifaceName}\\s*\\)`, 'i');
-        const ifaceDeclRe  = new RegExp(`^[ \\t]*${ifaceName}[ \\t]+INTERFACE\\b`, 'im');
-        for (const dir of dirsToScan) {
-            let dirEntries: string[];
-            try { dirEntries = fs.readdirSync(dir); } catch { continue; }
-            for (const fname of dirEntries) {
-                if (!fname.toLowerCase().endsWith('.inc')) continue;
-                const incPath = path.join(dir, fname);
-                const incUri = `file:///${incPath.replace(/\\/g, '/')}`;
-                let incContent: string;
-                try { incContent = readSourceText(incPath); } catch { continue; }
-
-                // (a) IMPLEMENTS — add the MODULE CLW file
-                if (implementsRe.test(incContent)) {
-                    const moduleRe = /MODULE\s*\(\s*['"](.+?)['"]\s*\)/gi;
-                    let m: RegExpExecArray | null;
-                    while ((m = moduleRe.exec(incContent)) !== null) {
-                        const resolved = this.resolveModuleFile(m[1], incUri);
-                        if (resolved && addFile(resolved)) {
-                            logger.test(`[FAR] Found implementor via LibSrc scan: ${path.basename(decodeURIComponent(resolved))} (from ${fname})`);
-                        }
+        // #939 — (c) the names declared `&ifaceName` in such an .inc (a class's member): a call
+        // through one is written in another file. Read from the text the scan holds.
+        const referenceNames = new Set<string>();
+        const referenceDeclRe = ReferencesProvider.interfaceReferenceDeclaration(ifaceName);
+        for (const inc of this.scanIncludeDirectoriesForInterface(ifaceName, document, sm)) {
+            // (a) IMPLEMENTS — add the MODULE CLW file
+            if (inc.implementsIt) {
+                const moduleRe = /MODULE\s*\(\s*['"](.+?)['"]\s*\)/gi;
+                let m: RegExpExecArray | null;
+                while ((m = moduleRe.exec(inc.text)) !== null) {
+                    const resolved = this.resolveModuleFile(m[1], inc.uri);
+                    if (resolved && addFile(resolved)) {
+                        logger.test(`[FAR] Found implementor via LibSrc scan: ${path.basename(decodeURIComponent(resolved))} (from ${inc.name})`);
                     }
                 }
+            }
 
-                // (b) INTERFACE declaration — add the INC itself so the InterfaceMethod token is found
-                if (!listed.has(incUri) && ifaceDeclRe.test(incContent)) {
-                    addFile(incUri);
-                    logger.test(`[FAR] Found interface declaration in: ${fname}`);
-                }
+            // (b) INTERFACE declaration — add the INC itself so the InterfaceMethod token is found
+            if (inc.declaresIt && addFile(inc.uri)) {
+                logger.test(`[FAR] Found interface declaration in: ${inc.name}`);
+            }
+
+            if (inc.refersToIt) {
+                for (const m of inc.text.matchAll(referenceDeclRe)) referenceNames.add(m[1].toLowerCase());
             }
         }
 
@@ -820,9 +813,9 @@ export class ReferencesProvider {
         // plain-symbol and member searches do (#315). Every reference this search reports sits
         // in a file that holds the method's name: the declaration, a Class.Interface.Method
         // implementation, a method of an implementing class, a call. So a file without it is
-        // skipped altogether. The implementing classes and the calls through a reference are
-        // looked for only where the interface's name is as well: both are found from an
-        // IMPLEMENTS or an &Interface in the same file.
+        // skipped altogether. The implementing classes are looked for only where the
+        // interface's name is as well: they are found from an IMPLEMENTS in the same file.
+        // (#939: a call through a reference need not be; see the call sites below.)
         // The cursor's file is never skipped: it is searched as the editor holds it, and the
         // index's answer for it can be the one for the file on disk, without an unsaved edit.
         await ReferenceCountIndex.getInstance().verifyFilesFresh(filesToSearch);
@@ -834,14 +827,30 @@ export class ReferencesProvider {
         for (const fileUri of filesToSearch) {
             if (await this.yieldIfNeeded(ycIfacePrune++, token)) return null;
             const isCursorFile = fileUri === document.uri;
-            if (!isCursorFile && !mayHoldMethod(fileUri)) continue;
+            const holdsInterface = isCursorFile || mayHoldInterface(fileUri);
+            if (!isCursorFile && !mayHoldMethod(fileUri)) {
+                // #939 — nothing here can be a reference to the method, but a reference to the
+                // interface may be DECLARED here (a global in the PROGRAM, a class's member) and
+                // called through in another file. Its text is read for those names; it is not
+                // tokenized.
+                if (holdsInterface) {
+                    const text = this.tokenCache.getDocumentText(fileUri) ?? this.readFileTextForUri(fileUri);
+                    for (const m of (text ?? '').matchAll(referenceDeclRe)) referenceNames.add(m[1].toLowerCase());
+                }
+                continue;
+            }
             methodFiles.push(fileUri);
-            if (isCursorFile || mayHoldInterface(fileUri)) interfaceFiles.add(fileUri);
+            if (holdsInterface) interfaceFiles.add(fileUri);
         }
+
+        // #939 — the owner of a declaration: the interface asked about, or one it derives from
+        // (a class implementing IChild writes `Cls.IChild.Method` for a method IParent declares).
+        const owners = new Set(await this.memberLocator.interfaceAncestry(ifaceName, document));
 
         // Pre-build set of class names that implement this interface, per-file (keyed by fileUri)
         // so MethodDeclaration filtering is fast and accurate.
         const implementingClassesByFile = new Map<string, Set<string>>();
+        const referenceNamesByFile = new Map<string, string[]>();
         let ycIfaceMap = 0;
         for (const fileUri of methodFiles) {
             if (await this.yieldIfNeeded(ycIfaceMap++, token)) return null;
@@ -867,6 +876,10 @@ export class ReferencesProvider {
                 }
             }
             implementingClassesByFile.set(fileUri, implementors);
+            // #939 — the references to the interface this file declares, from the tokens just read.
+            const declaredHere = this.collectInterfaceVarNames(ft, ifaceName);
+            referenceNamesByFile.set(fileUri, declaredHere);
+            for (const name of declaredHere) referenceNames.add(name.toLowerCase());
         }
 
         let ycIfaceScan = 0;
@@ -881,6 +894,9 @@ export class ReferencesProvider {
 
                 // InterfaceMethod declaration: report at the label (Variable) position on same line
                 if (token.subType === TokenType.InterfaceMethod && labelLower === methodLower) {
+                    // #939 — a method of the same name in another interface is another method.
+                    const owner = token.parent?.label?.toLowerCase();
+                    if (owner !== undefined && !owners.has(owner)) continue;
                     if (includeDeclaration) {
                         // Find the preceding Variable/Label token on this line for exact position
                         const labelTok = fileTokens.find(t2 => t2.line === token.line && t2.value.toLowerCase() === methodLower);
@@ -920,17 +936,29 @@ export class ReferencesProvider {
         logger.test(`✅ [FAR] Interface method "${methodName}" — ${locations.length} reference(s) found`);
 
         // ── Call sites: varName.MethodName() where varName &IfaceName ──
+        // #939 — the reference may be declared in another file (a class's member in its .inc,
+        // called as SELF.Member.Method in the .clw; a global of the PROGRAM), so the names are
+        // those of the whole search, and the file need not name the interface. What a receiver
+        // of such a name refers to is asked of the resolver hover and Go to Definition use. It
+        // is asked only in a file whose tokens, already read above, put one of the names and
+        // the method on one line.
         let ycIfaceCall = 0;
         for (const fileUri of methodFiles) {
             if (await this.yieldIfNeeded(ycIfaceCall++, token)) return null;
-            if (!interfaceFiles.has(fileUri)) continue;
             const ft = this.getTokensForUri(fileUri);
             if (!ft || ft.length === 0) continue;
-            const varNames = this.collectInterfaceVarNames(ft, ifaceName);
-            for (const varName of varNames) {
-                const callHits = this.findMemberReferencesInFile(fileUri, methodName, undefined, undefined, varName, undefined, false);
-                locations.push(...callHits);
+            // A name this file declares itself, matched by name as it always was.
+            const byName: Location[] = [];
+            for (const varName of referenceNamesByFile.get(fileUri) ?? []) {
+                byName.push(...this.findMemberReferencesInFile(fileUri, methodName, undefined, undefined, varName, undefined, false));
             }
+            if (!ReferencesProvider.lineHoldsNameAndMember(ft, referenceNames, methodLower)) {
+                locations.push(...byName);
+                continue;
+            }
+            const calls = await this.interfaceCallsInFile(fileUri, document, methodName, referenceNames, owners, byName, token);
+            if (calls === null) return null;
+            locations.push(...calls);
         }
 
         // Deduplicate by uri+line+column — canonicalize the uri so mixed encodings
@@ -978,6 +1006,13 @@ export class ReferencesProvider {
                     addFile(`file:///${fullPath.replace(/\\/g, '/')}`);
                 }
             }
+        }
+
+        // #939 — a class or an interface need not be a project item: the .inc files beside the
+        // sources and in the redirection file's directories are looked at too, as the
+        // interface-method search looks at them.
+        for (const inc of this.scanIncludeDirectoriesForInterface(ifaceName, document, sm)) {
+            if (inc.implementsIt || inc.declaresIt) addFile(inc.uri);
         }
 
         logger.test(`[FAR] IMPLEMENTS("${ifaceName}") — searching ${filesToSearch.length} file(s)` +
@@ -5505,6 +5540,175 @@ export class ReferencesProvider {
         if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(name)) return () => true;
         const refIdx = ReferenceCountIndex.getInstance();
         return fileUri => refIdx.mayContain(fileUri, name);
+    }
+
+    /**
+     * The .inc files that matter to a search for `ifaceName`, among those beside the cursor's
+     * file, in the redirection file's .inc directories and in libsrc (buildIncDirsToScan): the
+     * ones that declare the interface, name it in an IMPLEMENTS, or declare a reference to it.
+     * Each comes with the text read for the test. Shared by the interface-method and the
+     * IMPLEMENTS searches (#939); every .inc of those directories is read once per call.
+     */
+    private scanIncludeDirectoriesForInterface(
+        ifaceName: string,
+        document: TextDocument,
+        sm: SolutionManager | null
+    ): Array<{ uri: string; name: string; text: string; implementsIt: boolean; declaresIt: boolean; refersToIt: boolean }> {
+        const currentFilePath = decodeURIComponent(document.uri.replace(/^file:\/\/\//, '')).replace(/\//g, '\\');
+        const name = ReferencesProvider.escapeForRegExp(ifaceName);
+        const implementsRe = new RegExp(`\\bIMPLEMENTS\\s*\\(\\s*${name}\\s*\\)`, 'i');
+        const ifaceDeclRe = new RegExp(`^[ \\t]*${name}[ \\t]+INTERFACE\\b`, 'im');
+        const referenceRe = new RegExp(`&[ \\t]*${name}(?![\\w:])`, 'i');
+        const found: Array<{ uri: string; name: string; text: string; implementsIt: boolean; declaresIt: boolean; refersToIt: boolean }> = [];
+        for (const dir of buildIncDirsToScan(currentFilePath, sm)) {
+            let dirEntries: string[];
+            try { dirEntries = fs.readdirSync(dir); } catch { continue; }
+            for (const fname of dirEntries) {
+                if (!fname.toLowerCase().endsWith('.inc')) continue;
+                const incPath = path.join(dir, fname);
+                let text: string;
+                try { text = readSourceText(incPath); } catch { continue; }
+                const implementsIt = implementsRe.test(text);
+                const declaresIt = ifaceDeclRe.test(text);
+                const refersToIt = referenceRe.test(text);
+                if (implementsIt || declaresIt || refersToIt) {
+                    found.push({ uri: `file:///${incPath.replace(/\\/g, '/')}`, name: fname, text, implementsIt, declaresIt, refersToIt });
+                }
+            }
+        }
+        return found;
+    }
+
+    private static escapeForRegExp(text: string): string {
+        return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    }
+
+    /** #939 — a line that declares a reference to the interface: `Label  &IfaceName`. Group 1 is the label. */
+    private static interfaceReferenceDeclaration(ifaceName: string): RegExp {
+        return new RegExp(`^([A-Za-z_][\\w:]*)[ \\t]+&[ \\t]*${ReferencesProvider.escapeForRegExp(ifaceName)}(?![\\w:])`, 'gim');
+    }
+
+    /**
+     * #939 — whether some line of `tokens` holds both one of `names` (lower case) and the
+     * member: the only lines on which `name.Member` or `SELF.name.Member` can be written. A
+     * test on tokens the search has read already, made before any receiver is resolved.
+     */
+    private static lineHoldsNameAndMember(tokens: Token[], names: Set<string>, memberLower: string): boolean {
+        if (names.size === 0) return false;
+        let line = -1;
+        let member = false;
+        let name = false;
+        for (const t of tokens) {
+            if (t.line !== line) { line = t.line; member = false; name = false; }
+            if (t.type === TokenType.Comment || t.type === TokenType.String) continue;
+            const parts = t.value.toLowerCase().split('.');
+            const last = parts.length - 1;
+            if (parts[last] === memberLower) member = true;
+            else if (names.has(parts[last])) name = true;
+            for (let i = 0; i < last; i++) if (names.has(parts[i])) name = true;
+            if (member && name) return true;
+        }
+        return false;
+    }
+
+    /**
+     * #939 — the calls of an interface's method in one file: `receiver.Method` where the
+     * receiver's last name is one of `names`, the references to the interface the whole search
+     * found, and the receiver refers to the interface (`owners`: it, or one it derives from) as
+     * hover and Go to Definition resolve it (DottedAccessResolver). `byName` are the calls
+     * matched by a name this file declares itself: one is dropped only when its receiver
+     * resolves to something else, and kept when it does not resolve. One resolve per receiver
+     * per scope. Null when the search is cancelled.
+     */
+    private async interfaceCallsInFile(
+        fileUri: string,
+        cursorDocument: TextDocument,
+        methodName: string,
+        names: Set<string>,
+        owners: Set<string>,
+        byName: Location[],
+        token?: CancellationToken
+    ): Promise<Location[] | null> {
+        const isCursorFile = toCanonicalUri(fileUri).toLowerCase() === toCanonicalUri(cursorDocument.uri).toLowerCase();
+        const doc = isCursorFile ? cursorDocument : this.tokenCache.closedFileDocumentFor(fileUri);
+        if (!doc) return byName;
+        const structure = this.tokenCache.getStructure(doc);
+        const tokens = this.tokenCache.getTokens(doc);
+        const lines = doc.getText().split(/\r?\n/);
+        const methodLower = methodName.toLowerCase();
+
+        const verdicts = new Map<string, boolean | undefined>();
+        let steps = 0;
+        /** true: the interface's method; false: another declaration; undefined: not resolved. Null when cancelled. */
+        const verdictOf = async (receiver: string, line: number): Promise<boolean | undefined | null> => {
+            const scope = TokenHelper.getInnermostScopeAtLine(structure, line);
+            const key = receiver.toLowerCase() + '@' + (scope ? scope.line : -1);
+            if (verdicts.has(key)) return verdicts.get(key);
+            if (await this.yieldIfNeeded(steps++, token)) return null;
+            let verdict: boolean | undefined;
+            try {
+                const r = await this.dottedAccess.resolve(receiver, methodName, doc, line, undefined);
+                verdict = r
+                    ? owners.has((r.member.className ?? '').toLowerCase()) || owners.has((r.receiverClass ?? '').toLowerCase())
+                    : undefined;
+            } catch {
+                verdict = undefined;
+            }
+            verdicts.set(key, verdict);
+            return verdict;
+        };
+
+        const kept: Location[] = [];
+        const taken = new Set<string>();
+        for (const loc of byName) {
+            const line = loc.range.start.line;
+            const dotIndex = loc.range.start.character - 1;
+            const lineText = lines[line] ?? '';
+            const receiver = dotIndex >= 0 && lineText[dotIndex] === '.'
+                ? ReferencesProvider.fieldAccessReceiver(lineText, dotIndex)
+                : undefined;
+            if (receiver) {
+                const verdict = await verdictOf(receiver, line);
+                if (verdict === null) return null;
+                if (verdict === false) continue;
+            }
+            kept.push(loc);
+            taken.add(`${line}:${loc.range.start.character}`);
+        }
+
+        const access = new RegExp(`\\.(${ReferencesProvider.escapeForRegExp(methodName)})(?![\\w:])`, 'gi');
+        let byLine: Map<number, Token[]> | undefined;
+        const tokensOn = (line: number): Token[] => {
+            if (!byLine) {
+                byLine = new Map();
+                for (const t of tokens) {
+                    const row = byLine.get(t.line);
+                    if (row) row.push(t); else byLine.set(t.line, [t]);
+                }
+            }
+            return byLine.get(line) ?? [];
+        };
+        for (let line = 0; line < lines.length; line++) {
+            const lineText = lines[line];
+            if (!lineText.toLowerCase().includes('.' + methodLower)) continue;
+            access.lastIndex = 0;
+            for (let m = access.exec(lineText); m; m = access.exec(lineText)) {
+                const memberStart = m.index + 1;
+                if (taken.has(`${line}:${memberStart}`)) continue;
+                // Code only: the name sits in an access token, not a comment or a string.
+                const covering = tokensOn(line).find(t => t.start <= memberStart && memberStart < t.start + t.value.length);
+                if (!covering || covering.type === TokenType.Comment || covering.type === TokenType.String) continue;
+                const receiver = ReferencesProvider.fieldAccessReceiver(lineText, m.index);
+                if (!receiver) continue;
+                if (!names.has(receiver.substring(receiver.lastIndexOf('.') + 1).toLowerCase())) continue;
+                const verdict = await verdictOf(receiver, line);
+                if (verdict === null) return null;
+                if (verdict === true) {
+                    kept.push(Location.create(fileUri, Range.create(line, memberStart, line, memberStart + methodName.length)));
+                }
+            }
+        }
+        return kept;
     }
 
     /**

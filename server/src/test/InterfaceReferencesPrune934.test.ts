@@ -111,8 +111,8 @@ suite('Interface references ask the name index before reading a file (#934)', ()
             'Radius    LONG',                             // 1
             '        END',                                // 2
         ].join('\r\n'),
-        // The method's name and not the interface's. The search does not check which interface
-        // owns a method declaration, so this one is listed; the prune must leave that as it is.
+        // The method's name and not the interface's: a file the search reads and finds nothing
+        // in, since a method of that name in another interface is another method (#939).
         'iSolid.inc': [
             'ISolid  INTERFACE',                          // 0
             'Area      PROCEDURE(),LONG',                 // 1
@@ -206,9 +206,8 @@ suite('Interface references ask the name index before reading a file (#934)', ()
         return (locs ?? []).map(l => `${nameOf(l.uri)}:${l.range.start.line}:${l.range.start.character}`).sort();
     };
 
-    // The declaration, the implementation, the call through a reference, and the same-named
-    // method of the other interface (see iSolid.inc above).
-    const METHOD_HITS = ['caller.clw:8:10', 'ctbox.clw:4:13', 'ishape.inc:1:0', 'isolid.inc:1:0'];
+    // The declaration, the implementation and the call through a reference.
+    const METHOD_HITS = ['caller.clw:8:10', 'ctbox.clw:4:13', 'ishape.inc:1:0'];
     // The interface's own line and the class that implements it.
     const IMPLEMENTS_HITS = ['ctbox.inc:1:25', 'ishape.inc:0:0'];
 
