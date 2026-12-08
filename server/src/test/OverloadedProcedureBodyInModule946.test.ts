@@ -34,6 +34,25 @@ const SOURCES: Sources = {
         "    MODULE('shelf.dll')",
         ...byReference('Shelved'),
         '    END',
+        "    MODULE('fmt.clw')",
+        'Fmt PROCEDURE(*LONG pValue, <STRING pPicture>),LONG',
+        'Fmt PROCEDURE(*STRING pText, LONG pWidth=10),LONG',
+        '    END',
+        "    MODULE('loose.clw')",
+        ...byReference('Loose'),
+        '    END',
+        "    MODULE('brief.clw')",
+        '      Brief(*LONG),LONG',
+        '      Brief(*STRING),LONG',
+        '      Terse(LONG),LONG',
+        '      Terse(STRING, LONG),LONG',
+        '    END',
+        "    MODULE('wrap.clw')",
+        'Wrap PROCEDURE(*LONG pValue, |',
+        '       LONG pMore),LONG',
+        'Wrap PROCEDURE(*STRING pText, |',
+        '       LONG pMore),LONG',
+        '    END',
         "    INCLUDE('protos.inc')",
         '  END',
         'N      LONG',
@@ -48,6 +67,17 @@ const SOURCES: Sources = {
         '  N = Tally(1)',
         "  N = Tally('a', 2)",
         '  N = Lone(N)',
+        '  N = Fmt(N)',
+        '  N = Fmt(S)',
+        '  N = Loose(N)',
+        '  N = Loose(S)',
+        '  N = Brief(N)',
+        '  N = Brief(S)',
+        '  N = Terse(1)',
+        "  N = Terse('a', 2)",
+        '  N = Terse(1, 2, 3)',
+        '  N = Wrap(N, 1)',
+        '  N = Wrap(S, 1)',
     ],
     'protos.inc': [
         "    MODULE('helper.clw')",
@@ -90,6 +120,57 @@ const SOURCES: Sources = {
         '  CODE',
         '  RETURN 3',
     ],
+    'fmt.clw': [
+        "  MEMBER('prog.clw')",
+        '  MAP',
+        '  END',
+        'Fmt PROCEDURE(*LONG pValue, <STRING pPicture>)',
+        '  CODE',
+        '  RETURN 1',
+        'Fmt PROCEDURE(*STRING pText, LONG pWidth=10)',
+        '  CODE',
+        '  RETURN 2',
+    ],
+    // Bodies in another case and spacing than their prototypes, their parameters under other names.
+    'loose.clw': [
+        "  MEMBER('prog.clw')",
+        '  MAP',
+        '  END',
+        'Loose   procedure( *long theNumber )',
+        '  CODE',
+        '  RETURN 1',
+        'Loose   procedure( *string  theWords )',
+        '  CODE',
+        '  RETURN 2',
+    ],
+    'brief.clw': [
+        "  MEMBER('prog.clw')",
+        '  MAP',
+        '  END',
+        'Brief PROCEDURE(*LONG pValue)',
+        '  CODE',
+        '  RETURN 1',
+        'Brief PROCEDURE(*STRING pText)',
+        '  CODE',
+        '  RETURN 2',
+        'Terse PROCEDURE(LONG pValue)',
+        '  CODE',
+        '  RETURN 1',
+        'Terse PROCEDURE(STRING pText, LONG pWidth)',
+        '  CODE',
+        '  RETURN 2',
+    ],
+    'wrap.clw': [
+        "  MEMBER('prog.clw')",
+        '  MAP',
+        '  END',
+        'Wrap PROCEDURE(*LONG pValue, LONG pMore)',
+        '  CODE',
+        '  RETURN 1',
+        'Wrap PROCEDURE(*STRING pText, LONG pMore)',
+        '  CODE',
+        '  RETURN 2',
+    ],
     // The main source of a library: its MAP says which module holds the bodies.
     'shelf.clw': [
         '  PROGRAM',
@@ -113,7 +194,7 @@ const SOURCES: Sources = {
     ],
 };
 const PROJECTS = {
-    App: ['prog.clw', 'plain.clw', 'helper.clw', 'tally.clw'],
+    App: ['prog.clw', 'plain.clw', 'helper.clw', 'tally.clw', 'fmt.clw', 'loose.clw', 'brief.clw', 'wrap.clw'],
     Shelf: ['shelf.clw', 'shelved.clw'],
 };
 
@@ -146,7 +227,7 @@ suite('The body of an overloaded procedure, found in the module its MODULE names
         const value = (hover as { contents?: { value?: string } } | null)?.contents?.value ?? '';
         const links = [...value.matchAll(/\[([^\]]+:\d+)\]\(/g)].map(m => m[1]);
         return {
-            prototype: (value.split('\n').find(l => /PROCEDURE\(/.test(l)) ?? '').trim(),
+            prototype: (/```clarion\n([^\n]*)/.exec(value)?.[1] ?? '').trim(),
             body: links.length > 1 ? links[links.length - 1] : '(no body link)',
         };
     };
@@ -167,6 +248,10 @@ suite('The body of an overloaded procedure, found in the module its MODULE names
             ['a library, its main source naming the module: the *STRING call', 'Shelved(S)', 'Shelved PROCEDURE(*STRING pText),LONG', 'shelved.clw', 'Shelved PROCEDURE(*STRING'],
             ['a different number of parameters: the one-argument call', 'Tally(1)', 'Tally PROCEDURE(LONG pValue),LONG', 'tally.clw', 'Tally PROCEDURE(LONG'],
             ['a different number of parameters: the two-argument call', "Tally('a', 2)", 'Tally PROCEDURE(STRING pText, LONG pWidth),LONG', 'tally.clw', 'Tally PROCEDURE(STRING'],
+            ['an omittable parameter on one prototype and a default on the other: the *LONG call', 'Fmt(N)', 'Fmt PROCEDURE(*LONG pValue, <STRING pPicture>),LONG', 'fmt.clw', 'Fmt PROCEDURE(*LONG'],
+            ['an omittable parameter on one prototype and a default on the other: the *STRING call', 'Fmt(S)', 'Fmt PROCEDURE(*STRING pText, LONG pWidth=10),LONG', 'fmt.clw', 'Fmt PROCEDURE(*STRING'],
+            ['bodies in another case and spacing, their parameters under other names: the *LONG call', 'Loose(N)', 'Loose PROCEDURE(*LONG pValue),LONG', 'loose.clw', 'Loose   procedure( *long'],
+            ['bodies in another case and spacing, their parameters under other names: the *STRING call', 'Loose(S)', 'Loose PROCEDURE(*STRING pText),LONG', 'loose.clw', 'Loose   procedure( *string'],
         ];
         for (const [what, call, prototype, file, bodyStart] of cases) {
             test(what, async () => {
@@ -181,6 +266,39 @@ suite('The body of an overloaded procedure, found in the module its MODULE names
         });
         test('a different number of parameters: the two-argument call', async () => {
             assert.strictEqual(await implementation("Tally('a', 2)"), lineOf('tally.clw', 'Tally PROCEDURE(STRING'));
+        });
+    });
+
+    // A prototype written `Name(types)`, with no PROCEDURE or FUNCTION, reads like a call. The
+    // search for the body takes it as one, and a type is not an argument it can read.
+    suite('prototypes written without PROCEDURE', () => {
+        test('a different number of parameters: the card links the body the call\'s arguments pick', async () => {
+            assert.deepStrictEqual(await card("Terse('a', 2)"),
+                { prototype: 'Terse(STRING, LONG),LONG', body: lineOf('brief.clw', 'Terse PROCEDURE(STRING') });
+        });
+        test('a different number of parameters: Go to Implementation is given the call line, and opens that body', async () => {
+            assert.strictEqual(await implementation("Terse('a', 2)"), lineOf('brief.clw', 'Terse PROCEDURE(STRING'));
+            assert.strictEqual(await implementation('Terse(1)'), lineOf('brief.clw', 'Terse PROCEDURE(LONG'));
+        });
+        test('known limitation: by-reference types, the card shows the *STRING prototype and links the first body', async () => {
+            assert.deepStrictEqual(await card('Brief(S)'),
+                { prototype: 'Brief(*STRING),LONG', body: lineOf('brief.clw', 'Brief PROCEDURE(*LONG') });
+        });
+        test('a call line that matches no body: the first body', async () => {
+            assert.strictEqual(await implementation('Terse(1, 2, 3)'), lineOf('brief.clw', 'Terse PROCEDURE(LONG'));
+            assert.strictEqual((await card('Terse(1, 2, 3)')).body, lineOf('brief.clw', 'Terse PROCEDURE(LONG'));
+        });
+    });
+
+    suite('known limitation: a prototype continued with | on a second line', () => {
+        // Only the first line of the prototype is read, so the pair cannot be told apart:
+        // the first prototype and the first body, for either call.
+        test('the card shows the first prototype and links the first body', async () => {
+            assert.deepStrictEqual(await card('Wrap(S, 1)'),
+                { prototype: 'Wrap PROCEDURE(*LONG pValue, |', body: lineOf('wrap.clw', 'Wrap PROCEDURE(*LONG') });
+        });
+        test('Go to Implementation opens the first body', async () => {
+            assert.strictEqual(await implementation('Wrap(S, 1)'), lineOf('wrap.clw', 'Wrap PROCEDURE(*LONG'));
         });
     });
 
