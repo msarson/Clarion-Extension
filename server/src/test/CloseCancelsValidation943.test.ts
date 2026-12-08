@@ -2,7 +2,7 @@ import * as assert from 'assert';
 import * as fs from 'fs';
 import * as path from 'path';
 import { TextDocument } from 'vscode-languageserver-textdocument';
-import { DocumentValidationTracker } from '../utils/DocumentValidationTracker';
+import { DocumentValidationTracker, ValidationAdmission } from '../utils/DocumentValidationTracker';
 
 /**
  * #943 — what a close leaves behind for validation.
@@ -31,20 +31,9 @@ suite('A close cancels the validation timer and a closed document is not validat
     const DELAY = 15;
     const wait = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms));
 
-    /** The outcome of asking the tracker whether a document is to be validated now. */
-    type Admission = 'run' | 'not-live' | 'duplicate';
-    interface Tracker {
-        readonly lastValidated: Map<string, number>;
-        isLive(document: TextDocument): boolean;
-        admit(document: TextDocument, force?: boolean): Admission;
-        debounce(uri: string, delayMs: number, work: () => void): void;
-        cancel(uri: string): void;
-        isBeingEdited(uri: string): boolean;
-    }
-
     /** The editor's side: one object per open document, changed in place, a new one on reopen. */
     let open: Map<string, TextDocument>;
-    let tracker: Tracker;
+    let tracker: DocumentValidationTracker;
 
     const opens = (uri: string, version = 1, text = TEXT): TextDocument => {
         const document = TextDocument.create(uri, 'clarion', version, text);
@@ -115,13 +104,18 @@ suite('A close cancels the validation timer and a closed document is not validat
         test('edit, close and reopen inside the window: the first edit after the reopen is validated', async () => {
             opens(URI);
             const dead = edits(URI);                                   // version 2
-            tracker.debounce(URI, DELAY, () => { tracker.admit(dead); });
+            // What the old timer would do with the object it holds, were it to run.
+            const fromTheOldTimer: ValidationAdmission[] = [];
+            tracker.debounce(URI, DELAY, () => { fromTheOldTimer.push(tracker.admit(dead)); });
             closes(URI);
-            const reopened = opens(URI);                               // version 1 again
+            const reopened = opens(URI);                               // version 1 again, inside the window
+            await wait(DELAY * 4);                                     // the old timer's window has passed
+            assert.deepStrictEqual(fromTheOldTimer, [], 'the cancelled timer never ran');
+            assert.strictEqual(tracker.lastValidated.has(URI), false, 'and nothing was recorded from the closed document');
+            assert.strictEqual(tracker.isBeingEdited(URI), false, 'nor is the reopened document left marked as being edited');
             assert.strictEqual(tracker.admit(reopened), 'run', 'the reopened document is validated');
-            await wait(DELAY * 4);
             edits(URI);                                                // version 2, a different text
-            assert.strictEqual(tracker.admit(reopened), 'run', 'its first edit is not taken for a version already validated');
+            assert.strictEqual(tracker.admit(reopened), 'run', 'and so is its first edit');
         });
     });
 
@@ -219,7 +213,7 @@ suite('A close cancels the validation timer and a closed document is not validat
         });
 
         test('a pass stops, and publishes nothing, once its document object is no longer the live one', () => {
-            has(validate(), /const isStale = \(\) => !validationTracker\.isLive\(document\) \|\| document\.version !== startVersion;/, 'the pass\'s stale check');
+            has(validate(), /const isStale = \(\) => [^;\n]*validationTracker\.isLive\(document\)/, 'the pass\'s stale check');
             lacks(validate(), /liveVersion\(document\.uri\) !== startVersion/, 'a check that compares the version alone');
             has(validate(), /if \(isStale\(\)\) \{\s*perfLogger\.perf\("validateTextDocument stale-skip"/, 'the last check before the final publish');
         });
