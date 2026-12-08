@@ -145,6 +145,7 @@ export function __resetRvdMemosForTest(): void {
     rvdClassMembersMemo.clear();
     rvdClassMembersFiles.clear();
     rvdDiskSeedAttempted.clear();
+    graphTaught.clear();
     __resetMapStructureAnswersForTest();
 }
 
@@ -471,6 +472,34 @@ function includesOf(graph: FileRelationshipGraph, filePath: string, tokens: Toke
     });
 }
 
+/** #944 — the documents the file graph has been asked to learn, each with the graph it was asked of. */
+const graphTaught = new Set<string>();
+
+/**
+ * #944 — has the file graph learn a document it does not know, so the pass reads the files that
+ * can declare its calls on the first pass and not only once something else has taught the graph:
+ * the first edit (server.ts, onDidChangeContent) for a file no project lists, a document link
+ * request with no solution. Both are the calls those make.
+ *
+ * Asked once for a document and a graph: a document the graph still does not know afterwards (no
+ * file on disk, nothing to record) is not offered again on every pass. Not asked, and not
+ * counted as asked, while a solution's graph is being built: an update is refused then, and the
+ * documents are checked again when the build ends.
+ */
+async function teachGraphTheDocument(graph: FileRelationshipGraph, document: TextDocument, documentPath: string): Promise<void> {
+    const hasSolution = !!SolutionManager.getInstance()?.solution;
+    if (hasSolution && (!graph.isBuilt || graph.isBuilding)) return;
+    const built = hasSolution ? graph.buildEndTime?.getTime() ?? 0 : 'no-solution';
+    const key = `${documentPath.toLowerCase()}|${graph.generation}|${built}`;
+    if (graphTaught.has(key)) return;
+    if (graphTaught.size >= 1024) graphTaught.clear();
+    graphTaught.add(key);
+    try {
+        if (hasSolution) await graph.updateFile(document.uri);
+        else graph.ensureNoSolutionGraphForDocument(document);
+    } catch { /* the document stays unknown: the pass scans what the open-document map holds */ }
+}
+
 async function validateCrossFilePlainCalls(
     currentTokens: Token[],
     document: TextDocument,
@@ -509,8 +538,9 @@ async function validateCrossFilePlainCalls(
     //    (MapStructureText). A class header or an equates file is passed over, and the files it
     //    includes are still followed, from the graph.
     //
-    // With no file graph for this document (no solution, or a graph not built yet) no file is
-    // looked for: the scope stays every file the open-document map holds, as before.
+    // A document the graph does not know is first offered to it (#944, teachGraphTheDocument).
+    // With no file graph for it even then (a document with no file on disk, a graph being
+    // built) no file is looked for: the scope stays every file the open-document map holds.
     //
     // #162 V1 read EVERY unopened project source file here: with file resolution fixed (#293)
     // that tokenized the whole solution per validated document. This reads within the include
@@ -520,7 +550,13 @@ async function validateCrossFilePlainCalls(
     const graph = FileRelationshipGraph.getInstance();
     const uriToPath = (u: string) => decodeURIComponent(u.replace(/^file:\/\/\/?/i, '')).replace(/\//g, '\\');
     const currentPath = uriToPath(currentUri);
-    const graphKnowsDocument = graph.isKnown(currentPath);
+    let graphKnowsDocument = graph.isKnown(currentPath);
+    if (!graphKnowsDocument) {
+        // #944 — nothing is awaited for a document the graph knows.
+        await teachGraphTheDocument(graph, document, currentPath);
+        if (isStale?.()) return [];
+        graphKnowsDocument = graph.isKnown(currentPath);
+    }
 
     /** The prototypes of one file: every MapProcedure token, or those on the lines of `lines`. */
     const collect = (otherTokens: Token[], lines?: { lo: number; hi: number }): void => {

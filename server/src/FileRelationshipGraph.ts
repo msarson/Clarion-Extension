@@ -109,6 +109,10 @@ export class FileRelationshipGraph {
 
     private _lastBuildStats: FrgBuildStats | undefined;
 
+    private _generation = 0;
+    /** #944 — counts the resets: what was true of the graph before one says nothing of it after. */
+    public get generation(): number { return this._generation; }
+
     public get isBuilt(): boolean { return this._built; }
     public get lastBuildStats(): FrgBuildStats | undefined { return this._lastBuildStats; }
     public get isBuilding(): boolean { return this._building; }
@@ -487,6 +491,7 @@ export class FileRelationshipGraph {
      * Clear the graph. Called when the solution/project changes so it can be rebuilt.
      */
     public reset(): void {
+        this._generation++;
         this.ownerProjectByFile = null;
         this.forwardEdges.clear();
         this.reverseEdges.clear();
