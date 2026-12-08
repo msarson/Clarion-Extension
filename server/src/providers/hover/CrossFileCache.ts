@@ -12,13 +12,18 @@ logger.setLevel("error");
 
 export interface CachedDocument {
     document: TextDocument;
-    tokens: Token[];
     lastModified: number;
 }
 
 /**
  * Caches cross-file reads to reduce redundant file I/O operations.
  * Tracks file modification times to invalidate stale cache entries.
+ *
+ * #937: what is kept is the document (the file's text), not its tokens. The document is a
+ * closed-file document, so its tokens are asked of the token cache on every hit: a stat and a
+ * map lookup while the closed-file cache holds the file, a tokenize when it has let it go.
+ * Tokens kept here would outlive that cache's bound, and would not be the array a lookup
+ * handed the same document is answered with.
  */
 export class CrossFileCache {
     private documentCache: Map<string, CachedDocument> = new Map();
@@ -79,25 +84,22 @@ export class CrossFileCache {
                 logger.info(`✅ Cache HIT for: ${path.basename(normalizedPath)} (${this.documentCache.size} entries cached)`);
                 return {
                     document: cached.document,
-                    tokens: cached.tokens
+                    tokens: this.tokenCache.getTokens(cached.document)
                 };
             }
             
             // Cache miss or stale - read file
             logger.info(`❌ Cache MISS for: ${path.basename(normalizedPath)} (reading from disk)`);
             const fileContent = await readSourceTextAsync(normalizedPath);
-            const document = TextDocument.create(
+            const document = this.tokenCache.closedFileDocument(
                 `file:///${normalizedPath.replace(/\\/g, '/')}`,
-                'clarion',
-                1,
                 fileContent
             );
             const tokens = this.tokenCache.getTokens(document);
-            
+
             // Store in cache
             this.documentCache.set(normalizedPath, {
                 document,
-                tokens,
                 lastModified: currentMtime
             });
             logger.info(`📦 Cached document: ${path.basename(normalizedPath)} (cache size: ${this.documentCache.size})`);

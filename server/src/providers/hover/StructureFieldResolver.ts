@@ -20,6 +20,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import LoggerManager from '../../logger';
 import { readSourceText } from '../../utils/SourceText'; // #879
+import { toFsPath } from '../../utils/UriUtils';
 
 /** #668 — a field's declaration: its document and tokens, the label token, and the structure that owns it. */
 interface FieldDeclaration {
@@ -293,8 +294,10 @@ export class StructureFieldResolver {
 
     /**
      * #668 — the member's declaration, when it is a field: a column-0 label on the member's line
-     * whose parent is a GROUP / QUEUE / FILE / RECORD. Read from the token cache only (the
-     * resolver has just tokenized that file); a file not in the cache is not loaded here (#662).
+     * whose parent is a GROUP / QUEUE / FILE / RECORD. The resolver has just read that file: a
+     * file the editor has open is answered from the open-document map, and a closed one from
+     * the closed-file cache through a closed-file document (#937), which is where the resolver
+     * left its tokens; nothing is tokenized here unless that cache has let the file go.
      */
     private fieldDeclaration(member: { file?: string; line?: number }, fieldName: string, document: TextDocument): FieldDeclaration | null {
         if (!member.file || member.line === undefined) return null;
@@ -306,7 +309,16 @@ export class StructureFieldResolver {
         } else {
             tokens = this.tokenCache.getTokensByUriCaseInsensitive(member.file);
             const text = this.tokenCache.getDocumentTextByUriCaseInsensitive(member.file);
-            if (tokens && text !== null) doc = TextDocument.create(member.file, 'clarion', 1, text);
+            if (tokens && text !== null) {
+                doc = TextDocument.create(member.file, 'clarion', 1, text);
+            } else {
+                try {
+                    doc = this.tokenCache.closedFileDocument(member.file, readSourceText(toFsPath(member.file)));
+                    tokens = this.tokenCache.getTokens(doc);
+                } catch {
+                    return null;
+                }
+            }
         }
         if (!doc || !tokens) return null;
         const fieldLower = fieldName.toLowerCase();

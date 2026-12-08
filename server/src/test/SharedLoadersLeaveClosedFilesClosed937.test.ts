@@ -7,6 +7,7 @@ import { DefinitionProvider } from '../providers/DefinitionProvider';
 import { ImplementationProvider } from '../providers/ImplementationProvider';
 import { CrossFileResolver } from '../utils/CrossFileResolver';
 import { setServerInitialized } from '../serverState';
+import { serverSettings } from '../serverSettings';
 import { createReferencesFixture, ReferencesFixture, Sources } from './support/referencesFixture';
 
 /**
@@ -166,20 +167,6 @@ suite('A lookup into a closed file leaves it out of the open-document map (#937)
         assert.deepStrictEqual(openMap(), ['modone.clw']);
     });
 
-    test('the interface named in IMPLEMENTS shows its file on a first hover', async () => {
-        const hover = await new HoverProvider().provideHover(doc, positionOf({ on: 'Round  CLASS', word: 'IShape' }));
-        assert.strictEqual(card(hover), '**INTERFACE** `IShape`\n\nshapes.inc');
-        assert.deepStrictEqual(openMap(), ['modone.clw']);
-    });
-
-    test('the interface card reads the same after other lookups', async () => {
-        const provider = new HoverProvider();
-        await provider.provideHover(doc, positionOf({ on: 'Got = Box.Side', word: 'Side' }));
-        await new DefinitionProvider().provideDefinition(doc, positionOf({ on: 'Box  Square', word: 'Square' }));
-        const hover = await provider.provideHover(doc, positionOf({ on: 'Round  CLASS', word: 'IShape' }));
-        assert.strictEqual(card(hover), '**INTERFACE** `IShape`\n\nshapes.inc');
-    });
-
     test('a global variable looked up in the MEMBER parent: found, nothing registered', async () => {
         const found = await new CrossFileResolver(cache()).findGlobalVariableInMemberFile('GlobalCount', 'prog.clw', doc);
         assert.strictEqual(found?.line, 11);
@@ -202,3 +189,60 @@ suite('A lookup into a closed file leaves it out of the open-document map (#937)
         assert.deepStrictEqual(openMap(), ['modone.clw', 'prog.clw']);
     });
 });
+
+/**
+ * The interface named in IMPLEMENTS( ). Where the structure index knows the interface (a
+ * solution with its redirection file) the card is the interface's own. Where nothing finds it,
+ * the card is its name, followed by its file only if the editor has that file open: the file
+ * was looked for in the open-document map, so the line used to appear after any lookup that
+ * had left the file there.
+ */
+suite('The card for the interface named in IMPLEMENTS reads the same whatever was looked at (#937)', () => {
+    let fx: ReferencesFixture;
+    let doc: TextDocument;
+    let savedRedirectionFile: string;
+    const NAME_ONLY = '**INTERFACE** `IShape`';
+    const INTERFACE_CARD = '```clarion\nIShape INTERFACE\n  Area\nEND\n```\n\n*Interface — defines a contract implemented by classes.*\n\n' +
+        '**1 class implements this interface in this file:**\n- `Round` — [modone.clw:7](modone.clw#L7)';
+    const onInterface = () => positionOf({ on: 'Round  CLASS', word: 'IShape' });
+    const lookElsewhere = async () => {
+        await new HoverProvider().provideHover(doc, positionOf({ on: 'Got = Box.Side', word: 'Side' }));
+        await new DefinitionProvider().provideDefinition(doc, positionOf({ on: 'Box  Square', word: 'Square' }));
+    };
+
+    setup(() => {
+        setServerInitialized(true);
+        savedRedirectionFile = serverSettings.redirectionFile;
+    });
+    teardown(async () => {
+        serverSettings.redirectionFile = savedRedirectionFile;
+        await fx.dispose();
+    });
+
+    test('with the structure index: the interface\'s own card, before and after other lookups', async () => {
+        fx = await createReferencesFixture(SOURCES, PROJECTS);
+        // The index is built on demand only where a redirection file is configured.
+        serverSettings.redirectionFile = 'test.red';
+        doc = fx.open('modone.clw');
+        assert.strictEqual(card(await new HoverProvider().provideHover(doc, onInterface())), INTERFACE_CARD);
+        await lookElsewhere();
+        assert.strictEqual(card(await new HoverProvider().provideHover(doc, onInterface())), INTERFACE_CARD);
+    });
+
+    test('without it: the name alone, before and after other lookups', async () => {
+        fx = await createReferencesFixture(SOURCES, PROJECTS);
+        doc = fx.open('modone.clw');
+        assert.strictEqual(card(await new HoverProvider().provideHover(doc, onInterface())), NAME_ONLY);
+        await lookElsewhere();
+        assert.strictEqual(card(await new HoverProvider().provideHover(doc, onInterface())), NAME_ONLY);
+    });
+
+    test('without it: the file is named once the editor has it open', async () => {
+        fx = await createReferencesFixture(SOURCES);
+        doc = fx.open('modone.clw');
+        assert.strictEqual(card(await new HoverProvider().provideHover(doc, onInterface())), NAME_ONLY);
+        fx.open('shapes.inc');
+        assert.strictEqual(card(await new HoverProvider().provideHover(doc, onInterface())), `${NAME_ONLY}\n\nshapes.inc`);
+    });
+});
+

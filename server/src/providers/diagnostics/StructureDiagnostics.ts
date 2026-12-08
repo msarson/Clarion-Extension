@@ -844,6 +844,16 @@ class FileResolver {
         const cachedTokens = this.tokenCache.getTokensByUri(uri);
         if (cachedTokens) return cachedTokens;
 
+        // #937: a file with no unsaved buffer is read through the closed-file cache. Its
+        // tokens are the ones the open-document map would hold: an INCLUDE in a block that
+        // does not compile carries no file to follow (#807). A bare tokenize, below, does
+        // not decide that, so the check followed such an INCLUDE whenever nothing had
+        // registered the parent. Read with its structure, as hover reads the same file.
+        const buffer = this.getOpenDocumentContent?.(candidate);
+        if (buffer === null || buffer === undefined) {
+            return this.tokenCache.getTokensForClosedFile(uri, true);
+        }
+
         // #117 B1: shared cache-first/disk-fallback content load (was an inline
         // `getDocumentText(uri) ?? fs.readFileSync` here). Downstream stays exactly
         // as before — sync direct tokenize, undefined on any failure.

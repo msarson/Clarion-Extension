@@ -50,6 +50,7 @@ All notable changes to the Clarion Extension are documented here.
 - **Unreachable-code shading skips code that does not compile.** A RETURN or ELSE in an OMIT block, or in a COMPILE or OMIT block whose EQUATE leaves it out, no longer shades live code or hides dead code, and the OMIT or COMPILE line itself is not shaded. A RETURN in a conditional block whose switch is not known shades nothing, since a build may leave it out. [#874](https://github.com/msarson/Clarion-Extension/issues/874)
 - **A file closed and opened again without an edit gets its diagnostics.** They stayed empty until the first edit. [#938](https://github.com/msarson/Clarion-Extension/issues/938)
 - **The discarded return value warning no longer depends on which files were looked at first.** A call to a procedure declared in the program's MAP, or in a file that MAP includes, was warned only after a hover, a Go to Definition or an earlier check had read the declaring file. It is now warned as soon as the file is checked. [#937](https://github.com/msarson/Clarion-Extension/issues/937)
+- **The VIEW field check no longer reads a FILE from an INCLUDE that does not compile.** With the program file closed, a FILE declared in an INCLUDE inside an OMIT or COMPILE block that is left out was used to judge a VIEW's fields, so a valid field could be reported as missing. [#937](https://github.com/msarson/Clarion-Extension/issues/937)
 
 #### Editing
 

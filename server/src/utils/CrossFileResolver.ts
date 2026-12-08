@@ -99,11 +99,27 @@ export class CrossFileResolver {
         fsPath: string,
         getLiveText?: (fsPath: string) => string | null | undefined
     ): { content: string; tokens: Token[]; uri: string } | undefined {
-        const content = CrossFileResolver.loadExternalFileContent(tokenCache, uri, fsPath, getLiveText);
-        if (content === undefined) return undefined;
+        // #937: text the editor holds (its buffer, or the open-document map's) is tokenized
+        // under the file's uri as before, since that file is open. Text read from disk is
+        // of a closed file: its tokens come from the date-checked closed-file cache and the
+        // file is not registered. A closed-file document for a buffer would pair the
+        // buffer's text with the tokens of the saved file.
+        let content: string | null | undefined;
+        let fromDisk = false;
+        try {
+            content = getLiveText?.(fsPath) ?? (uri ? tokenCache.getDocumentText(uri) : undefined);
+            if (content === null || content === undefined) {
+                content = readSourceText(fsPath);
+                fromDisk = true;
+            }
+        } catch {
+            return undefined;
+        }
 
         const resolvedUri = uri ?? pathToCanonicalUri(fsPath);
-        const doc = TextDocument.create(resolvedUri, 'clarion', 1, content);
+        const doc = fromDisk
+            ? tokenCache.closedFileDocument(resolvedUri, content)
+            : TextDocument.create(resolvedUri, 'clarion', 1, content);
         const tokens = tokenCache.getTokens(doc);
         return { content, tokens, uri: resolvedUri };
     }
@@ -210,7 +226,8 @@ export class CrossFileResolver {
             });
             const content = (liveUri && this.tokenCache.getDocumentText(liveUri))
                 ?? readSourceText(resolvedPath);
-            const parentDoc = TextDocument.create(liveUri ?? resolvedUri, 'clarion', 1, content);
+            // #937: a closed-file document. The editor's entry answers for a file that is open.
+            const parentDoc = this.tokenCache.closedFileDocument(liveUri ?? resolvedUri, content);
             const parentTokens = await this.tokenCache.getTokens(parentDoc);
 
             // Use cached DocumentStructure to find MAP blocks
@@ -448,7 +465,7 @@ export class CrossFileResolver {
             });
             const content = (liveUri2 && this.tokenCache.getDocumentText(liveUri2))
                 ?? readSourceText(resolvedPath);
-            const parentDoc = TextDocument.create(liveUri2 ?? resolvedUri2, 'clarion', 1, content);
+            const parentDoc = this.tokenCache.closedFileDocument(liveUri2 ?? resolvedUri2, content); // #937
             const parentTokens = await this.tokenCache.getTokens(parentDoc);
 
             // Use cached DocumentStructure to find global variables
@@ -519,7 +536,7 @@ export class CrossFileResolver {
             const content = (liveUri && this.tokenCache.getDocumentText(liveUri))
                 ?? readSourceText(osDiskPath);
             const docUri = liveUri ?? resolvedUri;
-            const doc = TextDocument.create(docUri, 'clarion', 1, content);
+            const doc = this.tokenCache.closedFileDocument(docUri, content); // #937
             const tokens = await this.tokenCache.getTokens(doc);
             const structure = this.tokenCache.getStructure(doc);
             const mapBlocks = structure.getMapBlocks();

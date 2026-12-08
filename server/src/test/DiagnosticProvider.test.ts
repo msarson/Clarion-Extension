@@ -4332,7 +4332,22 @@ suite('MapDeclarationDiagnostics — MODULE filename URI resolution (d2fadc09)',
         } catch { /* best-effort cleanup */ }
     });
 
-    test('validateMissingImplementations caches OtherModule.clw under full-path URI, never bare-filename URI', async () => {
+    // #937: a MODULE file read from disk is read through the closed-file cache and is not
+    // registered at all, so no entry of any spelling can be left for it.
+    test('validateMissingImplementations leaves a closed OtherModule.clw out of the open-document map', async () => {
+        const parentContent = nodeFs.readFileSync(parentClwPath, 'utf8');
+        const parentUri = 'file:///' + parentClwPath.replace(/\\/g, '/');
+        const parentDoc = TextDocument.create(parentUri, 'clarion', 1, parentContent);
+        const cacheBefore = new Set(TokenCache.getInstance().getAllCachedUris());
+
+        const diagnostics = await validateMissingImplementations(new ClarionTokenizer(parentContent).tokenize(), parentDoc);
+
+        assert.deepStrictEqual(diagnostics, [], 'the implementation in the closed module is found');
+        assert.deepStrictEqual(TokenCache.getInstance().getAllCachedUris().filter(u => !cacheBefore.has(u)), []);
+    });
+
+    // The module as an unsaved buffer of the editor is still tokenized under its uri.
+    test('validateMissingImplementations caches an unsaved OtherModule.clw under full-path URI, never bare-filename URI', async () => {
         // Construct the parent doc with the canonical full-path URI shape that
         // VS Code uses (lower-case drive letter, percent-encoded colon).
         const parentContent = nodeFs.readFileSync(parentClwPath, 'utf8');
@@ -4350,7 +4365,9 @@ suite('MapDeclarationDiagnostics — MODULE filename URI resolution (d2fadc09)',
         const cacheBefore = new Set(TokenCache.getInstance().getAllCachedUris());
 
         // The call that previously created a bare-filename URI cache entry.
-        await validateMissingImplementations(parentTokens, parentDoc);
+        const moduleBuffer = nodeFs.readFileSync(moduleClwPath, 'utf8');
+        await validateMissingImplementations(parentTokens, parentDoc,
+            absPath => absPath.toLowerCase() === moduleClwPath.toLowerCase() ? moduleBuffer : null);
 
         const cacheAfter = TokenCache.getInstance().getAllCachedUris();
         const newEntries = cacheAfter.filter(u => !cacheBefore.has(u));

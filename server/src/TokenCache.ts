@@ -464,11 +464,16 @@ export class TokenCache {
      *   3. read + tokenize from disk (tokenize() runs DocumentStructure.process()
      *      internally — we do NOT process() again).
      * Returns [] if the file is missing/unreadable.
+     *
+     * `withStructure` (#937): the entry is read as a closed-file document's is, with its
+     * structure. For a file that hover or Go to Definition will ask about through such a
+     * document (a PROGRAM, a file a MAP includes): on a tokens-only entry that ask tokenizes
+     * the file a second time and hands out a new array. A wide scan leaves it off.
      */
-    public getTokensForClosedFile(uri: string): Token[] {
+    public getTokensForClosedFile(uri: string, withStructure = false): Token[] {
         const open = this.getTokensByUriCaseInsensitive(uri);
         if (open) return open;
-        return this.readClosedFile(uri, false)?.tokens ?? [];
+        return this.readClosedFile(uri, withStructure)?.tokens ?? [];
     }
 
     /** #936 — whether a name search may read a closed file sparsely. For tests: no setting turns it off. */

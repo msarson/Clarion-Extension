@@ -42,7 +42,9 @@ function moduleSourceDocument(fsPath: string): TextDocument {
     const uri = pathToCanonicalUri(fsPath);
     const text = CrossFileResolver.loadExternalFileContent(TokenCache.getInstance(), uri, fsPath);
     if (text === undefined) throw new Error(`cannot read ${fsPath}`);
-    return TextDocument.create(uri, 'clarion', 1, text);
+    // #937: asked for its tokens, this answers the editor's when the file is open and the
+    // closed-file cache's otherwise, and registers nothing.
+    return TokenCache.getInstance().closedFileDocument(uri, text);
 }
 function moduleSourceTokens(fsPath: string): Token[] {
     return TokenCache.getInstance().getTokens(moduleSourceDocument(fsPath));
@@ -1623,8 +1625,8 @@ export class MapProcedureResolver {
             // Fallback: Use full tokenization if fast extraction failed
             logger.info(`⚠️ Fast extraction failed, falling back to full tokenization`);
             const fileUri = pathToCanonicalUri(resolvedPath);
-            const moduleDocument = TextDocument.create(fileUri, 'clarion', 1, content);
             const tokenCache = TokenCache.getInstance();
+            const moduleDocument = tokenCache.closedFileDocument(fileUri, content); // #937
             const moduleTokens = tokenCache.getTokens(moduleDocument);
             
             // Find the MAP in this file

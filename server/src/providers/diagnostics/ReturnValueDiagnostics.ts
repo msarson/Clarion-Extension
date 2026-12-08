@@ -587,8 +587,11 @@ async function validateCrossFilePlainCalls(
                     lastCrossFileScanCapped = true;
                     break;
                 }
-                // #937 — the date-checked closed-file cache, which registers nothing.
-                otherTokens = cache.getTokensForClosedFile(uri);
+                // #937 — the date-checked closed-file cache, which registers nothing. Read
+                // with its structure, as hover and Go to Definition read the same files (the
+                // PROGRAM, what a MAP includes): one tokenize serves both, and the prototype
+                // marks set below stay on the array those lookups are answered with.
+                otherTokens = cache.getTokensForClosedFile(uri, true);
             }
             if (otherTokens.length === 0) continue;
             tokenized.add(fileKey);

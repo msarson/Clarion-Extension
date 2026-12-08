@@ -17,6 +17,7 @@ import * as os from 'os';
 import * as path from 'path';
 import { TextDocument } from 'vscode-languageserver-textdocument';
 import { TokenCache } from '../TokenCache';
+import { ClarionTokenizer } from '../ClarionTokenizer';
 import { MemberLocatorService } from '../services/MemberLocatorService';
 import { setServerInitialized } from '../serverState';
 
@@ -52,11 +53,26 @@ suite('MemberLocatorService #358 — warmMemberParent pre-tokenizes the MEMBER p
         const parentUri = `file:///${parentPath.replace(/\\/g, '/')}`;
         assert.ok(!cache.getTokensByUri(parentUri), 'parent must not be cached before warming');
 
-        const svc = new MemberLocatorService();
-        const warmed = await svc.warmMemberParent(host);
+        // #937: the parent is a closed file, so the warm-up leaves its tokens in the
+        // closed-file cache and not in the open-document map. What it is for still holds: the
+        // lookup that follows does not tokenize the parent again.
+        const tokenize = ClarionTokenizer.prototype.tokenize;
+        let tokenized = 0;
+        ClarionTokenizer.prototype.tokenize = function (this: ClarionTokenizer) { tokenized++; return tokenize.call(this); };
+        try {
+            const svc = new MemberLocatorService();
+            const warmed = await svc.warmMemberParent(host);
 
-        assert.strictEqual(warmed, true, 'a MEMBER parent was resolved');
-        assert.ok(cache.getTokensByUri(parentUri), 'the MEMBER parent is now tokenized in the cache');
+            assert.strictEqual(warmed, true, 'a MEMBER parent was resolved');
+            assert.strictEqual(tokenized, 1, 'the warm-up tokenized the MEMBER parent');
+            assert.ok(!cache.getTokensByUri(parentUri), 'a closed parent is not put in the open-document map');
+
+            const loaded = await svc.loadMemberParent(host);
+            assert.ok(loaded?.tokens.some(t => t.value === 'GVar358'), 'the parent is read');
+            assert.strictEqual(tokenized, 1, 'from the tokens the warm-up left');
+        } finally {
+            ClarionTokenizer.prototype.tokenize = tokenize;
+        }
     });
 
     test('no MEMBER header → clean no-op', async () => {

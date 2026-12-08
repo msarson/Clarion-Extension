@@ -1221,7 +1221,8 @@ export class DefinitionProvider {
                 const declPath = decodeURIComponent(location.uri.replace('file:///', '')).replace(/\//g, '\\');
                 if (fs.existsSync(declPath)) {
                     const declContents = readSourceText(declPath);
-                    const declDoc = TextDocument.create(location.uri, 'clarion', 1, declContents);
+                    // #937: a closed-file document; the scope check below asks its tokens.
+                    const declDoc = this.tokenCache.closedFileDocument(location.uri, declContents);
                     const canAccess = this.scopeAnalyzer.canAccess(position, location.range.start, document, declDoc);
                     if (!canAccess) {
                         logger.info(`❌ SCOPE-CHECK: cross-file global "${word}" not accessible from cursor scope`);
@@ -1397,11 +1398,13 @@ export class DefinitionProvider {
         const equatesPath = SolutionManager.getInstance()?.getEquatesPath();
         if (equatesPath && fs.existsSync(equatesPath)) {
             const equatesUri = `file:///${equatesPath.replace(/\\/g, '/')}`;
-            // Skip disk read if equates.clw is already cached — findMemberInClass uses
-            // getTokensByUri first so the empty content will never be tokenized
-            const equatesDoc = TextDocument.create(
-                equatesUri, 'clarion', 1,
-                this.tokenCache.getTokensByUri(equatesUri) ? '' : readSourceText(equatesPath)
+            // #937: a closed-file document, with the file's own text (the editor's when it is
+            // open). It was a plain document whose text was left empty when the open-document
+            // map already held the file, which was right only while the lookup below found
+            // the tokens by uri, and it registered equates.clw on a first use.
+            const equatesDoc = this.tokenCache.closedFileDocument(
+                equatesUri,
+                this.tokenCache.getDocumentText(equatesUri) ?? readSourceText(equatesPath)
             );
             const equatesInfo = await this.memberLocator.findMemberInClass(className, memberName, equatesDoc, paramCount);
             if (equatesInfo) {

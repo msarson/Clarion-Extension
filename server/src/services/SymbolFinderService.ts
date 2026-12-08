@@ -1149,7 +1149,7 @@ export class SymbolFinderService {
                 if (parentTokens) {
                     const cachedText = this.tokenCache.getDocumentTextByUriCaseInsensitive(parentUri);
                     if (cachedText !== null) {
-                        parentDoc = TextDocument.create(parentUri, 'clarion', 1, cachedText);
+                        parentDoc = this.tokenCache.closedFileDocument(parentUri,cachedText);
                     }
                 }
                 if (!parentTokens || !parentDoc) {
@@ -1171,14 +1171,14 @@ export class SymbolFinderService {
                         if (parentTokens) {
                             const cachedText = this.tokenCache.getDocumentTextByUriCaseInsensitive(parentUri);
                             if (cachedText !== null) {
-                                parentDoc = TextDocument.create(parentUri, 'clarion', 1, cachedText);
+                                parentDoc = this.tokenCache.closedFileDocument(parentUri,cachedText);
                             }
                         }
                     }
                 }
                 if (!parentTokens || !parentDoc) {
                     const parentContents = await readSourceTextAsync(resolvedPath);
-                    parentDoc = TextDocument.create(parentUri, 'clarion', 1, parentContents);
+                    parentDoc = this.tokenCache.closedFileDocument(parentUri,parentContents);
                     parentTokens = this.tokenCache.getTokens(parentDoc);
                 }
                 const parentResult = this.findPrefixedFieldInTokens(prefixUpper, fieldName, parentTokens, parentDoc.uri);
@@ -1479,7 +1479,7 @@ export class SymbolFinderService {
         if (parentTokens) {
             const cachedText = this.tokenCache.getDocumentTextByUriCaseInsensitive(parentUri);
             if (cachedText !== null) {
-                parentDoc = TextDocument.create(parentUri, 'clarion', 1, cachedText);
+                parentDoc = this.tokenCache.closedFileDocument(parentUri,cachedText);
             }
         }
 
@@ -1518,7 +1518,7 @@ export class SymbolFinderService {
                         if (parentTokens) {
                             const cachedText = this.tokenCache.getDocumentTextByUriCaseInsensitive(parentUri);
                             if (cachedText !== null) {
-                                parentDoc = TextDocument.create(parentUri, 'clarion', 1, cachedText);
+                                parentDoc = this.tokenCache.closedFileDocument(parentUri,cachedText);
                             }
                         }
                     } else {
@@ -1529,7 +1529,7 @@ export class SymbolFinderService {
             }
             if (!parentTokens || !parentDoc) {
                 const parentContents = await readSourceTextAsync(resolvedPath);
-                parentDoc = TextDocument.create(parentUri, 'clarion', 1, parentContents);
+                parentDoc = this.tokenCache.closedFileDocument(parentUri,parentContents);
                 parentTokens = this.tokenCache.getTokens(parentDoc);
             }
             
@@ -1820,7 +1820,7 @@ export class SymbolFinderService {
         if (tokens) {
             const cachedText = this.tokenCache.getDocumentTextByUriCaseInsensitive(uri);
             if (cachedText !== null) {
-                doc = TextDocument.create(uri, 'clarion', 1, cachedText);
+                doc = this.tokenCache.closedFileDocument(uri,cachedText);
             }
         }
 
@@ -1830,7 +1830,7 @@ export class SymbolFinderService {
                     return null;
                 }
                 const contents = readSourceText(filePath);
-                doc = TextDocument.create(uri, 'clarion', 1, contents);
+                doc = this.tokenCache.closedFileDocument(uri,contents);
                 tokens = this.tokenCache.getTokens(doc);
             }
 

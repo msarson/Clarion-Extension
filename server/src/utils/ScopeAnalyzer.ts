@@ -37,8 +37,6 @@ export interface ScopeInfo {
  */
 export class ScopeAnalyzer {
     private redirectionParser: RedirectionFileParserServer;
-    // Cache for INCLUDE file tokens with modification time tracking
-    private includeFileCache: Map<string, { tokens: Token[], mtime: number }> = new Map();
     // hover-floor — result cache for getMapTokensWithIncludes. Building it runs a
     // per-include statSync + redirection-resolution loop over (on a generated
     // module) dozens of callout INCs, and it is called TWICE per proc-call hover
@@ -700,49 +698,18 @@ export class ScopeAnalyzer {
                 return null;
             }
             
-            // Check file modification time for cache invalidation
-            const stats = fs.statSync(filePath);
-            const mtime = stats.mtimeMs;
-            
-            // Check if we have a valid cached version
-            const cached = this.includeFileCache.get(filePath);
-            if (cached && cached.mtime === mtime) {
-                logger.info(`         ✅ Using cached tokens: ${cached.tokens.length} tokens`);
-                return cached.tokens;
-            }
-            
-            // Read file content
-            const content = readSourceText(filePath);
-            logger.info(`         📖 Read ${content.length} characters from file`);
-            
-            // Create a TextDocument for tokenization
-            const fileUri = pathToCanonicalUri(filePath);
-            const document = TextDocument.create(fileUri, 'clarion', 1, content);
-            
-            // Get tokens from cache (which will tokenize if not already cached)
-            const tokens = this.tokenCache.getTokens(document);
-            
-            if (tokens) {
-                logger.info(`         ✅ Tokenized file: ${tokens.length} tokens`);
-                
-                // #262: tokens from getTokens() are ALREADY processed — the tokenize
-                // pipeline runs DocumentStructure.process(), which sets referencedFile
-                // on MODULE/INCLUDE/LINK tokens. A previous no-op `new DocumentStructure`
-                // construction here (never used, never process()ed) claimed to do this.
-
-                // Cache the tokens with modification time
-                this.includeFileCache.set(filePath, { tokens, mtime });
-                
-                // Log first few tokens for debugging
-                const firstFew = tokens.slice(0, 5);
-                firstFew.forEach((t, i) => {
-                    logger.info(`            Token ${i}: type=${t.type}, subType=${t.subType}, value="${t.value}", line=${t.line}${t.referencedFile ? `, referencedFile="${t.referencedFile}"` : ''}`);
-                });
-            } else {
-                logger.info(`         ❌ Tokenization returned null`);
-            }
-            
-            return tokens || null;
+            // #937: the editor's tokens when the file is open, else the closed-file cache's,
+            // which checks the file's date on every read and is bounded. This class kept its
+            // own copy by date, and tokenized the file under its uri, which left every
+            // included file in the open-document map for the server's life. Read with its
+            // structure: a hover asks about the same file through a document next, and a
+            // tokens-only entry would be tokenized again into a new array, without the
+            // prototype marks the caller is about to set on this one (#593).
+            // #262: these tokens are ALREADY processed (referencedFile is set on
+            // MODULE/INCLUDE/LINK tokens).
+            const tokens = this.tokenCache.getTokensForClosedFile(pathToCanonicalUri(filePath), true);
+            logger.info(`         ✅ ${tokens.length} tokens`);
+            return tokens;
         } catch (error) {
             logger.info(`         ❌ Error loading file: ${error instanceof Error ? error.message : String(error)}`);
             return null;

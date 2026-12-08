@@ -94,11 +94,13 @@ suite('A closed file changed on disk is read again by the next lookup (#937)', (
         assert.ok(after.includes('GlobalCount  SHORT'), after);
     });
 
+    // A provider keeps the answer it gave for a word until a watched-file event moves the
+    // cross-file epoch; that memo is the provider's, not a loader's. The second ask is of a new
+    // provider, so what is seen is the read of the file.
     test('Go to Definition on a global variable goes to the line it is on now', async () => {
-        const provider = new DefinitionProvider();
-        assert.strictEqual(targets(await provider.provideDefinition(doc, positionOf('GlobalCount = 1', 'GlobalCount'))), 'prog.clw:9');
+        assert.strictEqual(targets(await new DefinitionProvider().provideDefinition(doc, positionOf('GlobalCount = 1', 'GlobalCount'))), 'prog.clw:9');
         rewriteProgram(lines => ['  PROGRAM', 'Earlier      LONG', ...lines.slice(1)]);
-        assert.strictEqual(targets(await provider.provideDefinition(doc, positionOf('GlobalCount = 1', 'GlobalCount'))), 'prog.clw:10');
+        assert.strictEqual(targets(await new DefinitionProvider().provideDefinition(doc, positionOf('GlobalCount = 1', 'GlobalCount'))), 'prog.clw:10');
     });
 
     test('Go to Definition on a procedure of the MAP goes to the line it is on now', async () => {

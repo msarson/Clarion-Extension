@@ -2542,12 +2542,10 @@ export class MemberLocatorService {
                 }
             }
             const uri = `file:///${filePath.replace(/\\/g, '/')}`;
-            const doc = TextDocument.create(uri, 'clarion', 1, content);
-            // 🚀 Prefer tokens already in the cache (e.g. file open in editor) to avoid
-            // overwriting the cache entry with disk content (version=1) which may be stale.
-            const cachedTokens = this.tokenCache.getTokensByUri(uri);
-            const tokens = cachedTokens ?? this.tokenCache.getTokens(doc);
-            return { doc, tokens };
+            // #937: a closed-file document. Its tokens are the editor's when the file is open
+            // and the date-checked closed-file cache's otherwise; the file is not registered.
+            const doc = this.tokenCache.closedFileDocument(uri, content);
+            return { doc, tokens: this.tokenCache.getTokens(doc) };
         } catch {
             return null;
         }
