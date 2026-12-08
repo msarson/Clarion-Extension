@@ -82,8 +82,16 @@ suite('#807 — INCLUDE tokens in a block that will not compile', () => {
             fs.writeFileSync(ver, 'LibXL:Version  EQUATE(411)\r\n');
             const later = new Date(Date.now() + 5000);
             fs.utimesSync(ver, later, later);
-            assert.deepStrictEqual(show(TokenCache.getInstance().getTokensForClosedFile(uri)),
-                ['0:LibXLVer.INC:on', '2:LibXL.411.INT:on', '5:-:off(LibXL.520.INT)']);
+            // #937: the cache trusts dates it has looked at for a short while; with no
+            // watched-file event the change is seen once that has passed.
+            const realNow = Date.now;
+            Date.now = () => realNow() + 60_000;
+            try {
+                assert.deepStrictEqual(show(TokenCache.getInstance().getTokensForClosedFile(uri)),
+                    ['0:LibXLVer.INC:on', '2:LibXL.411.INT:on', '5:-:off(LibXL.520.INT)']);
+            } finally {
+                Date.now = realNow;
+            }
         } finally {
             fs.rmSync(dir, { recursive: true, force: true });
         }

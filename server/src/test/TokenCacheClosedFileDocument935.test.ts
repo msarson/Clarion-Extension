@@ -137,12 +137,20 @@ suite('TokenCache: a closed file\'s document is not registered as open (#935)', 
         const later = new Date(Date.now() + 5000);
         fs.utimesSync(file, later, later);
 
-        const doc = closedFileDocument(uri, changed);
-        const after = cache.getTokens(doc);
-        assert.notStrictEqual(after, before);
-        assert.ok(after.some(t => t.line === 7), 'the added line is tokenized');
-        assert.notStrictEqual(cache.getStructure(doc), structureBefore);
-        assert.deepStrictEqual(cache.getAllCachedUris(), []);
+        // #937: the cache trusts a date it has looked at for a short while; with no
+        // watched-file event the change is seen once that has passed.
+        const realNow = Date.now;
+        Date.now = () => realNow() + 60_000;
+        try {
+            const doc = closedFileDocument(uri, changed);
+            const after = cache.getTokens(doc);
+            assert.notStrictEqual(after, before);
+            assert.ok(after.some(t => t.line === 7), 'the added line is tokenized');
+            assert.notStrictEqual(cache.getStructure(doc), structureBefore);
+            assert.deepStrictEqual(cache.getAllCachedUris(), []);
+        } finally {
+            Date.now = realNow;
+        }
     });
 
     test('once the file is open in the editor, the editor\'s text is answered and its entry is left as it is', () => {

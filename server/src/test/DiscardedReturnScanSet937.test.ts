@@ -180,7 +180,15 @@ suite('Discarded-return check reads the files that can declare a call (#937)', (
         fs.writeFileSync(file, SOURCES['protos.inc'].join('\r\n').replace('),LONG', '),LONG,PROC'));
         const later = new Date(Date.now() + 5000);
         fs.utimesSync(file, later, later);
-        assert.deepStrictEqual(await warned(doc), ['Second']);
+        // The cache trusts a date it has looked at for a short while; with no watched-file
+        // event the change is seen once that has passed.
+        const realNow = Date.now;
+        Date.now = () => realNow() + 60_000;
+        try {
+            assert.deepStrictEqual(await warned(doc), ['Second']);
+        } finally {
+            Date.now = realNow;
+        }
     });
 
     test('the files read are capped, the PROGRAM first', async () => {

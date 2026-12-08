@@ -50,6 +50,8 @@ export interface ClosedFileDates {
  * (a wide scan, a name search) holds no text.
  */
 interface ClosedFileEntry extends ClosedFileDates {
+    /** When the dates were last looked at and found to hold (TokenCache.closedFileFreshMs). */
+    checkedAt: number;
     tokens: Token[];
     structure?: DocumentStructure;
     text?: string;
@@ -68,6 +70,8 @@ export interface ClosedFileStats {
     evictions: number;
     /** Entries held for their tokens alone that were read again for their structure. */
     structureUpgrades: number;
+    /** Looks at a closed file's own date (one stat each; the files it depends on are not counted). */
+    stats: number;
     /** Whole files read from disk for the cache, and the time that took. */
     textReads: number;
     textReadMs: number;
@@ -117,7 +121,33 @@ export class TokenCache {
      * #935 — the documents made for closed files (closedFileDocument). Held weakly: one is
      * remembered for as long as the request that made it keeps it, and no longer.
      */
-    private readonly closedFileDocuments = new WeakSet<TextDocument>();
+    private readonly closedFileDocuments = new WeakMap<TextDocument, string>();
+
+    /**
+     * #937 — how long, in milliseconds, an entry whose dates were looked at and found to hold
+     * is answered without looking again. One lookup asks about the same closed file many
+     * times (each candidate token of an include may ask for its structure), and a look is a
+     * stat of the file and of every file its COMPILE/OMIT decisions were read from.
+     *
+     * It is a deliberate bound on freshness: a closed file changed on disk with no
+     * watched-file event is seen by the first ask after this has passed, not by the very next
+     * one. A watched-file event clears the entry (clearTokens) and is seen at once; a file the
+     * editor has open is never answered from here. Mutable for tests.
+     */
+    public static closedFileFreshMs = 1000;
+
+    /** Whether the dates of `entry` were found to hold within closedFileFreshMs of `now`. */
+    private static fresh(entry: ClosedFileEntry, now: number): boolean {
+        const since = now - entry.checkedAt;
+        // A clock set back gives a negative time: that is not "a moment ago".
+        return since >= 0 && since < TokenCache.closedFileFreshMs;
+    }
+
+    /** The date of a closed file, counted: one look. */
+    private lookAtDate(filePath: string): number {
+        this.closedFileCounts.stats++;
+        return fs.statSync(filePath).mtimeMs;
+    }
 
     /**
      * #935 — a document for a file that is not open in the editor, with the text the caller
@@ -132,9 +162,11 @@ export class TokenCache {
      * file is being judged) or a change of the file on disk in mid-search gives later reads,
      * the caller's or a lookup's, a new array: tokens of the two are then not the same objects.
      */
-    public closedFileDocument(uri: string, text: string): TextDocument {
+    public closedFileDocument(uri: string, text: string, key = TokenCache.canonicalKey(uri)): TextDocument {
         const document = TextDocument.create(uri, 'clarion', 1, text);
-        this.closedFileDocuments.add(document);
+        // #937: the document carries the cache key of its uri, so asking about it does not
+        // work the key out again each time.
+        this.closedFileDocuments.set(document, key);
         return document;
     }
 
@@ -142,18 +174,20 @@ export class TokenCache {
      * #937 — the closed-file document of `uri` (see closedFileDocument) without the caller
      * reading the file: its text is what the editor holds when the file is open there, and
      * otherwise the text the closed-file entry was tokenized from. The file is read only when
-     * no entry is held or a date has moved; any other ask costs a look at the file's date.
-     * null when the file is missing, unreadable or not Clarion source.
+     * no entry is held or a date has moved; any other ask costs at most a look at the file's
+     * date (see closedFileFreshMs). null when the file is missing, unreadable or not Clarion
+     * source.
      *
      * The document carries the spelling of `uri` it was asked with. Asked again with the same
      * spelling while the entry holds, the same document is answered.
      */
     public closedFileDocumentFor(uri: string): TextDocument | null {
-        const open = this.getDocumentText(uri);
-        if (open !== null && open !== undefined) return this.closedFileDocument(uri, open);
-        const entry = this.readClosedFile(uri, true);
+        const key = TokenCache.canonicalKey(uri);
+        const open = this.cache.get(key)?.documentText;
+        if (open !== null && open !== undefined) return this.closedFileDocument(uri, open, key);
+        const entry = this.readClosedFile(uri, true, key);
         if (!entry || entry.text === undefined) return null;
-        if (entry.document?.uri !== uri) entry.document = this.closedFileDocument(uri, entry.text);
+        if (entry.document?.uri !== uri) entry.document = this.closedFileDocument(uri, entry.text, key);
         return entry.document;
     }
 
@@ -168,9 +202,17 @@ export class TokenCache {
     public diskText(fsPath: string): string {
         const held = this.closedFileCache.get(TokenCache.canonicalKey('file:///' + fsPath.replace(/\\/g, '/')));
         if (held?.text !== undefined) {
+            const now = Date.now();
+            if (TokenCache.fresh(held, now)) {
+                this.closedFileCounts.textServed++;
+                return held.text;
+            }
             let mtimeMs: number | undefined;
-            try { mtimeMs = fs.statSync(fsPath).mtimeMs; } catch { /* the read below reports it */ }
+            try { mtimeMs = this.lookAtDate(fsPath); } catch { /* the read below reports it */ }
             if (mtimeMs === held.mtimeMs) {
+                // The text is the file's own; the entry is vouched for only when the files
+                // its tokens depend on hold too.
+                if (dependenciesUnchanged(held.conditionalDeps)) held.checkedAt = now;
                 this.closedFileCounts.textServed++;
                 return held.text;
             }
@@ -187,7 +229,7 @@ export class TokenCache {
     public static closedFileCacheMax = 512;
 
     private static noClosedFileCounts() {
-        return { hits: 0, misses: 0, dateReloads: 0, evictions: 0, structureUpgrades: 0, textReads: 0, textReadMs: 0, textServed: 0, plainReads: 0 };
+        return { hits: 0, misses: 0, dateReloads: 0, evictions: 0, structureUpgrades: 0, stats: 0, textReads: 0, textReadMs: 0, textServed: 0, plainReads: 0 };
     }
     private closedFileCounts = TokenCache.noClosedFileCounts();
 
@@ -264,6 +306,12 @@ export class TokenCache {
      * `read` is still what a fresh read would give. One stat of the file and one of each dependency.
      */
     public closedFileUnchanged(uri: string, read: ClosedFileDates): boolean {
+        // #937: the entry these dates were taken from, looked at a moment ago, answers for
+        // them. Without this the caller would be told "changed" while the cache, trusting the
+        // same look, still answered the tokens it had.
+        const held = this.closedFileCache.get(TokenCache.canonicalKey(uri));
+        if (held && held.mtimeMs === read.mtimeMs && held.conditionalDeps === read.conditionalDeps
+            && TokenCache.fresh(held, Date.now())) return true;
         try {
             // The decode is inside: a path it cannot read (a literal `%`) is "not unchanged", not an error.
             const filePath = decodeURIComponent(uri.replace(/^file:\/\/\//, '')).replace(/\//g, '\\');
@@ -354,8 +402,9 @@ export class TokenCache {
             // entry is read with its structure: the tokenizer has built it anyway, and the
             // lookups that are handed such a document ask for it next, which on a tokens-only
             // entry would tokenize the file a second time.
-            if (this.closedFileDocuments.has(document)) {
-                return this.getTokensByUri(document.uri) ?? this.readClosedFile(document.uri, true)?.tokens ?? [];
+            const closedKey = this.closedFileDocuments.get(document);
+            if (closedKey !== undefined) {
+                return this.cache.get(closedKey)?.tokens ?? this.readClosedFile(document.uri, true, closedKey)?.tokens ?? [];
             }
 
             const cached = this.cache.get(TokenCache.canonicalKey(document.uri));
@@ -477,16 +526,18 @@ export class TokenCache {
      * as a last-resort fallback, storing it on the LIVE cache entry.
      */
     public getStructure(document: TextDocument): DocumentStructure {
-        const perfStart = performance.now();
-        const uri = TokenCache.canonicalKey(document.uri);
-        const cached = this.cache.get(uri);
-
         // #935: a closed file's document. The editor's entry answers when the file is open: an
         // open entry always carries a structure (both places that create one set it), so the
         // read from disk is for a file that is not open.
-        if (this.closedFileDocuments.has(document)) {
-            return cached?.structure ?? this.readClosedFile(document.uri, true)?.structure ?? TokenCache.emptyStructure();
+        const closedKey = this.closedFileDocuments.get(document);
+        if (closedKey !== undefined) {
+            return this.cache.get(closedKey)?.structure
+                ?? this.readClosedFile(document.uri, true, closedKey)?.structure ?? TokenCache.emptyStructure();
         }
+
+        const perfStart = performance.now();
+        const uri = TokenCache.canonicalKey(document.uri);
+        const cached = this.cache.get(uri);
 
         // Fast path: cached structure, current version.
         if (cached && cached.structure && cached.version === document.version) {
@@ -615,13 +666,22 @@ export class TokenCache {
         if (!TokenCache.sparseNameSearch) return full('off');
         if (!isPlainName(name)) return full('name');
 
+        const key = TokenCache.canonicalKey(uri);
+        const cached = this.closedFileCache.get(key);
+        const now = Date.now();
+        // #937: as readClosedFile, dates looked at a moment ago are not looked at again.
+        if (cached && TokenCache.fresh(cached, now)) {
+            this.closedFileCache.delete(key);
+            this.closedFileCache.set(key, cached);
+            this.closedFileCounts.hits++;
+            return { tokens: cached.tokens, read: 'cached' };
+        }
         const filePath = decodeURIComponent(uri.replace(/^file:\/\/\//, '')).replace(/\//g, '\\');
         if (TokenCache.NON_SOURCE_EXTENSION.test(filePath)) return { tokens: [], read: 'full', reason: 'not_source' };
         let mtimeMs: number;
-        try { mtimeMs = fs.statSync(filePath).mtimeMs; } catch { return { tokens: [], read: 'full', reason: 'unreadable' }; }
-        const key = TokenCache.canonicalKey(uri);
-        const cached = this.closedFileCache.get(key);
+        try { mtimeMs = this.lookAtDate(filePath); } catch { return { tokens: [], read: 'full', reason: 'unreadable' }; }
         if (cached && TokenCache.sameDates(cached, mtimeMs)) {
+            cached.checkedAt = now;
             // LRU touch, as readClosedFile does.
             this.closedFileCache.delete(key);
             this.closedFileCache.set(key, cached);
@@ -652,28 +712,41 @@ export class TokenCache {
      * the file again: the structure is built with the tokens, and a second pass over processed
      * tokens corrupts them.
      */
-    private readClosedFile(uri: string, withStructure: boolean): ClosedFileEntry | undefined {
+    private readClosedFile(uri: string, withStructure: boolean, key = TokenCache.canonicalKey(uri)): ClosedFileEntry | undefined {
+        // #260 — canonical key (decoded + lowercased): encoding variants of the
+        // same file share one entry instead of tokenizing twice into divergence.
+        const cached = this.closedFileCache.get(key);
+        const now = Date.now();
+        // #937: dates looked at a moment ago are not looked at again (closedFileFreshMs).
+        if (cached && (!withStructure || cached.structure) && TokenCache.fresh(cached, now)) {
+            // LRU touch, as below: a hit makes the entry the newest whether or not it looked.
+            this.closedFileCache.delete(key);
+            this.closedFileCache.set(key, cached);
+            this.closedFileCounts.hits++;
+            return cached;
+        }
+
         const filePath = decodeURIComponent(uri.replace(/^file:\/\/\//, '')).replace(/\//g, '\\');
         // #484 — never tokenise a binary. A MODULE('x.dll') in a MAP resolved through
         // the `*.dll` redirection rule to the real DLL, FAR's file set carried it here,
         // and the tokenizer chewed the bytes for 2.5s (20,917 tokens from "346 lines").
         if (TokenCache.NON_SOURCE_EXTENSION.test(filePath)) return undefined;
         let mtimeMs: number;
-        try { mtimeMs = fs.statSync(filePath).mtimeMs; } catch { return undefined; }
+        try { mtimeMs = this.lookAtDate(filePath); } catch { return undefined; }
 
-        // #260 — canonical key (decoded + lowercased): encoding variants of the
-        // same file share one entry instead of tokenizing twice into divergence.
-        const key = TokenCache.canonicalKey(uri);
-        const cached = this.closedFileCache.get(key);
-        if (cached && TokenCache.sameDates(cached, mtimeMs) && (!withStructure || cached.structure)) { // #807
+        const holds = !!cached && TokenCache.sameDates(cached, mtimeMs); // #807
+        if (cached && holds) {
+            cached.checkedAt = now;
             // LRU touch: re-insert so this entry becomes newest.
             this.closedFileCache.delete(key);
             this.closedFileCache.set(key, cached);
-            this.closedFileCounts.hits++;
-            return cached;
+            if (!withStructure || cached.structure) {
+                this.closedFileCounts.hits++;
+                return cached;
+            }
         }
         if (!cached) this.closedFileCounts.misses++;
-        else if (!TokenCache.sameDates(cached, mtimeMs)) this.closedFileCounts.dateReloads++;
+        else if (!holds) this.closedFileCounts.dateReloads++;
         else this.closedFileCounts.structureUpgrades++;
 
         try {
@@ -683,7 +756,7 @@ export class TokenCache {
             const tokenizer = new ClarionTokenizer(content);
             const tokens = tokenizer.tokenize();
             const conditionalDeps = TokenCache.applyConditionalIncludes(tokens, uri, content); // #807
-            const entry: ClosedFileEntry = { tokens, mtimeMs, conditionalDeps: conditionalDeps.size ? conditionalDeps : undefined };
+            const entry: ClosedFileEntry = { tokens, mtimeMs, checkedAt: now, conditionalDeps: conditionalDeps.size ? conditionalDeps : undefined };
             if (withStructure) {
                 entry.structure = tokenizer.getDocumentStructure() ?? TokenCache.emptyStructure();
                 entry.text = content; // #937: see closedFileDocumentFor

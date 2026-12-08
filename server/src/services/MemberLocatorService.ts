@@ -159,8 +159,9 @@ export class MemberLocatorService {
             // Re-derive the live doc/tokens from the remembered file (cheap — the
             // cross-file cache holds it) so a stale token is never handed out.
             const data = await this.loadDocument(cachedPath);
+            const candidate = data && this.variableLookupCandidateIn(data.doc, true);
             const found = data?.tokens.find(t =>
-                this.isVariableLookupCandidate(t, data!.doc, true) && this.tokenMatchesName(t, varName.toLowerCase())
+                candidate!(t) && this.tokenMatchesName(t, varName.toLowerCase())
             );
             if (data && found) return { token: found, tokens: data.tokens, doc: data.doc };
             // File gone or declaration moved — fall through to a fresh walk.
@@ -345,8 +346,9 @@ export class MemberLocatorService {
             // loaded the generated MEMBER parent plus its entire include chain just to
             // conclude "not an alias". A local declaration still takes the full check,
             // so same-file aliases keep exact semantics.
+            const candidate = this.variableLookupCandidateIn(document, false);
             const hasLocalDecl = tokens.some(t =>
-                this.isVariableLookupCandidate(t, document, false) && this.tokenMatchesName(t, key));
+                candidate(t) && this.tokenMatchesName(t, key));
             if (!hasLocalDecl) {
                 await this.ensureIndexBuilt();
                 if (this.sdi.find(current.typeName).length > 0) break;
@@ -937,8 +939,9 @@ export class MemberLocatorService {
             excludedRanges.some(r => line > r.start && line <= r.end);
 
         // 1. Current file (column 0 label or structure)
+        const localCandidate = this.variableLookupCandidateIn(document, false);
         const local = tokens.find(t =>
-            this.isVariableLookupCandidate(t, document, false) &&
+            localCandidate(t) &&
             this.tokenMatchesName(t, varNameLower) &&
             !isExcluded(t.line)
         );
@@ -1082,8 +1085,9 @@ export class MemberLocatorService {
         let targets: string[];
         if (probe.loaded) {
             const { doc, tokens } = probe.loaded;
+            const candidate = this.variableLookupCandidateIn(doc, true);
             const parentVar = tokens.find(t =>
-                this.isVariableLookupCandidate(t, doc, true) && this.tokenMatchesName(t, nameLower)
+                candidate(t) && this.tokenMatchesName(t, nameLower)
             );
             if (parentVar) return { token: parentVar, tokens, doc };
             targets = MemberLocatorService.includeTargetsFromTokens(tokens);
@@ -1129,8 +1133,9 @@ export class MemberLocatorService {
             let nestedTargets: string[];
             if (probe.loaded) {
                 const { doc, tokens } = probe.loaded;
+                const candidate = this.variableLookupCandidateIn(doc, true);
                 const found = tokens.find(t =>
-                    this.isVariableLookupCandidate(t, doc, true) &&
+                    candidate(t) &&
                     this.tokenMatchesName(t, nameLower)
                 );
                 if (found) return { token: found, tokens, doc };
@@ -1296,12 +1301,26 @@ export class MemberLocatorService {
     }
 
     /**
+     * isVariableLookupCandidate for every token of one file: the file's structure is asked for
+     * once, by the first token that needs it, and not once per token (#937: each ask of a
+     * closed file's structure is a lookup in the closed-file cache).
+     */
+    private variableLookupCandidateIn(doc: TextDocument, crossFile: boolean): (t: Token) => boolean {
+        let structure: ReturnType<TokenCache['getStructure']> | undefined;
+        const structureOf = () => structure ??= this.tokenCache.getStructure(doc);
+        return t => this.isVariableLookupCandidate(t, doc, crossFile, structureOf);
+    }
+
+    /**
      * @param crossFile True when `doc` is a file OTHER than the one the lookup started in
      *   (a MEMBER parent or an INCLUDE). Required rather than defaulted: the two filters
      *   below differ in reach, and silently getting it wrong is precisely how the bugs
      *   this method exists to prevent were introduced.
      */
-    private isVariableLookupCandidate(t: Token, doc: TextDocument, crossFile: boolean): boolean {
+    private isVariableLookupCandidate(
+        t: Token, doc: TextDocument, crossFile: boolean,
+        structureOf: () => ReturnType<TokenCache['getStructure']> = () => this.tokenCache.getStructure(doc)
+    ): boolean {
         if (!(t.type === TokenType.Structure || TokenHelper.isProcedureOrFunction(t) || t.start === 0)) {
             return false;
         }
@@ -1325,7 +1344,7 @@ export class MemberLocatorService {
         // a name with some unrelated class's method resolves to that method instead of
         // correctly reporting "not found" (e.g. hovering a stray/typo'd bare word elsewhere in
         // the include chain matched `SomeClass.SomeMethod`).
-        const context = this.tokenCache.getStructure(doc).getStructureContextAt(t.line);
+        const context = structureOf().getStructureContextAt(t.line);
         if (context.inClass || context.inInterface) return false;
 
         // Same shape, one scope out — but only when looking into ANOTHER file. A declaration
