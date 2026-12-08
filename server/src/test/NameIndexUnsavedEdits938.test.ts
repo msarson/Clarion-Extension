@@ -344,6 +344,18 @@ suite('The name index answers for an open file\'s unsaved text (#938)', () => {
             assert.ok(!found.some(h => h.startsWith('busy.clw:')), `nothing in the edited file: ${found.join(', ')}`);
         });
 
+        // The index's part of a reopen. That the server tells it of the edit after a reopen is
+        // pinned under "the server tells the index" below.
+        test('closed, opened again and edited: the new unsaved call is found', async () => {
+            editorHolds('steady.clw', 5, files['steady.clw'].replace('  RETURN', '  RETURN ! fifth edit'));
+            editorCloses('steady.clw');
+            editorHolds('steady.clw', 1, files['steady.clw']);
+            editorHolds('steady.clw', 2, edited(files['steady.clw']));
+            letTheMemoLapse();
+            const found = await procedureHits();
+            assert.ok(found.includes(`steady.clw${CALL}`), `found: ${found.join(', ')}`);
+        });
+
         test('saved, edited again, then closed: the saved text is what is searched', async () => {
             const firstEdit = files['saved.clw'].replace('Tally ctTally', 'Tally ctTally\r\nSeen  LONG');
             editorHolds('saved.clw', 2, edited(firstEdit));
@@ -434,10 +446,27 @@ suite('The name index answers for an open file\'s unsaved text (#938)', () => {
         test('edited while the index is being built: the build does not put the disk copy back', async () => {
             const idx = ReferenceCountIndex.getInstance();
             idx.reset();
-            // The build has begun and is waiting on the disk when the edit arrives.
-            const building = idx.buildInBackground(seedPaths);
-            editorHolds('steady.clw', 2, edited(files['steady.clw']));
-            await building;
+            // The edit is made from inside the build's own question to the disk about this
+            // file: after the file's date has been read, before the build goes on with it. So
+            // the build has the date in hand and has not yet stored the file's counts.
+            const disk = fs.promises as unknown as { stat: (...args: unknown[]) => Promise<unknown> };
+            const realStat = disk.stat;
+            let editedDuringBuild = false;
+            disk.stat = async (...args: unknown[]) => {
+                const answer = await realStat.apply(disk, args);
+                if (!editedDuringBuild && /steady\.clw$/i.test(String(args[0]))) {
+                    editedDuringBuild = true;
+                    assert.strictEqual(idx.isBuilding, true, 'the build is under way');
+                    editorHolds('steady.clw', 2, edited(files['steady.clw']));
+                }
+                return answer;
+            };
+            try {
+                await idx.buildInBackground(seedPaths);
+            } finally {
+                disk.stat = realStat;
+            }
+            assert.strictEqual(editedDuringBuild, true, 'the edit was made while the build held the file\'s date');
             letTheMemoLapse();
             const found = await procedureHits();
             assert.ok(found.includes(`steady.clw${CALL}`), `found: ${found.join(', ')}`);
@@ -462,6 +491,53 @@ suite('The name index answers for an open file\'s unsaved text (#938)', () => {
             assert.strictEqual(idx.getCountInFile('DoWork', uriOf('worker.clw')), 1, 'its counts are kept');
             // With its date forgotten the index could not say "not here" before the next freshness pass.
             assert.strictEqual(idx.mayContain(uriOf('worker.clw'), 'Bump'), false, 'and so is the date they were read at');
+        });
+    });
+
+    // The index knows what it is told. server.ts cannot be loaded in a test (it opens the
+    // connection as it loads), so its handlers are read as text: each of these pins that an
+    // event still reaches the index. What the index does with it is tested above.
+    suite('the server tells the index', () => {
+        const src = fs.readFileSync(path.join(__dirname, '..', '..', '..', '..', 'server', 'src', 'server.ts'), 'utf8');
+        /** The text of the handler that starts with `opening`, to the line that closes it. */
+        const handler = (opening: string) => {
+            const start = src.indexOf(opening);
+            assert.ok(start >= 0, `server.ts has ${opening}`);
+            const end = src.indexOf('\n});', start);
+            assert.ok(end > start, `${opening} is closed`);
+            return src.slice(start, end);
+        };
+
+        // The manager also raises a change for an open, and that one is dropped as a repeat of
+        // text already seen (#359) before it reaches the index: a document opened with unsaved
+        // text, as a restored tab is, has to be told to the index from the open itself.
+        test('a document that is opened', () => {
+            assert.match(handler('documents.onDidOpen('), /ReferenceCountIndex\.getInstance\(\)\.updateFile\(uri, document\.getText\(\)\)/);
+        });
+
+        test('a document that is edited', () => {
+            assert.match(handler('documents.onDidChangeContent('), /ReferenceCountIndex\.getInstance\(\)\.updateFile\(uri, document\.getText\(\)\)/);
+        });
+
+        test('a document that is closed', () => {
+            assert.match(handler('documents.onDidClose('), /ReferenceCountIndex\.getInstance\(\)\.closeFile\(uri\)/);
+        });
+
+        // A document opened again starts its versions over. The change handler drops a version
+        // no higher than the last it handled for that URI, so the last one handled has to be
+        // forgotten at the close: otherwise the edits after a reopen never reach the index,
+        // nor anything else the handler does.
+        test('a close forgets the last version handled, so the edits after a reopen are not dropped', () => {
+            assert.match(handler('documents.onDidClose('), /lastProcessedVersions\.delete\(uri\)/);
+        });
+
+        // The lens resolve awaits between reading the document and telling the index its text.
+        // A document closed in between must not be marked open: nothing would ever close it.
+        test('the lens resolve tells the index only of a document that is still open', () => {
+            const resolve = handler('connection.onCodeLensResolve(');
+            assert.doesNotMatch(resolve, /refIndex\.updateFile\(data\.uri, document\.getText\(\)\)/, 'not the document read before the awaits');
+            assert.match(resolve, /const (\w+) = documents\.get\(data\.uri\);\s*if \(\1\) \{\s*refIndex\.updateFile\(data\.uri, \1\.getText\(\)\);/,
+                'the document is asked for again, and the index told in the same breath');
         });
     });
 });
