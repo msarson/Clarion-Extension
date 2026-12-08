@@ -174,8 +174,7 @@ suite('The name index answers for an open file\'s unsaved text (#938)', () => {
 
     /**
      * What the server does when a document is closed: its tokens go, and the index is told.
-     * Whatever was typed and not saved is gone with it. The index has no such call yet, so
-     * it is made only where it exists.
+     * Whatever was typed and not saved is gone with it.
      */
     const editorCloses = (rel: string) => {
         TokenCache.getInstance().clearTokens(uriOf(rel));
@@ -422,9 +421,10 @@ suite('The name index answers for an open file\'s unsaved text (#938)', () => {
         };
 
         test('open with unsaved text before the index is built: a search after the build finds the unsaved call', async () => {
-            ReferenceCountIndex.getInstance().reset();
+            const idx = ReferenceCountIndex.getInstance();
+            idx.reset();
             editorHolds('steady.clw', 2, edited(files['steady.clw']));
-            await build();
+            await idx.buildInBackground(seedPaths);
             letTheMemoLapse();
             const found = await procedureHits();
             assert.ok(found.includes(`steady.clw${CALL}`), `found: ${found.join(', ')}`);
@@ -446,7 +446,8 @@ suite('The name index answers for an open file\'s unsaved text (#938)', () => {
 
         test('a rebuild with a document open keeps the editor\'s text, and the cache holds the disk copy\'s names', async () => {
             editorHolds('busy.clw', 2, idleModule('Busy'));
-            await build();
+            // The index is not emptied first: a rebuild, as after a change to the solution.
+            await ReferenceCountIndex.getInstance().buildInBackground(seedPaths);
             letTheMemoLapse();
             const found = await procedureHits();
             assert.ok(!found.some(h => h.startsWith('busy.clw:')), `the call deleted in the editor is not listed: ${found.join(', ')}`);
