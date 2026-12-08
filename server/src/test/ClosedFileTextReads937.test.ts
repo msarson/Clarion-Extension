@@ -82,6 +82,10 @@ suite('Reads of a closed file\'s text by hover and navigation (#937)', () => {
     const reads: string[] = [];
     const readFileSync = fs.readFileSync;
     const readFile = fs.promises.readFile;
+    // The cache trusts a date it has looked at for a short while (ClosedFileFreshness937): a
+    // test that changes a file with no event moves the clock past it.
+    const realNow = Date.now;
+    let clockAhead = 0;
     const note = (file: unknown) => {
         if (typeof file !== 'string' || !root || !path.normalize(file).toLowerCase().startsWith(root.toLowerCase())) return;
         reads.push(path.basename(file).toLowerCase());
@@ -106,8 +110,11 @@ suite('Reads of a closed file\'s text by hover and navigation (#937)', () => {
         nodeFs.readFileSync = function (file: unknown, ...rest: unknown[]) { note(file); return (readFileSync as any).call(nodeFs, file, ...rest); };
         nodeFs.promises.readFile = function (file: unknown, ...rest: unknown[]) { note(file); return (readFile as any).call(nodeFs.promises, file, ...rest); };
         reads.length = 0;
+        clockAhead = 0;
+        Date.now = () => realNow() + clockAhead;
     });
     teardown(async () => {
+        Date.now = realNow;
         nodeFs.readFileSync = readFileSync;
         nodeFs.promises.readFile = readFile;
         await fx.dispose();
@@ -133,6 +140,7 @@ suite('Reads of a closed file\'s text by hover and navigation (#937)', () => {
         fs.writeFileSync(progPath, SOURCES['prog.clw'].map(l => l === 'GlobalCount  LONG' ? 'GlobalCount  SHORT' : l).join('\r\n'));
         const later = Date.now() / 1000 + 120;
         fs.utimesSync(progPath, later, later);
+        clockAhead += 60_000;
         reads.length = 0;
         const card = await new DefinitionProvider().provideDefinition(doc, positionOf('Second(1)', 'Second'));
         assert.ok(card, 'the procedure is still found');
@@ -159,6 +167,7 @@ suite('Reads of a closed file\'s text by hover and navigation (#937)', () => {
         const progPath = path.join(root, 'prog.clw');
         const later = Date.now() / 1000 + 120;
         fs.utimesSync(progPath, later, later);
+        clockAhead += 60_000;
         await new DefinitionProvider().provideDefinition(doc, positionOf('Second(1)', 'Second'));
         const third = cache.closedFileStats();
         assert.strictEqual(third.dateReloads, 1);

@@ -10,8 +10,10 @@ import { createReferencesFixture, ReferencesFixture, Sources } from './support/r
 
 /**
  * #937 — a closed file that a lookup has read is read again once it has changed on disk, with
- * no watched-file event and nothing cleared: the closed-file cache checks the file's date on
- * every read. A file the editor has open is answered from the editor, whatever disk says.
+ * no watched-file event and nothing cleared: the closed-file cache checks the file's date.
+ * It trusts a date it has looked at for a short while (ClosedFileFreshness937), so the change
+ * is seen once that while has passed: these tests move the clock on with the file's date.
+ * A file the editor has open is answered from the editor, whatever disk says.
  */
 const SOURCES: Sources = {
     'prog.clw': [
@@ -71,11 +73,16 @@ suite('A closed file changed on disk is read again by the next lookup (#937)', (
     let progPath: string;
     let stamp = Date.now() / 1000 + 60;
 
-    /** Rewrites the PROGRAM on disk and moves its date on. No event, nothing cleared. */
+    const realNow = Date.now;
+    let later = 0;
+
+    /** Rewrites the PROGRAM on disk and moves its date on. No event, nothing cleared; the
+     *  clock moves past the while the cache trusts a date it has looked at. */
     const rewriteProgram = (change: (lines: string[]) => string[]) => {
         fs.writeFileSync(progPath, change([...SOURCES['prog.clw']]).join('\r\n'));
         stamp += 60;
         fs.utimesSync(progPath, stamp, stamp);
+        later += 60_000;
     };
 
     setup(async () => {
@@ -83,8 +90,10 @@ suite('A closed file changed on disk is read again by the next lookup (#937)', (
         fx = await createReferencesFixture(SOURCES, PROJECTS);
         doc = fx.open('modone.clw');
         progPath = path.join(path.dirname(decodeURIComponent(doc.uri.replace(/^file:\/\/\//, ''))), 'prog.clw');
+        later = 0;
+        Date.now = () => realNow() + later;
     });
-    teardown(async () => { await fx.dispose(); });
+    teardown(async () => { Date.now = realNow; await fx.dispose(); });
 
     test('hover on a global variable shows the type now on disk', async () => {
         const provider = new HoverProvider();
