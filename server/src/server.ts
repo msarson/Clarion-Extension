@@ -1714,6 +1714,8 @@ documents.onDidChangeContent(event => {
 
         // #294: keep the approximate reference-count index in sync with the live
         // buffer — a single regex re-scan of THIS file, totals adjusted by delta.
+        // #938: this also marks the file open in the index, which then answers for
+        // this text and not the disk copy until onDidClose says otherwise.
         void import('./services/ReferenceCountIndex').then(({ ReferenceCountIndex }) =>
             ReferenceCountIndex.getInstance().updateFile(uri, document.getText())
         ).catch(() => { /* non-fatal — counts self-heal on next build */ });
@@ -2113,6 +2115,13 @@ documents.onDidClose(event => {
         contentChangeGuard.clear(uri);
         diagnosticsStore.clear(uri); // #545
         lastPulledResultId.delete(uri);
+
+        // #938: the name index answered for the editor's text while the document was open;
+        // from here the disk copy is what a search reads. Through the same import as the
+        // updateFile call in onDidChangeContent, so a last edit and the close stay in order.
+        void import('./services/ReferenceCountIndex').then(({ ReferenceCountIndex }) =>
+            ReferenceCountIndex.getInstance().closeFile(uri)
+        ).catch(() => { /* non-fatal: the next build starts from the disk copies */ });
 
         // Log all document details
         logger.info(`🗑️ [CRITICAL] Document closed: ${uri}`);

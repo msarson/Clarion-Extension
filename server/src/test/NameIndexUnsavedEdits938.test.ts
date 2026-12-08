@@ -178,7 +178,7 @@ suite('The name index answers for an open file\'s unsaved text (#938)', () => {
      */
     const editorCloses = (rel: string) => {
         TokenCache.getInstance().clearTokens(uriOf(rel));
-        (ReferenceCountIndex.getInstance() as unknown as { closeFile?: (uri: string) => void }).closeFile?.(uriOf(rel));
+        ReferenceCountIndex.getInstance().closeFile(uriOf(rel));
     };
 
     /** The file is written with `text` and its date moves on: a save, as the disk sees it. */

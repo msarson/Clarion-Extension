@@ -12,10 +12,14 @@
  *
  * Persistence mirrors the SDI (#290) / FRG (#307) pattern: per-file counts
  * keyed by mtime in an OS-temp JSON; warm starts are stat-only. Built in the
- * background AFTER the startup chain completes, batched + yielding. Open
- * documents are scanned from disk like everything else — a dirty buffer skews
- * an approximate count by design, and the live updateFile hook re-syncs on
- * edit.
+ * background AFTER the startup chain completes, batched + yielding.
+ *
+ * #938 — a file the editor has open is answered for from the editor's text, not
+ * from disk: every search reads an open file as the editor holds it, so a count
+ * taken from the disk copy would prune a name typed and not yet saved. updateFile
+ * marks the file open, closeFile hands it back to the disk copy, and while it is
+ * open neither the build, the freshness pass nor mayContain reads the file. The
+ * cache kept for the next start holds disk counts only.
  */
 
 import * as fs from 'fs';
@@ -76,7 +80,8 @@ export class ReferenceCountIndex {
     private fileMtimes = new Map<string, number>();
     /**
      * when each file's mtime was last confirmed by the BATCHED pass
-     * (verifyFilesFresh) or a live-buffer update. The TTL only needs to span
+     * (verifyFilesFresh). An open file has no entry: its date is not looked at
+     * (#938). The TTL only needs to span
      * one FAR pass (verify runs at each search's start) — kept short so a
      * regen right after a search is re-detected almost immediately. The sync
      * stat path deliberately never writes here: memoizing it would let a
@@ -84,6 +89,13 @@ export class ReferenceCountIndex {
      */
     private verifiedAt = new Map<string, number>();
     private static readonly VERIFY_TTL_MS = 5_000;
+    /**
+     * #938 — the files the editor has open, by the same key as perFile. Their counts are
+     * those of the editor's text and are not replaced from disk while they are here. The
+     * value says whether the index has the file from a build: one it knows only from the
+     * editor is forgotten when it is closed.
+     */
+    private openFiles = new Map<string, boolean>();
 
     private _built = false;
     private _building = false;
@@ -188,6 +200,9 @@ export class ReferenceCountIndex {
         const counts = this.perFile.get(filePath);
         if (!counts) return true;
         if ((counts.get(nameLower) ?? 0) > 0) return true;
+        // #938: an open file is searched as the editor holds it, and these are that text's
+        // counts. The disk copy is not asked.
+        if (this.openFiles.has(filePath)) return false;
 
         // Zero count → prune ONLY if the on-disk file still matches the scan.
         // Clarion app generation rewrites CLW files with no editor event; a
@@ -225,6 +240,7 @@ export class ReferenceCountIndex {
         const paths = fsPathsOrUris
             .map(f => this.toIndexPath(f))
             .filter(p => this.perFile.has(p))
+            .filter(p => !this.openFiles.has(p)) // #938: the editor's text, not the disk copy
             .filter(p => {
                 const v = this.verifiedAt.get(p);
                 return v === undefined || now - v >= ReferenceCountIndex.VERIFY_TTL_MS;
@@ -236,9 +252,11 @@ export class ReferenceCountIndex {
                     const mtimeMs = (await fs.promises.stat(p)).mtimeMs;
                     if (this.fileMtimes.get(p) !== mtimeMs) {
                         const content = await readSourceTextAsync(p);
+                        if (this.openFiles.has(p)) return; // opened while the disk was read
                         this.setFileCounts(p, ReferenceCountIndex.scanContent(content));
                         this.fileMtimes.set(p, mtimeMs);
                     }
+                    if (this.openFiles.has(p)) return;
                     this.verifiedAt.set(p, Date.now());
                 } catch {
                     this.verifiedAt.delete(p); // unreadable — mayContain answers true
@@ -252,9 +270,17 @@ export class ReferenceCountIndex {
         if (this._building) return;
         this._building = true;
         const buildStart = Date.now();
+        // #938: an open file keeps the counts of the editor's text through a rebuild.
+        const openCounts: [string, Map<string, number>][] = [];
+        for (const p of this.openFiles.keys()) {
+            const counts = this.perFile.get(p);
+            if (counts) openCounts.push([p, counts]);
+            this.openFiles.set(p, false); // from this build only if its list holds the file
+        }
         this.perFile.clear();
         this.totals.clear();
         this.fileMtimes.clear();
+        for (const [p, counts] of openCounts) this.setFileCounts(p, counts);
 
         const diskCache = this.loadDiskCache(projectFiles);
         const freshEntries: Record<string, RefIndexDiskEntry> = {};
@@ -269,23 +295,30 @@ export class ReferenceCountIndex {
                 let mtimeMs: number | undefined;
                 try { mtimeMs = (await fs.promises.stat(filePath)).mtimeMs; } catch { return; }
 
+                // The disk copy's counts: reused when the file's date is the cached one, else scanned.
+                let counts: Map<string, number>;
                 const cached = diskCache?.files[filePath];
                 if (cached && cached.mtimeMs === mtimeMs) {
                     reusedFromDisk++;
                     freshEntries[filePath] = cached;
-                    this.setFileCounts(filePath, new Map(Object.entries(cached.counts)));
-                    this.fileMtimes.set(filePath, mtimeMs);
+                    counts = new Map(Object.entries(cached.counts));
+                } else {
+                    try {
+                        const content = await readSourceTextAsync(filePath);
+                        counts = ReferenceCountIndex.scanContent(content);
+                        scanned++;
+                        freshEntries[filePath] = { mtimeMs, counts: Object.fromEntries(counts) };
+                    } catch { return; /* unreadable — skip */ }
+                }
+                // #938: they go to the cache for the next start either way. For a file the
+                // editor has open (asked here, after the disk was read: an edit may have
+                // arrived meanwhile) the index keeps the counts of the editor's text.
+                if (this.openFiles.has(filePath)) {
+                    this.openFiles.set(filePath, true);
                     return;
                 }
-
-                try {
-                    const content = await readSourceTextAsync(filePath);
-                    const counts = ReferenceCountIndex.scanContent(content);
-                    scanned++;
-                    freshEntries[filePath] = { mtimeMs, counts: Object.fromEntries(counts) };
-                    this.setFileCounts(filePath, counts);
-                    this.fileMtimes.set(filePath, mtimeMs);
-                } catch { /* unreadable — skip */ }
+                this.setFileCounts(filePath, counts);
+                this.fileMtimes.set(filePath, mtimeMs);
             }));
             // Yield between batches so this never competes with interactive work.
             await new Promise<void>(resolve => setImmediate(resolve));
@@ -310,12 +343,37 @@ export class ReferenceCountIndex {
         });
     }
 
-    /** Re-scan one file's content (live buffer) and adjust totals incrementally. */
+    /**
+     * The editor's text of an open file: scanned, the totals adjusted by the difference, and
+     * the file marked open (#938). Recorded before the index is built too: a document open
+     * at startup, with or without unsaved text, would otherwise be read from disk by the build.
+     */
     public updateFile(fsPathOrUri: string, content: string): void {
-        if (!this._built && !this._building) return; // nothing to keep in sync yet
         const p = this.toIndexPath(fsPathOrUri);
+        // Counts already here for a file not yet open can only have come from a build.
+        if (!this.openFiles.has(p)) this.openFiles.set(p, this.perFile.has(p));
         this.setFileCounts(p, ReferenceCountIndex.scanContent(content));
-        this.verifiedAt.set(p, Date.now()); // live buffer is the authoritative content
+    }
+
+    /**
+     * #938 — the editor closed the file: whatever it held and did not save is gone, and the
+     * disk copy is what a search reads again. The date the counts were read at is forgotten,
+     * so the file is not skipped on them (mayContain answers true for a file with no date)
+     * and the next freshness pass reads the disk copy. A file the index knows only from the
+     * editor is forgotten whole, as it was before it was opened. Nothing is read here. A
+     * file that was never marked open is left as it is.
+     */
+    public closeFile(fsPathOrUri: string): void {
+        const p = this.toIndexPath(fsPathOrUri);
+        const fromBuild = this.openFiles.get(p);
+        if (fromBuild === undefined) return;
+        this.openFiles.delete(p);
+        this.fileMtimes.delete(p);
+        this.verifiedAt.delete(p);
+        if (!fromBuild) {
+            this.setFileCounts(p, new Map());
+            this.perFile.delete(p);
+        }
     }
 
     /** Accepts a file:/// URI (incl. %3A drive-colon encodings) or an fs path. */
@@ -332,6 +390,7 @@ export class ReferenceCountIndex {
         this.totals.clear();
         this.fileMtimes.clear();
         this.verifiedAt.clear();
+        this.openFiles.clear();
         this._built = false;
         this._building = false;
         this._lastBuildStats = undefined;
