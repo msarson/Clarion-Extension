@@ -1522,17 +1522,11 @@ export class DefinitionProvider {
             if (!resolvedPath) continue;
 
             const uri = `file:///${resolvedPath.replace(/\\/g, '/')}`;
-            let incTokens = this.tokenCache.getTokensByUri(uri);
-            if (!incTokens || incTokens.length === 0) {
-                try {
-                    const { TextDocument: TD } = await import('vscode-languageserver-textdocument');
-                    const incContent = readSourceText(resolvedPath);
-                    const incDoc = TD.create(uri, 'clarion', 1, incContent);
-                    incTokens = this.tokenCache.getTokens(incDoc);
-                } catch { incTokens = null; }
-            }
+            // #937: the editor's tokens when the file is open there, else the closed-file
+            // cache's; a closed file is not registered as open.
+            const incTokens = this.tokenCache.getTokensForClosedFile(uri, true);
 
-            if (incTokens && incTokens.length > 0) {
+            if (incTokens.length > 0) {
                 const labelToken = TokenHelper.findTypeDeclarationLabel(incTokens, typeName);
                 if (labelToken) {
                     logger.info(`Found type "${typeName}" in ${resolvedPath}:${labelToken.line}`);

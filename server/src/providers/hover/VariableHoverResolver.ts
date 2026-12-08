@@ -687,7 +687,6 @@ export class VariableHoverResolver {
         if (!equatesPath || !fs.existsSync(equatesPath)) return null;
 
         try {
-            const content = readSourceText(equatesPath);
             const uri = `file:///${equatesPath.replace(/\\/g, '/')}`;
             let doc: TextDocument;
             let equatesTokens: Token[];
@@ -698,7 +697,9 @@ export class VariableHoverResolver {
                 doc = cached.document;
                 equatesTokens = cached.tokens;
             } else {
-                doc = TextDocument.create(uri, 'clarion', 1, content);
+                // #937: a closed-file document, so the file is not registered as open.
+                doc = this.tokenCache.closedFileDocumentFor(uri)
+                    ?? this.tokenCache.closedFileDocument(uri, readSourceText(equatesPath));
                 equatesTokens = this.getTokens(doc);
             }
 

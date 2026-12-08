@@ -719,15 +719,17 @@ export class SignatureHelpProvider {
         if (!programPath) return null;
 
         const uri = 'file:///' + programPath.replace(/\\/g, '/');
+        // #937: a closed-file document either way: the program is not registered as open, and
+        // one open in the editor is read as the editor holds it.
         const cached = this.tokenCache.getDocumentText(uri) ?? this.tokenCache.getDocumentText(uri.toLowerCase());
         if (cached !== null) {
-            return TextDocument.create(uri, 'clarion', 1, cached);
+            return this.tokenCache.closedFileDocument(uri, cached);
         }
 
         try {
             if (!fs.existsSync(programPath)) return null;
-            const content = readSourceText(programPath);
-            return TextDocument.create(uri, 'clarion', 1, content);
+            return this.tokenCache.closedFileDocumentFor(uri)
+                ?? this.tokenCache.closedFileDocument(uri, readSourceText(programPath));
         } catch {
             return null;
         }

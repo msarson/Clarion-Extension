@@ -277,13 +277,17 @@ export class IncludeVerifier {
         // The includers themselves — own chain, shim-resolved MEMBER parent, companions.
         for (const includer of includers.slice(0, IncludeVerifier.MAX_INCLUDER_HOSTS)) {
             const includerPath = includer.replace(/\//g, '\\');
-            let contents: string;
-            try {
-                contents = await readSourceTextAsync(includerPath);
-            } catch {
-                continue;
+            // #937: a closed-file document: the includer is not registered as open, and one
+            // open in the editor is read as the editor holds it.
+            const includerUri = pathToCanonicalUri(includerPath);
+            let includerDoc = this.tokenCache.closedFileDocumentFor(includerUri);
+            if (!includerDoc) {
+                try {
+                    includerDoc = this.tokenCache.closedFileDocument(includerUri, await readSourceTextAsync(includerPath));
+                } catch {
+                    continue;
+                }
             }
-            const includerDoc = TextDocument.create(pathToCanonicalUri(includerPath), 'clarion', 1, contents);
             if (await this.isClassIncluded(classFileName, includerDoc, depth + 1)) return true;
         }
         return false;
@@ -849,15 +853,13 @@ export class IncludeVerifier {
             }
 
             // Read and create document
+            // #937: a closed-file document: the parent is not registered as open, and one open
+            // in the editor is read as the editor holds it.
             const t0 = Date.now();
-            const parentContents = await readSourceTextAsync(resolvedPath);
-            logger.debug(`⏱️ [IV] readFile "${path.basename(resolvedPath)}" took ${Date.now() - t0}ms (${parentContents.length} chars)`);
-            const parentDoc = TextDocument.create(
-                pathToCanonicalUri(resolvedPath),
-                'clarion',
-                1,
-                parentContents
-            );
+            const parentUri = pathToCanonicalUri(resolvedPath);
+            const parentDoc = this.tokenCache.closedFileDocumentFor(parentUri)
+                ?? this.tokenCache.closedFileDocument(parentUri, await readSourceTextAsync(resolvedPath));
+            logger.debug(`⏱️ [IV] readFile "${path.basename(resolvedPath)}" took ${Date.now() - t0}ms (${parentDoc.getText().length} chars)`);
 
             // Check for empty member (has MEMBER or CODE keyword)
             const t1 = Date.now();

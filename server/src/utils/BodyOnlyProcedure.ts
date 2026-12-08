@@ -18,7 +18,6 @@ import { Token, TokenType } from '../ClarionTokenizer';
 import { TokenCache } from '../TokenCache';
 import { DefinitionProvider } from '../providers/DefinitionProvider';
 import { StructureDeclarationIndexer } from './StructureDeclarationIndexer';
-import { readSourceText } from './SourceText';
 
 /** The body token of the procedure named `nameLower`: a column-0 procedure line that has its CODE. */
 function bodyToken(tokens: Token[], nameLower: string, line?: number): Token | undefined {
@@ -37,7 +36,7 @@ function tokensOf(uri: string, document: TextDocument): Token[] | null {
     try {
         const filePath = decodeURIComponent(uri.replace(/^file:\/\/\/?/i, '')).replace(/\//g, '\\');
         if (!fs.existsSync(filePath)) return null;
-        return cache.getTokens(TextDocument.create(uri, 'clarion', 1, readSourceText(filePath)));
+        return cache.getTokensForClosedFile(uri, true); // #937: not registered as open
     } catch {
         return null;
     }

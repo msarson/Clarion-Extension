@@ -151,8 +151,9 @@ export class ProcedureHoverResolver {
                 // Load the INCLUDE file and its tokens
                 try {
                     const decodedPath = decodeURIComponent(mapDeclUri.replace('file:///', ''));
-                    const includeContent = readSourceText(decodedPath);
-                    const includeDoc = TextDocument.create(mapDeclUri, 'clarion', 1, includeContent);
+                    // #937: a closed-file document, so the file is not registered as open.
+                    const includeDoc = this.tokenCache.closedFileDocumentFor(mapDeclUri)
+                        ?? this.tokenCache.closedFileDocument(mapDeclUri, readSourceText(decodedPath));
                     const includeTokens = this.tokenCache.getTokens(includeDoc);
 
                     // #881 — the declaration found may be the first of several overloads.

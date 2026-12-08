@@ -1060,15 +1060,10 @@ export class HoverProvider {
             const ifaceInfo = infos.find(d => d.structureType === 'INTERFACE');
             if (ifaceInfo) {
                 const uri = `file:///${ifaceInfo.filePath.replace(/\\/g, '/')}`;
-                let incTokens = this.tokenCache.getTokensByUri(uri);
-                if (!incTokens) {
-                    try {
-                        const incContent = readSourceText(ifaceInfo.filePath);
-                        const incDoc = TextDocument.create(uri, 'clarion', 1, incContent);
-                        incTokens = this.tokenCache.getTokens(incDoc);
-                    } catch { /* fall through */ }
-                }
-                const iface = incTokens?.find(t =>
+                // #937: the editor's tokens when the file is open there, else the closed-file
+                // cache's; a closed file is not registered as open.
+                const incTokens = this.tokenCache.getTokensForClosedFile(uri, true);
+                const iface = incTokens.find(t =>
                     t.type === TokenType.Structure &&
                     t.subType === TokenType.Interface &&
                     t.label?.toLowerCase() === ifaceName.toLowerCase()
@@ -1116,14 +1111,7 @@ export class HoverProvider {
             if (!resolvedPath) continue;
 
             const uri = `file:///${resolvedPath.replace(/\\/g, '/')}`;
-            let incTokens = this.tokenCache.getTokensByUri(uri);
-            if (!incTokens) {
-                try {
-                    const incContent = readSourceText(resolvedPath);
-                    const incDoc = TextDocument.create(uri, 'clarion', 1, incContent);
-                    incTokens = this.tokenCache.getTokens(incDoc);
-                } catch { continue; }
-            }
+            const incTokens = this.tokenCache.getTokensForClosedFile(uri, true); // #937
 
             const iface = incTokens.find(t =>
                 t.type === TokenType.Structure &&

@@ -3,6 +3,7 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import { TextDocument } from 'vscode-languageserver-textdocument';
+import { TokenCache } from '../TokenCache';
 import { IncludeVerifier } from '../utils/IncludeVerifier';
 import { SolutionManager } from '../solution/solutionManager';
 
@@ -96,20 +97,21 @@ suite('IncludeVerifier — MEMBER parent doc memoization (#366)', () => {
         return TextDocument.create(fileUri(p), 'clarion', 1, fs.readFileSync(p, 'utf-8'));
     };
 
-    // Count disk reads of the parent file specifically, around a body of work.
+    // Count how often the parent file's document is asked for, around a body of work. #937:
+    // the parent is read through the closed-file cache, which reads an unchanged file once
+    // whatever the memo does, so a count of file reads no longer shows the memo.
     const withParentReadCounter = async (fn: () => Promise<void>): Promise<number> => {
-        const parentPath = path.join(tmpRoot, 'parent.clw').toLowerCase();
-        const realReadFile = fs.promises.readFile;
+        const cache = TokenCache.getInstance() as unknown as { closedFileDocumentFor: (uri: string) => TextDocument | null };
+        const real = cache.closedFileDocumentFor;
         let reads = 0;
-        (fs.promises as unknown as { readFile: unknown }).readFile =
-            ((p: unknown, ...rest: unknown[]) => {
-                if (typeof p === 'string' && p.toLowerCase() === parentPath) reads++;
-                return (realReadFile as (...a: unknown[]) => unknown)(p, ...rest);
-            });
+        cache.closedFileDocumentFor = function (this: unknown, uri: string) {
+            if (decodeURIComponent(uri).toLowerCase().endsWith('/parent.clw')) reads++;
+            return real.call(this, uri);
+        };
         try {
             await fn();
         } finally {
-            (fs.promises as unknown as { readFile: unknown }).readFile = realReadFile;
+            cache.closedFileDocumentFor = real;
         }
         return reads;
     };

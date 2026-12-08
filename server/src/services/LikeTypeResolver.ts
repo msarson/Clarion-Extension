@@ -8,7 +8,6 @@ import { getCrossFileEpoch } from '../utils/crossFileEpoch';
 import { pathToCanonicalUri } from '../utils/UriUtils';
 import { StructureDeclarationIndexer } from '../utils/StructureDeclarationIndexer';
 import { MemberLocatorService } from './MemberLocatorService';
-import { readSourceText } from '../utils/SourceText'; // #879
 
 /** `LIKE(name)` as written, and the definition it takes when that resolves. */
 export interface LikeResolution {
@@ -149,11 +148,13 @@ export class LikeTypeResolver {
      * (a generated program file is large; tokenizing it on every hover cost ~180ms warm).
      */
     private load(uri: string): TextDocument | undefined {
+        // #937: a closed-file document either way, so a further hop that asks for its tokens
+        // does not register the file as open.
         const text = this.tokenCache.getDocumentTextByUriCaseInsensitive(uri);
-        if (text !== undefined && text !== null) return TextDocument.create(uri, 'clarion', 1, text);
+        if (text !== undefined && text !== null) return this.tokenCache.closedFileDocument(uri, text);
         try {
             const fsPath = decodeURIComponent(uri.replace(/^file:\/\/\//i, '')).replace(/\//g, '\\');
-            return TextDocument.create(uri, 'clarion', 1, readSourceText(fsPath));
+            return this.tokenCache.closedFileDocument(uri, this.tokenCache.diskText(fsPath));
         } catch {
             return undefined;
         }

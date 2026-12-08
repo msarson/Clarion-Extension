@@ -51,6 +51,7 @@ All notable changes to the Clarion Extension are documented here.
 - **A file closed and opened again without an edit gets its diagnostics.** They stayed empty until the first edit. [#938](https://github.com/msarson/Clarion-Extension/issues/938)
 - **The discarded return value warning no longer depends on which files were looked at first.** A call to a procedure declared in the program's MAP, or in a file that MAP includes, was warned only after a hover, a Go to Definition or an earlier check had read the declaring file. It is now warned as soon as the file is checked. [#937](https://github.com/msarson/Clarion-Extension/issues/937)
 - **The VIEW field check no longer reads a FILE from an INCLUDE that does not compile.** With the program file closed, a FILE declared in an INCLUDE inside an OMIT or COMPILE block that is left out was used to judge a VIEW's fields, so a valid field could be reported as missing. [#937](https://github.com/msarson/Clarion-Extension/issues/937)
+- **The missing include check reads an open program file as the editor holds it.** When the program a module belongs to, or the module that includes a file, is open with unsaved changes, the check now reads those changes instead of the saved file. [#937](https://github.com/msarson/Clarion-Extension/issues/937)
 
 #### Editing
 
@@ -64,6 +65,7 @@ All notable changes to the Clarion Extension are documented here.
 - **Find All References on an interface method or an `IMPLEMENTS` name is much faster in a large solution.** The search now reads only the files that mention the name, instead of every source file in the solution. Results are unchanged. [#934](https://github.com/msarson/Clarion-Extension/issues/934)
 - **Find All References no longer keeps the files it checks as if they were open in the editor.** Files that are not open are read through the bounded, date-checked cache instead, so memory grows far less with each wide search. Results are unchanged. [#935](https://github.com/msarson/Clarion-Extension/issues/935)
 - **Find All References and Rename on a class member are about twice as fast in a large solution.** In each file that is not open, the search now reads only the declarations and the lines that mention the name. Results are unchanged. [#936](https://github.com/msarson/Clarion-Extension/issues/936)
+- **Memory no longer grows with each hover or Go to Definition into a file that is not open.** Those files were kept as if they were open in the editor, for as long as the session ran. They are now read through the bounded, date-checked cache, so a change to one on disk is also seen. [#937](https://github.com/msarson/Clarion-Extension/issues/937)
 
 ---
 
