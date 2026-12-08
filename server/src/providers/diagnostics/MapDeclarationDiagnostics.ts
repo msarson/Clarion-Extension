@@ -180,13 +180,12 @@ export async function validateMissingMapDeclarations(
             if (!incPath) continue;
             try {
                 const incUri = pathToCanonicalUri(incPath);
-                // #117 B1: shared cache-first/disk-fallback content load. Downstream
-                // unchanged — TextDocument + cached async getTokens. undefined => skip
-                // this include (matches the prior readFileSync-throws -> catch path).
-                const incContent = CrossFileResolver.loadExternalFileContent(tokenCache, incUri, incPath, getOpenDocumentContent);
-                if (incContent === undefined) continue;
-                const incDoc = TextDocument.create(incUri, 'clarion', 1, incContent);
-                const incTokens = await tokenCache.getTokens(incDoc);
+                // #941: the shared token loader. Text the editor holds is tokenized under
+                // the file's uri, since that file is open; a file read from disk is read
+                // through the closed-file cache and is not registered. undefined => skip
+                // this include.
+                const incTokens = CrossFileResolver.loadExternalFileTokens(tokenCache, incUri, incPath, getOpenDocumentContent)?.tokens;
+                if (!incTokens) continue;
 
                 // Only accept procedures inside MODULE('thisfile.clw') blocks
                 for (const t of incTokens) {
