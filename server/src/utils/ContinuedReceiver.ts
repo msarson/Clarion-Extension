@@ -40,16 +40,16 @@ function beforeContinuation(text: string): string {
  * The text a member's receiver is read from: what stands before the dot at `dotIndex` of line
  * `line`. When that is blank and the line continues the one above, the text the statement
  * holds before the dot on the lines above (`SELF`, or `SELF.Inner` for a chain written over
- * three lines), joined as it would read on one line. A line holding only `|` is passed over,
- * and so is a blank one, which does not end a continued statement. Otherwise the line's own
- * text, blank or not.
+ * three lines), joined as it would read on one line. A line holding only `|` is passed over.
+ * An empty line, or one of spaces, ends the statement (both compilers refuse a member after
+ * one), so the search stops there. Otherwise the line's own text, blank or not.
  */
 export function textBeforeDot(lineAt: LineReader, line: number, dotIndex: number): string {
     const own = (lineAt(line) ?? '').substring(0, dotIndex);
     if (own.trim() !== '') return own;
     for (let k = line - 1; k >= 0; k--) {
         const above = lineAt(k) ?? '';
-        if (above.trim() === '') continue;
+        // An empty line ends the statement too: it ends in no continuation.
         if (!ClarionTokenizer.endsWithContinuation(above)) return own;
         const code = beforeContinuation(above);
         if (code.trim() === '') continue;

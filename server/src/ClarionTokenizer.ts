@@ -922,8 +922,9 @@ export class ClarionTokenizer {
 
             // #940 — `SELF |` / `.Total`: a continuation line that starts with a dot directly before
             // a name is a member of what the line above ends with. No token stands for that
-            // dot, so the name's token carries the fact.
-            if (continuesStatement) {
+            // dot, so the name's token carries the fact. The line directly above must end in the
+            // continuation: an empty line in between ends the statement for the compiler.
+            if (continuesStatement && lineNumber > 0 && ClarionTokenizer.endsWithContinuation(lines[lineNumber - 1])) {
                 let dot = 0;
                 while (dot < line.length && (line[dot] === ' ' || line[dot] === '\t')) dot++;
                 if (line[dot] === '.') {

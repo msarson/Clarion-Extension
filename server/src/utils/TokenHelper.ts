@@ -6,6 +6,7 @@ import { ScopeResolver } from '../scope/ScopeResolver';
 import { ScopeKind, ScopeNode } from '../scope/ScopeTypes';
 import { tokensOnLine } from './TokenLineIndex';
 import { memberHeaderToken } from './TokenIndexes';
+import { documentLines, isContinuedMemberDot } from './ContinuedReceiver';
 
 /**
  * Shared utility for token and scope navigation
@@ -452,9 +453,10 @@ export class TokenHelper {
             // Don't include the dot or field name
         }
         // Check for dot BEFORE current word (e.g., cursor on "MyVar" in "MyGroup.MyVar")
-        // #940: a dot that opens the line (`SELF |` / `.Total`) has its receiver on the line above;
-        // the word is the member alone, and the callers read the receiver (ContinuedReceiver).
-        else if (wordStart > 0 && line.charAt(wordStart - 1) === '.' && line.substring(0, wordStart - 1).trim() !== '') {
+        // #940: a dot that opens a continuation line (`SELF |` / `.Total`) has its receiver on the
+        // line above; the word is the member alone, and the callers read the receiver
+        // (ContinuedReceiver).
+        else if (wordStart > 0 && line.charAt(wordStart - 1) === '.' && !isContinuedMemberDot(documentLines(document), position.line, wordStart - 1)) {
             // Cursor is on the field part, include the structure name
             // Walk backwards to include "MyGroup."
             start = wordStart - 1; // Include the dot
