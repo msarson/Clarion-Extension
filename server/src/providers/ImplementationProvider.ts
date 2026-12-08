@@ -33,6 +33,7 @@ import { findBodyOnlyProcedure } from '../utils/BodyOnlyProcedure';
 import { CrossFileCache } from './hover/CrossFileCache';
 import { countParametersInCall } from '../utils/ClassMemberScan';
 import { ChainedPropertyResolver } from '../utils/ChainedPropertyResolver';
+import { documentLines, isContinuedMemberDot, textBeforeDot } from '../utils/ContinuedReceiver';
 import { getLocalMapScope } from '../utils/LocalMapScopeHelper';
 import { MemberLocatorService } from '../services/MemberLocatorService';
 import { DottedAccessResolver } from '../services/DottedAccessResolver';
@@ -509,14 +510,18 @@ export class ImplementationProvider {
         // in turn - and so each carried its own copy of the fixes #627, #642, #643, #645 and #650.
         {
             const dotBeforeIndex = line.lastIndexOf('.', position.character - 1);
-            if (dotBeforeIndex > 0 && !/\s/.test(line.charAt(dotBeforeIndex + 1))) {
+            // #940: a dot that opens a continuation line (`SELF |` / `.Total`), column 0 included,
+            // has its receiver on the line above.
+            const lineReader = documentLines(document);
+            const continuedDot = dotBeforeIndex >= 0 && isContinuedMemberDot(lineReader, position.line, dotBeforeIndex);
+            if ((dotBeforeIndex > 0 || continuedDot) && !/\s/.test(line.charAt(dotBeforeIndex + 1))) {
                 const afterDot = line.substring(dotBeforeIndex + 1);
                 const memberMatch = afterDot.match(/^([\w:]+)/);
                 // #639: only the member name itself - the receiver, SELF / PARENT or an argument is
                 // another word, with no implementation of this member.
                 if (memberMatch && this.isCursorOnMemberAfterDot(line, dotBeforeIndex, memberMatch[1], position)) {
                     const memberName = memberMatch[1];
-                    const beforeDot = ChainedPropertyResolver.extractChain(line.substring(0, dotBeforeIndex).trim());
+                    const beforeDot = ChainedPropertyResolver.extractChain(textBeforeDot(lineReader, position.line, dotBeforeIndex).trim());
                     const receiver = beforeDot.includes('.') ? beforeDot.trim() : beforeDot.match(/([\w:]+)\s*$/)?.[1];
                     const hasParens = /^\s*\(/.test(afterDot.substring(memberName.length));
                     const paramCount = hasParens ? countParametersInCall(line, memberName) : undefined;

@@ -433,6 +433,7 @@ export class ClarionTokenizer {
 
             let position = 0;
             tokensOnCurrentLine = 0; // Reset for new line
+            const firstTokenOfLine = this.tokens.length; // #940
             
             // 🚀 PERFORMANCE: Only expand tabs if line contains tabs
             let column = 0;
@@ -915,6 +916,22 @@ export class ClarionTokenizer {
                     } else {
                         position++;
                         column++;
+                    }
+                }
+            }
+
+            // #940 — `SELF |` / `.Total`: a continuation line that starts with a dot directly before
+            // a name is a member of what the line above ends with. No token stands for that
+            // dot, so the name's token carries the fact.
+            if (continuesStatement) {
+                let dot = 0;
+                while (dot < line.length && (line[dot] === ' ' || line[dot] === '\t')) dot++;
+                if (line[dot] === '.') {
+                    for (let t = firstTokenOfLine; t < this.tokens.length; t++) {
+                        const first = this.tokens[t];
+                        if (first.start !== dot + 1) continue;
+                        if (/^[A-Za-z_]/.test(first.value)) first.afterContinuedDot = true;
+                        break;
                     }
                 }
             }

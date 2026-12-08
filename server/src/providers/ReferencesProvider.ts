@@ -23,6 +23,7 @@ interface DllProjectLike {
 }
 import { TokenHelper } from '../utils/TokenHelper';
 import { ChainedPropertyResolver, ChainedMemberInfo } from '../utils/ChainedPropertyResolver';
+import { documentLines, textBeforeDot as receiverTextBeforeDot } from '../utils/ContinuedReceiver';
 import { countParametersInCall, countParametersInDeclaration, getDeclarationLineText } from '../utils/ClassMemberScan';
 import { MemberLocatorService } from '../services/MemberLocatorService';
 import { DottedAccessResolver } from '../services/DottedAccessResolver';
@@ -348,10 +349,8 @@ export class ReferencesProvider {
                 end: { line: position.line, character: wordRange.start.character }
             });
             if (charBefore === '.') {
-                const textBeforeDot = document.getText({
-                    start: { line: position.line, character: 0 },
-                    end: { line: position.line, character: wordRange.start.character - 1 }
-                });
+                // #940: for a member that opens a continuation line, what the line above ends with.
+                const textBeforeDot = receiverTextBeforeDot(documentLines(document), position.line, wordRange.start.character - 1);
                 // Match SELF/PARENT anchor with optional intermediate segments
                 const anchorMatch = textBeforeDot.match(/\b(SELF|PARENT)(?:\.[A-Za-z0-9_:]+)*$/i);
                 if (anchorMatch) {
@@ -2595,7 +2594,7 @@ export class ReferencesProvider {
                     // Code only: the name sits in an access token, not a comment or a string.
                     const covering = tokensOn(line).find(t => t.start <= memberStart && memberStart < t.start + t.value.length);
                     if (!covering || covering.type === TokenType.Comment || covering.type === TokenType.String) continue;
-                    const receiver = ReferencesProvider.fieldAccessReceiver(lineText, m.index);
+                    const receiver = ReferencesProvider.fieldAccessReceiver(lines, line, m.index);
                     if (!receiver) continue;
                     const lastSegment = receiver.substring(receiver.lastIndexOf('.') + 1).toLowerCase();
                     if (structureLabel && lastSegment !== structureLabel) continue;
@@ -2613,13 +2612,14 @@ export class ReferencesProvider {
     }
 
     /**
-     * #846 — the receiver of a `.Field` access whose dot is at `dotIndex` of `lineText` (`SELF.Grp`
+     * #846 — the receiver of a `.Field` access whose dot is at `dotIndex` of line `line` (`SELF.Grp`
      * in `SELF.Grp.Field`), a subscript being no part of it (`SELF.Arr[1].Hits`). Undefined when
-     * what precedes the dot is not a plain dotted name.
+     * what precedes the dot is not a plain dotted name. #940: for a dot that opens a continuation
+     * line, what precedes it is on the lines above.
      */
-    private static fieldAccessReceiver(lineText: string, dotIndex: number): string | undefined {
+    private static fieldAccessReceiver(lines: string[], line: number, dotIndex: number): string | undefined {
         const receiver = ChainedPropertyResolver.extractChain(
-            lineText.substring(0, dotIndex).replace(/\[[^\][]*\]/g, ''));
+            receiverTextBeforeDot(n => lines[n], line, dotIndex).replace(/\[[^\][]*\]/g, ''));
         return /^[A-Za-z_][\w:]*(\.[A-Za-z_][\w:]*)*$/.test(receiver) ? receiver : undefined;
     }
 
@@ -2701,7 +2701,7 @@ export class ReferencesProvider {
             const dotIndex = loc.range.start.character - 1;
             const lineText = ctx?.lines[line] ?? '';
             const receiver = ctx && dotIndex >= 0 && lineText[dotIndex] === '.'
-                ? ReferencesProvider.fieldAccessReceiver(lineText, dotIndex)
+                ? ReferencesProvider.fieldAccessReceiver(ctx.lines, line, dotIndex)
                 : undefined;
             if (!ctx || !receiver) {
                 kept.push(loc);
@@ -2990,9 +2990,71 @@ export class ReferencesProvider {
             return textLines?.[line] ?? '';
         };
 
+        /**
+         * #940 — what a member written at the start of a continuation line hangs off
+         * (`SELF |` / `.Total`): the chain that ends the line above, read from its tokens. The
+         * tokenizer marks such a member (afterContinuedDot), since no token stands for its dot.
+         * A chain the tokenizer split is put together again as the one-line branches below do,
+         * from tokens one character (the dot) apart, and a line above that is itself such a
+         * member (`.Inner |`) is followed upwards. Undefined when the line above does not end in
+         * a plain name: a subscript, a call's parenthesis.
+         */
+        const continuedReceiverOf = (index: number): string | undefined => {
+            let j = index - 1;
+            if (j < 0 || tokens[j].type !== TokenType.LineContinuation || tokens[j].line >= tokens[index].line) return undefined;
+            while (j >= 0 && tokens[j].type === TokenType.LineContinuation) j--; // a line holding only `|`
+            if (j < 0) return undefined;
+            const last = tokens[j];
+            let text: string;
+            if (last.type === TokenType.StructurePrefix) text = resolvePrefixedName(tokens, j).name;
+            else if (last.type === TokenType.StructureField || last.type === TokenType.Variable || /^(self|parent)$/i.test(last.value)) text = last.value;
+            else return undefined;
+            let first = j;
+            while (first > 0) {
+                const before = tokens[first - 1];
+                if (before.type !== TokenType.StructureField || before.line !== tokens[first].line ||
+                    before.start + before.value.length + 1 !== tokens[first].start) break;
+                text = before.value + '.' + text;
+                first--;
+            }
+            if (!tokens[first].afterContinuedDot) return text;
+            const outer = continuedReceiverOf(first);
+            return outer === undefined ? undefined : outer + '.' + text;
+        };
+
         for (let i = 0; i < tokens.length; i++) {
             const token = tokens[i];
             if (token.type === TokenType.Comment || token.type === TokenType.String) continue;
+
+            // #940 — a member at the start of a continuation line, after the dot. Its receiver is
+            // on the line above; from there it is judged as the same access on one line is below.
+            if (token.afterContinuedDot) {
+                const segments = token.value.split('.');
+                const isLast = segments[segments.length - 1].toLowerCase() === memberLower;
+                if (!isLast && segments[0].toLowerCase() !== memberLower) continue;
+                const outer = continuedReceiverOf(i);
+                if (outer === undefined) continue;
+                // `.Total`, `.Inner.Amount` (the member last) or `.Inner.Amount` (the member first).
+                const receiver = isLast ? [outer, ...segments.slice(0, -1)].join('.') : outer;
+                const receiverLower = receiver.toLowerCase();
+                const start = isLast ? token.start + token.value.lastIndexOf('.') + 1 : token.start;
+                const location = Location.create(fileUri, Range.create(token.line, start, token.line, start + memberName.length));
+                if (!isCompatibleCallSite(i)) continue;
+                if (receiverLower === 'self' || receiverLower === 'parent') {
+                    if (!isInTargetClass(token.line)) continue;
+                    // PARENT.Member in the target class's own method is the parent's member.
+                    if (receiverLower === 'parent' && classLower) {
+                        const scope = methodScopes.find(s => token.line >= s.startLine && token.line <= s.endLine);
+                        if (scope && scope.classLower === classLower) continue;
+                    }
+                    locations.push(location);
+                } else if (/^(self|parent)\./.test(receiverLower)) {
+                    if (!chainPrefixLower || receiverLower === chainPrefixLower) addChainHit(location, receiver);
+                } else if (!receiver.includes('.') && (classLower || chainPrefixLower)) {
+                    if (isTargetVariableReceiver(receiverLower, token.line)) locations.push(location);
+                }
+                continue;
+            }
 
             if (token.type === TokenType.StructureField) {
                 const parts = token.value.split('.');
@@ -5672,7 +5734,7 @@ export class ReferencesProvider {
             const dotIndex = loc.range.start.character - 1;
             const lineText = lines[line] ?? '';
             const receiver = dotIndex >= 0 && lineText[dotIndex] === '.'
-                ? ReferencesProvider.fieldAccessReceiver(lineText, dotIndex)
+                ? ReferencesProvider.fieldAccessReceiver(lines, line, dotIndex)
                 : undefined;
             if (receiver) {
                 const verdict = await verdictOf(receiver, line);
@@ -5705,7 +5767,7 @@ export class ReferencesProvider {
                 // Code only: the name sits in an access token, not a comment or a string.
                 const covering = tokensOn(line).find(t => t.start <= memberStart && memberStart < t.start + t.value.length);
                 if (!covering || covering.type === TokenType.Comment || covering.type === TokenType.String) continue;
-                const receiver = ReferencesProvider.fieldAccessReceiver(lineText, m.index);
+                const receiver = ReferencesProvider.fieldAccessReceiver(lines, line, m.index);
                 if (!receiver) continue;
                 if (!names.has(receiver.substring(receiver.lastIndexOf('.') + 1).toLowerCase())) continue;
                 const verdict = await verdictOf(receiver, line);

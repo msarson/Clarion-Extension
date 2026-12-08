@@ -138,6 +138,10 @@ export interface Token {
     localVariablesAnalyzed?: boolean;  // 🚀 PERF: Track if procedure's local variables were already analyzed
     isSingleLineWithContinuation?: boolean; // ✅ True if structure is single-line but spans multiple lines due to |
     inlineTerminator?: boolean; // #578 — this END/period closes a structure that opened on the same logical line
+    /** #940 — the first token of a `|` continuation line that starts with a dot directly before
+     * it (`SELF |` / `.Total`): a member of what the line above ends with. No token stands for
+     * that dot, and the search for a member reads tokens, not text. */
+    afterContinuedDot?: boolean;
     sourceFile?: string;      // ✅ File this token came from (if from INCLUDE)
     sourceContext?: {         // ✅ Context when token is from an INCLUDE file
         isFromInclude: boolean;

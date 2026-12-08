@@ -47,6 +47,7 @@ All notable changes to the Clarion Extension are documented here.
 - **Go to Definition follows a declaration that has moved.** The place found for a word was kept until a file change was reported, so after an unsaved edit in the declaring file, or a change to it on disk that nothing reported, the old line was opened. [#945](https://github.com/msarson/Clarion-Extension/issues/945)
 - **Find All References on an interface method leaves out a method of the same name in another interface.** The list held every method spelled like it, whichever interface declared it, and a call through a reference to another interface when a variable of the same name referred to this one elsewhere in the file. [#939](https://github.com/msarson/Clarion-Extension/issues/939)
 - **Find All References on an interface method or an `IMPLEMENTS` name finds what is declared in another file.** A call such as `SELF.Member.Method`, where the member is declared `&Interface` in the class's include file, or a call through a global reference, is now listed; so is a class that implements the interface in an include file reached only through the redirection file. [#939](https://github.com/msarson/Clarion-Extension/issues/939)
+- **A member written on a continuation line after the dot is recognised.** With `SELF |` on one line and `.Member` on the next, hover, Go to Definition and Go to Implementation answered nothing on the member, and Find All References and Rename passed it over. [#940](https://github.com/msarson/Clarion-Extension/issues/940)
 
 #### Diagnostics
 

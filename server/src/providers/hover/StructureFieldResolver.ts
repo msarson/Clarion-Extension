@@ -8,6 +8,7 @@ import { HoverFormatter, typeLabel } from './HoverFormatter';
 import { MethodHoverResolver } from './MethodHoverResolver';
 import { VariableHoverResolver } from './VariableHoverResolver';
 import { ChainedPropertyResolver } from '../../utils/ChainedPropertyResolver';
+import { documentLines, isContinuedMemberDot, textBeforeDot } from '../../utils/ContinuedReceiver';
 import { MemberLocatorService } from '../../services/MemberLocatorService';
 import { DottedAccessResolver } from '../../services/DottedAccessResolver';
 import { MethodOverloadResolver } from '../../utils/MethodOverloadResolver';
@@ -102,7 +103,10 @@ export class StructureFieldResolver {
         const dotBeforeIndex = line.lastIndexOf('.', position.character - 1);
         logger.info(`resolveFieldAccess: word="${word}", position.character=${position.character}, dotBeforeIndex=${dotBeforeIndex}`);
         
-        if (dotBeforeIndex <= 0) {
+        // #940: a dot that opens a continuation line (`SELF |` / `.Total`), column 0 included, has
+        // its receiver on the line above.
+        const lineReader = documentLines(document);
+        if (dotBeforeIndex < 0 || (dotBeforeIndex === 0 && !isContinuedMemberDot(lineReader, position.line, 0))) {
             logger.info(`resolveFieldAccess: No dot found before position, returning null`);
             return null;
         }
@@ -117,7 +121,7 @@ export class StructureFieldResolver {
             return null;
         }
 
-        const rawBeforeDot = line.substring(0, dotBeforeIndex).trim();
+        const rawBeforeDot = textBeforeDot(lineReader, position.line, dotBeforeIndex).trim();
         const beforeDot = ChainedPropertyResolver.extractChain(rawBeforeDot);
         const afterDot = line.substring(dotBeforeIndex + 1).trim();
         const fieldMatch = afterDot.match(/^([\w:]+)/);

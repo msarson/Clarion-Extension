@@ -11,6 +11,7 @@ import { ClosedFileDates, TokenCache } from '../TokenCache';
 import { ClarionDocumentSymbolProvider } from './ClarionDocumentSymbolProvider';
 import { countParametersInCall } from '../utils/ClassMemberScan';
 import { ChainedPropertyResolver } from '../utils/ChainedPropertyResolver';
+import { documentLines, isContinuedMemberDot, textBeforeDot } from '../utils/ContinuedReceiver';
 import { SelfParentClassResolver } from '../utils/SelfParentClassResolver';
 import { controlsOf, resolveFieldEquate } from '../utils/FieldEquateResolver';
 import { TokenHelper } from '../utils/TokenHelper';
@@ -210,8 +211,12 @@ export class DefinitionProvider {
             // must be handled by the method implementation path below, not the dot-access path.
             const dotBeforeIndex = line.lastIndexOf('.', position.character - 1);
             const lineIsMethodImpl = ClarionPatterns.METHOD_IMPLEMENTATION_STRICT.test(line.trimStart());
-            if (dotBeforeIndex > 0 && !lineIsMethodImpl) {
-                const rawBeforeDot = line.substring(0, dotBeforeIndex).trim();
+            // #940: a dot that opens a continuation line (`SELF |` / `.Total`), column 0 included,
+            // has its receiver on the line above.
+            const lineReader = documentLines(document);
+            const continuedDot = dotBeforeIndex >= 0 && isContinuedMemberDot(lineReader, position.line, dotBeforeIndex);
+            if ((dotBeforeIndex > 0 || continuedDot) && !lineIsMethodImpl) {
+                const rawBeforeDot = textBeforeDot(lineReader, position.line, dotBeforeIndex).trim();
                 const beforeDot = ChainedPropertyResolver.extractChain(rawBeforeDot);
                 const afterDot = line.substring(dotBeforeIndex + 1).trim();
                 const methodMatch = afterDot.match(/^([\w:]+)/);
