@@ -6,6 +6,7 @@ import { ImplementationProvider } from '../providers/ImplementationProvider';
 import { setServerInitialized } from '../serverState';
 import { CrossFileResolver } from '../utils/CrossFileResolver';
 import { TokenCache } from '../TokenCache';
+import { ProcedureUtils } from '../utils/ProcedureUtils';
 import { createReferencesFixture, ReferencesFixture, Sources } from './support/referencesFixture';
 
 /**
@@ -302,5 +303,38 @@ suite('In the file\'s own MAP, a keyword in a call line\'s comment or string lea
                 assert.strictEqual(await implementation(call), lineOf('own.clw', bodyStart));
             });
         });
+    }
+});
+suite('ProcedureUtils.isProcedureHeader (#952)', () => {
+    const HEADERS = [
+        'Zed     PROCEDURE(*LONG pValue),LONG',
+        'zed procedure(*long a)',
+        'Zed FUNCTION(LONG a)',
+        'Zed PROCEDURE(LONG a, |',
+        'Zed PROCEDURE',
+        'Zed PROCEDURE ! the one with no parameters',
+        "Zed PROCEDURE(STRING s, STRING t), NAME('Zed!')",
+        'ThisWindow.Ask PROCEDURE',
+        'Conn.IConnection.CloseSocket PROCEDURE(LONG x)',
+        'Fn:Co FUNCTION()',
+        '        PROCEDURE(*STRING theText)',
+        '  FUNCTION',
+    ];
+    for (const text of HEADERS) {
+        test(`a header: ${text.trim()}`, () => assert.strictEqual(ProcedureUtils.isProcedureHeader(text), true));
+    }
+    const NOT_HEADERS = [
+        '',
+        '  M = Zed(Mystery)',
+        '  Zed(Mystery)',
+        '  M = Zed(Mystery)  ! the procedure',
+        "  Zed(Mystery); Message('procedure')",
+        "  M = Zed(Mystery) ; T = 'function'",
+        "  M = Zed('it''s a procedure')",
+        '  M = ProcedureCount(1)',
+        '! PROCEDURE in a comment line',
+    ];
+    for (const text of NOT_HEADERS) {
+        test(`not a header: ${text.trim() || '(empty)'}`, () => assert.strictEqual(ProcedureUtils.isProcedureHeader(text), false));
     }
 });

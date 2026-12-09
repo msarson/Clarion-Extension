@@ -758,7 +758,7 @@ export class MapProcedureResolver {
         // with the name can be one, and a call written as a statement starts the same way: its
         // arguments then match a body only if they are spelled as that body's parameter types.
         const escaped = procName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-        const mayBePrototype = ProcedureUtils.containsProcedureKeyword(declarationSignature) ||
+        const mayBePrototype = ProcedureUtils.isProcedureHeader(declarationSignature) ||
             new RegExp(`^\\s*${escaped}\\s*\\(`, 'i').test(declarationSignature);
         if (mayBePrototype) {
             const declParams = ProcedureSignatureUtils.extractParameterTypes(declarationSignature.trim());
@@ -794,8 +794,8 @@ export class MapProcedureResolver {
         tokens: Token[],
         candidateSignatures: string[]
     ): number {
-        // A line containing PROCEDURE/FUNCTION is a genuine signature — not a call.
-        if (ProcedureUtils.containsProcedureKeyword(maybeCallLine)) return -1;
+        // A procedure header is a genuine signature — not a call (#952: not a keyword in a comment or string).
+        if (ProcedureUtils.isProcedureHeader(maybeCallLine)) return -1;
         if (candidateSignatures.length < 2) return -1;
 
         const segments = MapProcedureResolver.callArgumentTexts(procName, maybeCallLine);
@@ -1097,7 +1097,7 @@ export class MapProcedureResolver {
         }
 
         // If implementation signature provided, try type matching
-        if (implementationSignature && ProcedureUtils.containsProcedureKeyword(implementationSignature)) {
+        if (implementationSignature && ProcedureUtils.isProcedureHeader(implementationSignature)) {
             const implParams = ProcedureSignatureUtils.extractImplementationParameterTypes(implementationSignature, candidates.length > 1);
             logger.info(`Implementation parameter types: [${implParams.join(', ')}]`);
             
@@ -1390,7 +1390,7 @@ export class MapProcedureResolver {
         }
 
         // If declaration signature provided, try type matching
-        if (declarationSignature && ProcedureUtils.containsProcedureKeyword(declarationSignature)) {
+        if (declarationSignature && ProcedureUtils.isProcedureHeader(declarationSignature)) {
             const declParams = ProcedureSignatureUtils.extractParameterTypes(declarationSignature);
             logger.info(`Declaration parameter types: [${declParams.join(', ')}]`);
             

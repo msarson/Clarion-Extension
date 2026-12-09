@@ -4,6 +4,7 @@
  */
 
 import { Token, TokenType } from '../ClarionTokenizer';
+import { DeclaredValueParser } from '../tokenizer/DeclaredValueParser';
 
 export class ProcedureUtils {
     /**
@@ -32,6 +33,20 @@ export class ProcedureUtils {
      */
     public static containsProcedureKeyword(text: string | undefined): boolean {
         return !!text && /\b(?:PROCEDURE|FUNCTION)\b/i.test(text);
+    }
+
+    /**
+     * #952 — true when a line is a procedure or method header, a prototype's or an
+     * implementation's: PROCEDURE or FUNCTION right after its label (`Name PROCEDURE(...)`,
+     * `Class.Method PROCEDURE`, `Fn:Co FUNCTION`), or first on the line when the label stands
+     * on the line above. Its comment and its string literals are not read, so a call line such
+     * as `M = Zed(X)  ! the procedure` or `Zed(X); Message('function')` is not a header, where
+     * containsProcedureKeyword says it is. For the question "a signature, or a call line?".
+     */
+    public static isProcedureHeader(text: string | undefined): boolean {
+        if (!text) return false;
+        const code = DeclaredValueParser.stripTrailingComment(text).replace(/'(?:[^']|'')*'/g, "''");
+        return /^\s*(?:[A-Za-z_][\w:.]*\s+)?(?:PROCEDURE|FUNCTION)\b/i.test(code);
     }
 
     /**

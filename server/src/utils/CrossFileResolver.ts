@@ -330,11 +330,11 @@ export class CrossFileResolver {
                         }
 
                         // Multiple declarations - use overload resolution, by an implementation's
-                        // signature only. #952: a call line (Go to Definition and Go to
+                        // header only (ProcedureUtils.isProcedureHeader). #952: a call line (Go to Definition and Go to
                         // Implementation pass one) yields no parameter types, which matched the
                         // overload that takes none; the first is the answer for a call, and the
                         // callers' typed pick (#948) chooses among the overloads from there.
-                        if (signature && ProcedureUtils.containsProcedureKeyword(signature)) {
+                        if (signature && ProcedureUtils.isProcedureHeader(signature)) {
                             logger.info(`Found ${procedureDecls.length} overloaded declarations, using signature matching`);
                             const lines = content.split('\n');
                             const implParams = ProcedureSignatureUtils.extractImplementationParameterTypes(signature, true);
@@ -603,8 +603,8 @@ export class CrossFileResolver {
                     if (procedureDecls.length === 0) continue;
 
                     let decl = procedureDecls[0];
-                    // #952 — as above: an implementation's signature, never a call line.
-                    if (signature && procedureDecls.length > 1 && ProcedureUtils.containsProcedureKeyword(signature)) {
+                    // #952 — as above: a procedure header, never a call line.
+                    if (signature && procedureDecls.length > 1 && ProcedureUtils.isProcedureHeader(signature)) {
                         const lines = content.split('\n');
                         const implParams = ProcedureSignatureUtils.extractImplementationParameterTypes(signature, true);
                         for (const d of procedureDecls) {
