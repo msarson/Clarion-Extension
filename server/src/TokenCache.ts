@@ -107,8 +107,8 @@ export class TokenCache {
     // cache-key side). The entry stores the last writer's original URI for
     // consumers that enumerate the cache.
     private cache = new Map<string, CachedTokenData>();
-    /** #967 — how many times an open document's text was read anew (openEditCount). */
-    private openEdits = 0;
+    /** #967 — how many times getTokens rewrote an entry of the document cache (cacheRewriteCount). */
+    private cacheRewrites = 0;
     // #188 — parsed tokens for CLOSED files (no live TextDocument), validated
     // by file mtime. Without this, every cross-file consumer (Find-All-
     // References, CodeLens counts) re-read + re-tokenized the same on-disk
@@ -392,19 +392,20 @@ export class TokenCache {
     }
 
     /**
+     * #967 — a count that moves whenever getTokens rewrites an entry of the document cache: an
+     * edit in the editor, a document opened, or any document handed in with new text. A memo of
+     * an answer read from files it cannot list (a lookup that found nothing) holds while this
+     * count does not move.
+     */
+    public cacheRewriteCount(): number {
+        return this.cacheRewrites;
+    }
+
+    /**
      * #967 — what this cache holds of `uri`, as a stamp that moves when the text it answers
      * moves: the open document's version and length, else the closed-file entry's date and
      * length; null when nothing is held. A map lookup, no I/O.
      */
-    /**
-     * #967 — a count that moves whenever the text of any open document is read anew: an edit in
-     * the editor, a file opened. A memo of an answer read from files it cannot list (a lookup
-     * that found nothing) holds while this count does not move.
-     */
-    public openEditCount(): number {
-        return this.openEdits;
-    }
-
     public textStamp(uri: string): string | null {
         const key = TokenCache.canonicalKey(uri);
         const open = this.cache.get(key);
@@ -459,8 +460,8 @@ export class TokenCache {
                 return cached.tokens;
             }
 
-            // #967: an open document's text is (re)read below; see openEditCount.
-            this.openEdits++;
+            // #967: the entry is rewritten below; see cacheRewriteCount.
+            this.cacheRewrites++;
 
             // 🚀 DEBUG: Log incremental check
             if (cached) {
