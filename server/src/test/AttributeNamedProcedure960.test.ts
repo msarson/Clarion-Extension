@@ -192,7 +192,7 @@ for (const solution of [true, false]) {
 suite('#960 the PRIVATE-call check on a procedure named like an attribute', () => {
     for (const n of ['First', 'Name', 'Type', 'HiddenProc']) {
         const sources: Sources = {
-            'main.clw': ['  PROGRAM', '  MAP', "    MODULE('modA.clw')", `${n} PROCEDURE(),PRIVATE`, 'CallerA PROCEDURE()', '    END',
+            'main.clw': ['  PROGRAM', '  MAP', "    MODULE('modA.clw')", `${n} PROCEDURE(),PRIVATE,NAME('${n}')`, 'CallerA PROCEDURE()', '    END',
                 "    MODULE('modB.clw')", 'CallerB PROCEDURE()', '    END', '  END', '  CODE', '  CallerA()', '  CallerB()'],
             'modA.clw': ["  MEMBER('main.clw')", `${n} PROCEDURE`, '  CODE', 'CallerA PROCEDURE', '  CODE', `  ${n}()`],
             'modB.clw': ["  MEMBER('main.clw')", 'CallerB PROCEDURE', '  CODE', `  ${n}()`, `  ${n}`],
@@ -207,6 +207,8 @@ suite('#960 the PRIVATE-call check on a procedure named like an attribute', () =
                 };
                 assert.deepStrictEqual(await lines('modB.clw'), ['3:2', '4:2'], 'modB');
                 assert.deepStrictEqual(await lines('modA.clw'), [], 'modA');
+                // The declaring file: its `,PRIVATE,NAME('x')` line holds no call.
+                assert.deepStrictEqual(await lines('main.clw'), [], 'main');
             } finally { await fx.dispose(); setServerInitialized(false); }
         });
     }

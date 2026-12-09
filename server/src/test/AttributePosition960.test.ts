@@ -111,6 +111,15 @@ suite('#960 tokenIndexAt', () => {
         assert.strictEqual(tokenIndexAt(tokens, 0, 200), -1);
         assert.strictEqual(tokenIndexAt(tokens, 99, 0), -1);
     });
+
+    // The tokenizer emits a colour literal inside an attribute's parentheses twice, and the
+    // ColorValue copy comes BEFORE the `(` though it starts after it: a line's tokens are
+    // not in start order, so the line scan may not stop at the first token past the character.
+    test('the `(` of COLOR(00FF0000h) is found though a token starting after it comes first', () => {
+        const colour = tokenize(['W WINDOW,COLOR(00FF0000h)', '  END']);
+        const open = colour.findIndex(t => t.line === 0 && t.value === '(');
+        assert.strictEqual(tokenIndexAt(colour, 0, colour[open].start), open);
+    });
 });
 
 suite('#960 F12 next to an attribute still answers', () => {
