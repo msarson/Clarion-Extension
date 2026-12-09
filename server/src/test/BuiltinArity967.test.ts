@@ -420,3 +420,26 @@ suite('#967 round 2: the MEMBER-parent memo follows the cross-file epoch', () =>
         } finally { await fx.dispose(); }
     });
 });
+
+suite('#967 round 3: the MEMBER-file MAP lookup is remembered per version and cross-file epoch', () => {
+    test('a second ask does not repeat the lookup; an epoch bump does', async () => {
+        const fx = await createReferencesFixture(MODULES);
+        try {
+            const doc = fx.open('modB.clw');
+            bumpCrossFileEpoch();
+            const resolver = new CrossFileResolver(TokenCache.getInstance());
+            let lookups = 0;
+            const original = resolver.findMapDeclarationInMemberFile.bind(resolver);
+            resolver.findMapDeclarationInMemberFile = async (...args: Parameters<typeof resolver.findMapDeclarationInMemberFile>) => { lookups++; return original(...args); };
+            const up = new UserPrototypes(new MapProcedureResolver(), resolver);
+            // LEN: a built-in the program declares no procedure of, so the lookup runs and misses.
+            assert.deepStrictEqual(await up.prototypesFor('Len', doc, false), []);
+            assert.strictEqual(lookups, 1, 'looked up once');
+            assert.deepStrictEqual(await up.prototypesFor('Len', doc, false), []);
+            assert.strictEqual(lookups, 1, 'remembered within an epoch');
+            bumpCrossFileEpoch();
+            await up.prototypesFor('Len', doc, false);
+            assert.strictEqual(lookups, 2, 'looked up again after the epoch moves');
+        } finally { await fx.dispose(); }
+    });
+});
