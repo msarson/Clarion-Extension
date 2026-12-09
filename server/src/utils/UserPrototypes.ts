@@ -64,20 +64,24 @@ export class UserPrototypes {
 
     /** The path of `document`'s MEMBER parent, or null; remembered as memberParents says. */
     private async memberParentPath(document: TextDocument): Promise<string | null> {
+        const version = document.version;
         const remembered = memberParents.get(document.uri);
         const epoch = getCrossFileEpoch();
-        if (remembered?.version === document.version && remembered.epoch === epoch) return remembered.path;
+        if (remembered?.version === version && remembered.epoch === epoch) return remembered.path;
         const memberToken = resolveMemberHeaderTokenForUri(this.tokenCache.getTokens(document), document.uri);
-        // A module with no MEMBER, or a parent that does not resolve, is remembered too (null):
-        // the redirection is asked again only for a new version or epoch.
-        const parentPath = memberToken?.referencedFile
-            ? await this.crossFileResolver.resolveFile(memberToken.referencedFile, document.uri) ?? null
-            : null;
-        memberParents.delete(document.uri);
-        if (memberParents.size >= MEMBER_PARENTS_KEPT) {
-            memberParents.delete(memberParents.keys().next().value!);
+        if (!memberToken?.referencedFile) return null;
+        // A parent not found is not remembered (#963): it is looked for again on the next ask, so
+        // a parent created later answers without waiting for the epoch to move.
+        const parentPath = await this.crossFileResolver.resolveFile(memberToken.referencedFile, document.uri);
+        if (!parentPath) return null;
+        // Remembered for the version asked about, and only if the module did not move meanwhile.
+        if (document.version === version) {
+            memberParents.delete(document.uri);
+            if (memberParents.size >= MEMBER_PARENTS_KEPT) {
+                memberParents.delete(memberParents.keys().next().value!);
+            }
+            memberParents.set(document.uri, { version, epoch, path: parentPath });
         }
-        memberParents.set(document.uri, { version: document.version, epoch, path: parentPath });
         return parentPath;
     }
 
@@ -151,6 +155,7 @@ export class UserPrototypes {
      */
     private async memberMapLookup(word: string, document: TextDocument, tokens: Token[], containing?: string): Promise<{ uri: string; line: number } | null> {
         const key = `${document.uri}|${word.toLowerCase()}|${containing?.toLowerCase() ?? ''}`;
+        const version = document.version;
         const epoch = getCrossFileEpoch();
         const parentPath = await this.memberParentPath(document);
         const parentUri = parentPath ? pathToCanonicalUri(parentPath) : null;
@@ -162,7 +167,7 @@ export class UserPrototypes {
             hit ? this.tokenCache.textStamp(hit.uri) : `rewrites:${this.tokenCache.cacheRewriteCount()}`,
         ].join('|');
         const remembered = memberMapLookups.get(key);
-        if (remembered && remembered.version === document.version && remembered.epoch === epoch
+        if (remembered && remembered.version === version && remembered.epoch === epoch
             && remembered.stamps === stampsOf(remembered.hit)) {
             return remembered.hit;
         }
@@ -178,12 +183,15 @@ export class UserPrototypes {
         const hit = found ? { uri: found.location.uri, line: found.location.range.start.line } : null;
         const stamps = stampsOf(hit);
         const parentAfter = parentUri ? this.tokenCache.textStamp(parentUri) : null;
-        // Remembered only when nothing moved while the lookup ran: no cache entry rewritten, and
-        // the parent as it was (or first read by the lookup itself, from disk, this epoch).
-        if (this.tokenCache.cacheRewriteCount() === rewritesBefore && (parentBefore === null || parentBefore === parentAfter)) {
+        // Remembered only when nothing moved while the lookup ran: the module at the version asked
+        // about, no cache entry rewritten, and the parent as it was (or first read by the lookup
+        // itself, from disk, this epoch). Not when no parent was found: one created later must
+        // answer at once, as memberParentPath looks for it again (#963).
+        if (parentUri && document.version === version && this.tokenCache.cacheRewriteCount() === rewritesBefore
+            && (parentBefore === null || parentBefore === parentAfter)) {
             memberMapLookups.delete(key);
             if (memberMapLookups.size >= MEMBER_MAP_LOOKUPS_KEPT) memberMapLookups.delete(memberMapLookups.keys().next().value!);
-            memberMapLookups.set(key, { version: document.version, epoch, stamps, hit });
+            memberMapLookups.set(key, { version, epoch, stamps, hit });
         }
         return hit;
     }
