@@ -15,6 +15,7 @@ import * as assert from 'assert';
 import * as path from 'path';
 import { HoverProvider } from '../providers/HoverProvider';
 import { DefinitionProvider } from '../providers/DefinitionProvider';
+import { ImplementationProvider } from '../providers/ImplementationProvider';
 import { SignatureHelpProvider } from '../providers/SignatureHelpProvider';
 import { CallHierarchyProvider } from '../providers/CallHierarchyProvider';
 import { setServerInitialized } from '../serverState';
@@ -93,6 +94,9 @@ for (const withSolution of [false, true]) {
         const f12 = async (line: number, word: string) =>
             definitionLocations(await new DefinitionProvider().provideDefinition(fx.open('modB.clw'), at('modB.clw', line, word)))
                 .map(l => `${path.basename(l.file).toLowerCase()}:${l.line}`);
+        const ctrlF12 = async (line: number, word: string) =>
+            definitionLocations(await new ImplementationProvider().provideImplementation(fx.open('modB.clw'), at('modB.clw', line, word)))
+                .map(l => `${path.basename(l.file).toLowerCase()}:${l.line}`);
 
         for (const [what, line, word] of [
             ['CLIP(T) beside a user Clip(STRING,LONG)', 8, 'CLIP'],
@@ -105,6 +109,9 @@ for (const withSolution of [false, true]) {
             });
             test(`Go to Definition on ${what} does not open the user procedure`, async () => {
                 assert.deepStrictEqual((await f12(line, word)).filter(userFile), []);
+            });
+            test(`Go to Implementation on ${what} does not open the user procedure's body`, async () => {
+                assert.deepStrictEqual((await ctrlF12(line, word)).filter(userFile), []);
             });
         }
 
@@ -121,6 +128,9 @@ for (const withSolution of [false, true]) {
             test(`Go to Definition on ${what} opens the user procedure`, async () => {
                 const got = await f12(line, word);
                 assert.ok(got.length > 0 && got.every(userFile), JSON.stringify(got));
+            });
+            test(`Go to Implementation on ${what} opens the user procedure's body`, async () => {
+                assert.deepStrictEqual(await ctrlF12(line, word), [expected[1]]);
             });
         }
 
