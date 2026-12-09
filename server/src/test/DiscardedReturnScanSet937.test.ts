@@ -2,6 +2,8 @@ import * as assert from 'assert';
 import * as fs from 'fs';
 import * as path from 'path';
 import { TextDocument } from 'vscode-languageserver-textdocument';
+import { Diagnostic, DiagnosticSeverity } from 'vscode-languageserver/node';
+import { serverSettings } from '../serverSettings';
 import { TokenCache } from '../TokenCache';
 import { DiagnosticProvider } from '../providers/DiagnosticProvider';
 import { HoverProvider } from '../providers/HoverProvider';
@@ -279,5 +281,85 @@ suite('Discarded-return check: the cap leaves out files it would tokenize, no ot
         fx.open('late.inc');
         setDeclaringFileCap(1);
         assert.deepStrictEqual(await warned(doc), ['Late']);
+    });
+});
+
+/**
+ * #944 — a pass the cap stops short says so: one Information diagnostic on the first line,
+ * behind the check's own switch. The user's severity for the check lowers it to a Hint but
+ * never raises it above Information.
+ */
+suite('Discarded-return check: a capped pass leaves a notice (#944)', () => {
+    let fx: ReferencesFixture;
+    let savedSeverities: Record<string, string | undefined>;
+    let savedCheck: boolean | undefined;
+
+    const notice = (cap: number) => `The discarded return value check read ${cap} of the files that can declare a procedure; calls declared in the others are not checked.`;
+    const all = (doc: TextDocument) =>
+        DiagnosticProvider.validateDiscardedReturnValues(cache().getTokens(doc), doc, new MemberLocatorService());
+    const isWarning = (d: Diagnostic) => /^Return value of /.test(String(d.message));
+    const notices = (diags: Diagnostic[]) => diags.filter(d => !isWarning(d));
+
+    setup(async () => {
+        setServerInitialized(true);
+        __resetRvdMemosForTest();
+        savedSeverities = { ...serverSettings.diagnostics.severities };
+        savedCheck = serverSettings.diagnostics.checks.discardedReturnValues;
+        fx = await createReferencesFixture(CAPPED_SOURCES, { App: ['prog.clw', 'modone.clw', 'helper.clw'] });
+    });
+
+    teardown(async () => {
+        setDeclaringFileCap(undefined);
+        for (const k of Object.keys(serverSettings.diagnostics.severities)) delete serverSettings.diagnostics.severities[k];
+        Object.assign(serverSettings.diagnostics.severities, savedSeverities);
+        if (savedCheck === undefined) delete serverSettings.diagnostics.checks.discardedReturnValues;
+        else serverSettings.diagnostics.checks.discardedReturnValues = savedCheck;
+        await fx.dispose();
+    });
+
+    test('capped: exactly one Information diagnostic on line 0 with the wording', async () => {
+        const doc = fx.open('modone.clw');
+        setDeclaringFileCap(1);
+        const found = notices(await all(doc));
+        assert.strictEqual(found.length, 1);
+        assert.strictEqual(found[0].severity, DiagnosticSeverity.Information);
+        assert.strictEqual(found[0].range.start.line, 0);
+        assert.strictEqual(found[0].message, notice(1));
+    });
+
+    test('not capped: no notice', async () => {
+        const doc = fx.open('modone.clw');
+        assert.deepStrictEqual(notices(await all(doc)), []);
+    });
+
+    test('check turned off: nothing at all', async () => {
+        const doc = fx.open('modone.clw');
+        setDeclaringFileCap(1);
+        serverSettings.diagnostics.checks.discardedReturnValues = false;
+        assert.deepStrictEqual(await all(doc), []);
+    });
+
+    test('a second pass, memos warm, gives the same notice', async () => {
+        const doc = fx.open('modone.clw');
+        setDeclaringFileCap(1);
+        const first = notices(await all(doc));
+        const second = notices(await all(doc));
+        assert.strictEqual(second.length, 1);
+        assert.deepStrictEqual(second, first);
+    });
+
+    test('severity "error" raises the warnings, not the notice; "hint" lowers the notice', async () => {
+        const doc = fx.open('modone.clw');
+        fx.open('late.inc');
+        setDeclaringFileCap(1);
+        serverSettings.diagnostics.severities.discardedReturnValues = 'error';
+        const raised = await all(doc);
+        const warnings = raised.filter(isWarning);
+        assert.ok(warnings.length > 0);
+        assert.ok(warnings.every(d => d.severity === DiagnosticSeverity.Error));
+        assert.deepStrictEqual(notices(raised).map(d => d.severity), [DiagnosticSeverity.Information]);
+
+        serverSettings.diagnostics.severities.discardedReturnValues = 'hint';
+        assert.deepStrictEqual(notices(await all(doc)).map(d => d.severity), [DiagnosticSeverity.Hint]);
     });
 });
