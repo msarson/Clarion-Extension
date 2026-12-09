@@ -4903,6 +4903,14 @@ export class ReferencesProvider {
                         isClassMemberLabel(tokens, token)) {
                         continue;
                     }
+                    // #975 — nor the tail of a chain: `Crate.Dims.Wide` arrives as `Crate.Dims` and
+                    // a bare `Wide` right after the dot, which is the field of the class's GROUP,
+                    // never a global or local spelled like it. (A field searched with its own
+                    // qualifier is judged by dotTailThroughOwnStructure, above.)
+                    if (scopeType !== 'field' && !dotQualifier && token.start > 0 &&
+                        getCandidateFileLines()?.[token.line]?.charAt(token.start - 1) === '.') {
+                        continue;
+                    }
                     // #827 — the tail of a colon type in a declaration (`*HTTP:Answer answer`
                     // arrives as `*HTTP` ':' `Answer` `answer`) is the type, not a reference.
                     if (this.isColonTypeTail(tokens, i)) continue;

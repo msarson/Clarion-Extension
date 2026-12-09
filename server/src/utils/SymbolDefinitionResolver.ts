@@ -83,10 +83,7 @@ export class SymbolDefinitionResolver {
         // Check each label token for prefix validation
         for (const token of labelTokens) {
             // #975: a bare name never names a member of a CLASS or an INTERFACE.
-            if (!hasPrefix && isClassMemberLabel(tokens, token)) {
-                logger.info(`❌ CLASS-MEMBER-REJECT: "${token.value}" at line ${token.line} is a class member — bare reference is invalid`);
-                continue;
-            }
+            if (!hasPrefix && isClassMemberLabel(tokens, token)) continue;
             // #265: fields declared inside a structure carrying PRE() are only
             // addressable as Pre:Field or Structure.Field (Language Reference,
             // PRE attribute) — a bare word must never bind to them. The tokenizer

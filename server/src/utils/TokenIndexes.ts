@@ -73,6 +73,10 @@ export function topLevelLabels(tokens: Token[], name: string): Token[] {
  * #975 — whether `t` is the column-0 label of a member of a CLASS or an INTERFACE: a line inside its
  * body. A member is reached only through its object (`Obj.Total`, `SELF.Total`); a bare name never
  * names one, even in a method of its own class (`Unknown identifier` on Clarion 10 and 12).
+ * Every column-0 label in the body counts: an EQUATE there is `Not valid inside structure` and
+ * ITEMIZE does not parse (both compilers), so only data and prototypes can be declared there.
+ * MemberLocatorService.isVariableLookupCandidate states the same rule by line, for tokens that are
+ * not column-0 labels.
  */
 export function isClassMemberLabel(tokens: Token[], t: Token): boolean {
     const ix = indexesOf(tokens);
@@ -80,6 +84,9 @@ export function isClassMemberLabel(tokens: Token[], t: Token): boolean {
         const members = new Set<Token>();
         let bodyFrom = -1;
         let bodyTo = -1;
+        // One body at a time: a CLASS or an INTERFACE never nests inside another (a GROUP in a
+        // class body is not a new body, its labels stay inside this range), so the next class
+        // simply replaces the range. A class with no END yet has no finishesAt and no body.
         for (const x of tokens) {
             if (x.type === TokenType.Structure && (x.subType === TokenType.Class || x.subType === TokenType.Interface) &&
                 x.finishesAt !== undefined && x.finishesAt > x.line) {

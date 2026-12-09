@@ -1365,6 +1365,9 @@ export class MemberLocatorService {
         // a name with some unrelated class's method resolves to that method instead of
         // correctly reporting "not found" (e.g. hovering a stray/typo'd bare word elsewhere in
         // the include chain matched `SomeClass.SomeMethod`).
+        // #975: TokenIndexes.isClassMemberLabel states the same rule for the same-file lookups,
+        // but judges a column-0 Label only. Here `t` may also be a Structure token or a method's
+        // Procedure token, which need not sit at column 0, so the line-based context stays.
         const context = structureOf().getStructureContextAt(t.line);
         if (context.inClass || context.inInterface) return false;
 

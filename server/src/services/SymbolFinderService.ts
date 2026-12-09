@@ -567,7 +567,10 @@ export class SymbolFinderService {
             const matchTok = tokensOnLine(tokens, rawVarSymbol.range.start.line).find(t => // #711
                 (t.type === TokenType.Label || t.type === TokenType.Variable) &&
                 t.value.toLowerCase() === nameLower);
-            if (matchTok && (matchTok.structurePrefix || SymbolFinderService.requiresDotQualification(matchTok))) {
+            // #975: so is a member of a CLASS or INTERFACE (a local class's `Total` is
+            // reached only as `Obj.Total` or `SELF.Total`, never as a bare `Total`).
+            if (matchTok && (matchTok.structurePrefix || SymbolFinderService.requiresDotQualification(matchTok) ||
+                isClassMemberLabel(tokens, matchTok))) {
                 varSymbolIsShadowedField = true;
                 logger.info(`⏭️ [#487] Symbol "${searchText}" at line ${rawVarSymbol.range.start.line} is a structure field a bare name cannot reference — deferring to declaration scan`);
             }
@@ -590,7 +593,8 @@ export class SymbolFinderService {
                 (t.type === TokenType.Label || t.type === TokenType.Variable) &&
                 t.value.toLowerCase() === wordLower &&
                 !(bareSearch && t.structurePrefix) && // #265: PRE()'d fields need a qualifier
-                !SymbolFinderService.requiresDotQualification(t) // #350: PRE-less structure fields are dot-only
+                !SymbolFinderService.requiresDotQualification(t) && // #350: PRE-less structure fields are dot-only
+                !(bareSearch && isClassMemberLabel(tokens, t)) // #975: class members need a qualifier
             );
             if (labelToken) {
                 // Skip MAP/global procedure declarations — these are handled by
@@ -632,7 +636,8 @@ export class SymbolFinderService {
                         (t.type === TokenType.Label || t.type === TokenType.Variable) &&
                         t.value.toLowerCase() === wordLower &&
                         !(bareSearch && t.structurePrefix) && // #265: PRE()'d fields need a qualifier
-                !SymbolFinderService.requiresDotQualification(t) // #350: PRE-less structure fields are dot-only
+                !SymbolFinderService.requiresDotQualification(t) && // #350: PRE-less structure fields are dot-only
+                !(bareSearch && isClassMemberLabel(tokens, t)) // #975: class members need a qualifier
                     );
                     if (found) {
                         const isProcDecl = tokens.some(t =>
@@ -682,7 +687,8 @@ export class SymbolFinderService {
                         (t.type === TokenType.Label || t.type === TokenType.Variable) &&
                         t.value.toLowerCase() === wordLower &&
                         !(bareSearch && t.structurePrefix) && // #265: PRE()'d fields need a qualifier
-                !SymbolFinderService.requiresDotQualification(t) // #350: PRE-less structure fields are dot-only
+                !SymbolFinderService.requiresDotQualification(t) && // #350: PRE-less structure fields are dot-only
+                !(bareSearch && isClassMemberLabel(tokens, t)) // #975: class members need a qualifier
                     );
                     if (found) {
                         // Skip MAP/global procedure declarations — they are not local variables
@@ -812,7 +818,8 @@ export class SymbolFinderService {
             (t.type === TokenType.Label || t.type === TokenType.Variable) &&
             t.value.toLowerCase() === searchLower &&
             !(bareSearch && t.structurePrefix) && // #265: PRE()'d fields need a qualifier
-            !SymbolFinderService.requiresDotQualification(t) // #350: PRE-less structure fields are dot-only
+            !SymbolFinderService.requiresDotQualification(t) && // #350: PRE-less structure fields are dot-only
+            !(bareSearch && isClassMemberLabel(tokens, t)) // #975: class members need a qualifier
         );
 
         if (!routineVar) {
