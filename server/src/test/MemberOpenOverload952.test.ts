@@ -4,6 +4,8 @@ import { HoverProvider } from '../providers/HoverProvider';
 import { DefinitionProvider } from '../providers/DefinitionProvider';
 import { ImplementationProvider } from '../providers/ImplementationProvider';
 import { setServerInitialized } from '../serverState';
+import { CrossFileResolver } from '../utils/CrossFileResolver';
+import { TokenCache } from '../TokenCache';
 import { createReferencesFixture, ReferencesFixture, Sources } from './support/referencesFixture';
 
 /**
@@ -42,6 +44,10 @@ const CALLS = [
     '  M = Zed(T)',
     '  M = Zed()',
     '  Zed(Mystery)',
+    // The keyword a declaration has, written in a comment or a string of a call line.
+    '  M = Zed(Mystery)  ! the procedure',
+    "  Zed(Mystery); Message('procedure')",
+    "  M = Zed(Mystery) ; T = 'function'",
 ];
 
 /** The prototypes in the PROGRAM's MAP, in the MODULE block of the module that calls them. */
@@ -111,7 +117,9 @@ const show = (found: unknown): string => {
 function featuresOver(sources: Sources, caller: string, fixture: () => ReferencesFixture) {
     /** `file:line`, as the editor numbers it, of the first line of `file` starting with `start`. */
     const lineOf = (file: string, start: string): string => {
-        const line = sources[file].findIndex(text => text.startsWith(start));
+        // A line that is `start` itself first: `Zed PROCEDURE()` is also how its prototype starts.
+        const exact = sources[file].findIndex(text => text === start);
+        const line = exact >= 0 ? exact : sources[file].findIndex(text => text.startsWith(start));
         assert.ok(line >= 0, `no line starting "${start}" in ${file}`);
         return `${file}:${line + 1}`;
     };
@@ -144,6 +152,9 @@ const CASES: Array<[string, string, string, string]> = [
     ['a STRING variable picks the *STRING prototype', 'M = Zed(T)', 'Zed     PROCEDURE(*STRING p', 'Zed     PROCEDURE(*STRING the'],
     ['no arguments pick the prototype with no parameters', 'M = Zed()', 'Zed     PROCEDURE(),LONG', 'Zed     PROCEDURE()'],
     ['a statement call with an argument nothing declares: the first', 'Zed(Mystery)', 'Zed     PROCEDURE(*LONG p', 'Zed     PROCEDURE(*LONG the'],
+    ['PROCEDURE in the call line\'s comment: the first', 'M = Zed(Mystery)  ! the procedure', 'Zed     PROCEDURE(*LONG p', 'Zed     PROCEDURE(*LONG the'],
+    ['PROCEDURE in a string on the call line: the first', "Zed(Mystery); Message('procedure')", 'Zed     PROCEDURE(*LONG p', 'Zed     PROCEDURE(*LONG the'],
+    ['FUNCTION in a string on the call line: the first', "M = Zed(Mystery) ; T = 'function'", 'Zed     PROCEDURE(*LONG p', 'Zed     PROCEDURE(*LONG the'],
 ];
 
 suite('From a MEMBER module, an open overload choice gives the first prototype (#952)', () => {
@@ -196,4 +207,100 @@ suite('From a MEMBER module, an open overload choice gives the first prototype (
             });
         }
     });
+});
+
+/**
+ * The parent's MAP asked directly, with each kind of text its callers pass: an implementation's
+ * header is compared with the prototypes, however it is spelled; a call line, whatever its
+ * comment or strings hold, is not, and gets the first prototype.
+ */
+suite('The MEMBER lookup of the parent\'s MAP compares an implementation\'s header only (#952)', () => {
+    let fx: ReferencesFixture;
+    setup(async () => {
+        setServerInitialized(true);
+        fx = await createReferencesFixture(PARENT, { App: ['prog.clw', 'user.clw'] });
+    });
+    teardown(async () => {
+        await fx.dispose();
+    });
+
+    const lookup = async (signature: string): Promise<string> => {
+        const doc = fx.open('user.clw');
+        const found = await new CrossFileResolver(TokenCache.getInstance())
+            .findMapDeclarationInMemberFile('Zed', 'prog.clw', doc, signature, undefined);
+        return found ? `prog.clw:${found.line + 1}` : '(none)';
+    };
+    const protoLine = (start: string) => `prog.clw:${PARENT['prog.clw'].findIndex(text => text.startsWith(start)) + 1}`;
+    const FIRST = protoLine('Zed     PROCEDURE(*LONG p');
+    const STRING_ONE = protoLine('Zed     PROCEDURE(*STRING p');
+
+    const HEADERS: Array<[string, string]> = [
+        ['as written', 'Zed     PROCEDURE(*STRING theText)'],
+        ['in lower case', 'zed procedure(*string theText)'],
+        ['with FUNCTION', 'Zed FUNCTION(*STRING theText)'],
+        ['with a comment', 'Zed PROCEDURE(*STRING theText) ! the string one'],
+        ['with its label on the line above', '        PROCEDURE(*STRING theText)'],
+    ];
+    for (const [what, header] of HEADERS) {
+        test(`an implementation's header ${what} picks its own prototype`, async () => {
+            assert.strictEqual(await lookup(header), STRING_ONE);
+        });
+    }
+    test('the header of the implementation with no parameters picks that prototype', async () => {
+        assert.strictEqual(await lookup('Zed     PROCEDURE()'), protoLine('Zed     PROCEDURE(),LONG'));
+    });
+
+    const CALL_LINES = [
+        '  M = Zed(Mystery)',
+        '  M = Zed(Mystery)  ! the procedure',
+        "  Zed(Mystery); Message('procedure')",
+        "  M = Zed(Mystery) ; T = 'function'",
+        "  M = Zed(Mystery) ; T = 'a procedure'  ! the FUNCTION",
+    ];
+    for (const line of CALL_LINES) {
+        test(`a call line is not compared: ${line.trim()}`, async () => {
+            assert.strictEqual(await lookup(line), FIRST);
+        });
+    }
+});
+/**
+ * The same call lines against the file's own MAP: the lookup there asks the same question of
+ * the call's line, whether it is a procedure header.
+ */
+const OWN: Sources = {
+    'own.clw': [
+        '  PROGRAM',
+        '  MAP',
+        ...PROTOTYPES,
+        '  END',
+        ...CALLS,
+        ...BODIES,
+    ],
+};
+
+suite('In the file\'s own MAP, a keyword in a call line\'s comment or string leaves the choice open (#952)', () => {
+    let fx: ReferencesFixture;
+    setup(async () => {
+        setServerInitialized(true);
+        fx = await createReferencesFixture(OWN, { App: ['own.clw'] });
+    });
+    teardown(async () => {
+        await fx.dispose();
+    });
+    const { lineOf, card, definition, implementation } = featuresOver(OWN, 'own.clw', () => fx);
+
+    for (const [what, call, protoStart, bodyStart] of CASES) {
+        suite(`${what}: ${call}`, () => {
+            test('the card shows that prototype and links its body', async () => {
+                const prototype = OWN['own.clw'].find(text => text.startsWith(protoStart))!.trim();
+                assert.deepStrictEqual(await card(call), { prototype, body: lineOf('own.clw', bodyStart) });
+            });
+            test('Go to Definition opens that prototype', async () => {
+                assert.strictEqual(await definition(call), lineOf('own.clw', protoStart));
+            });
+            test('Go to Implementation opens its body', async () => {
+                assert.strictEqual(await implementation(call), lineOf('own.clw', bodyStart));
+            });
+        });
+    }
 });
