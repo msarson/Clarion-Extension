@@ -32,11 +32,12 @@ const memberParents = new Map<string, { version: number; epoch: number; path: st
 const MEMBER_MAP_LOOKUPS_KEPT = 256;
 /**
  * The MEMBER-file MAP lookup's answer (the prototype's uri and line, or none), by module uri, name
- * and local MAP scope, for the module's version and the cross-file epoch it was asked in. The
- * lookup resolves the parent through the redirection and reads its MAPs; a built-in's name with
- * no user prototype is asked on every hover and F12. Module-level, like memberParents.
+ * and local MAP scope, for the module's version, the cross-file epoch it was asked in, and the
+ * TokenCache stamps of the parent and of the file holding the prototype (TokenCache.textStamp).
+ * The lookup resolves the parent through the redirection and reads its MAPs; a built-in's name
+ * with no user prototype is asked on every hover and F12. Module-level, like memberParents.
  */
-const memberMapLookups = new Map<string, { version: number; epoch: number; hit: { uri: string; line: number } | null }>();
+const memberMapLookups = new Map<string, { version: number; epoch: number; stamps: string; hit: { uri: string; line: number } | null }>();
 
 export class UserPrototypes {
     private tokenCache = TokenCache.getInstance();
@@ -49,20 +50,8 @@ export class UserPrototypes {
      * not), and its tokens come from TokenCache, which tokenizes it once per change (#963).
      */
     async memberParentDocument(document: TextDocument): Promise<{ doc: TextDocument; tokens: Token[] } | null> {
-        const remembered = memberParents.get(document.uri);
-        const epoch = getCrossFileEpoch();
-        let parentPath = remembered?.version === document.version && remembered.epoch === epoch ? remembered.path : null;
-        if (!parentPath) {
-            const memberToken = resolveMemberHeaderTokenForUri(this.tokenCache.getTokens(document), document.uri);
-            if (!memberToken?.referencedFile) return null;
-            parentPath = await this.crossFileResolver.resolveFile(memberToken.referencedFile, document.uri);
-            if (!parentPath) return null;
-            memberParents.delete(document.uri);
-            if (memberParents.size >= MEMBER_PARENTS_KEPT) {
-                memberParents.delete(memberParents.keys().next().value!);
-            }
-            memberParents.set(document.uri, { version: document.version, epoch, path: parentPath });
-        }
+        const parentPath = await this.memberParentPath(document);
+        if (!parentPath) return null;
         try {
             const parentUri = pathToCanonicalUri(parentPath);
             const parentDoc = this.tokenCache.closedFileDocumentFor(parentUri)
@@ -71,6 +60,23 @@ export class UserPrototypes {
         } catch {
             return null;
         }
+    }
+
+    /** The path of `document`'s MEMBER parent, or null; remembered as memberParents says. */
+    private async memberParentPath(document: TextDocument): Promise<string | null> {
+        const remembered = memberParents.get(document.uri);
+        const epoch = getCrossFileEpoch();
+        if (remembered?.version === document.version && remembered.epoch === epoch) return remembered.path;
+        const memberToken = resolveMemberHeaderTokenForUri(this.tokenCache.getTokens(document), document.uri);
+        if (!memberToken?.referencedFile) return null;
+        const parentPath = await this.crossFileResolver.resolveFile(memberToken.referencedFile, document.uri);
+        if (!parentPath) return null;
+        memberParents.delete(document.uri);
+        if (memberParents.size >= MEMBER_PARENTS_KEPT) {
+            memberParents.delete(memberParents.keys().next().value!);
+        }
+        memberParents.set(document.uri, { version: document.version, epoch, path: parentPath });
+        return parentPath;
     }
 
     /**
@@ -138,13 +144,26 @@ export class UserPrototypes {
 
     /**
      * Where the MEMBER parent's MAP that names this module declares `word`, or null; remembered
-     * per module version and cross-file epoch.
+     * per module version and cross-file epoch, and while the parent and the file the prototype
+     * was found in hold the text they were read at (an open, unsaved edit moves no epoch).
      */
     private async memberMapLookup(word: string, document: TextDocument, tokens: Token[], containing?: string): Promise<{ uri: string; line: number } | null> {
         const key = `${document.uri}|${word.toLowerCase()}|${containing?.toLowerCase() ?? ''}`;
         const epoch = getCrossFileEpoch();
+        const parentPath = await this.memberParentPath(document);
+        const parentUri = parentPath ? pathToCanonicalUri(parentPath) : null;
+        // A hit holds while the parent and the file holding the prototype keep their text. A
+        // miss read files it cannot name (the parent's includes): it holds while no open
+        // document changes, and the closed ones move the epoch when they change on disk.
+        const stampsOf = (hit: { uri: string } | null) => [
+            parentUri ? this.tokenCache.textStamp(parentUri) : null,
+            hit ? this.tokenCache.textStamp(hit.uri) : `edits:${this.tokenCache.openEditCount()}`,
+        ].join('|');
         const remembered = memberMapLookups.get(key);
-        if (remembered && remembered.version === document.version && remembered.epoch === epoch) return remembered.hit;
+        if (remembered && remembered.version === document.version && remembered.epoch === epoch
+            && remembered.stamps === stampsOf(remembered.hit)) {
+            return remembered.hit;
+        }
         const memberToken = resolveMemberHeaderTokenForUri(tokens, document.uri);
         const found = memberToken?.referencedFile
             ? await this.crossFileResolver.findMapDeclarationInMemberFile(word, memberToken.referencedFile, document, undefined, containing)
@@ -152,7 +171,8 @@ export class UserPrototypes {
         const hit = found ? { uri: found.location.uri, line: found.location.range.start.line } : null;
         memberMapLookups.delete(key);
         if (memberMapLookups.size >= MEMBER_MAP_LOOKUPS_KEPT) memberMapLookups.delete(memberMapLookups.keys().next().value!);
-        memberMapLookups.set(key, { version: document.version, epoch, hit });
+        // Stamped after the lookup, which has read both files into the cache.
+        memberMapLookups.set(key, { version: document.version, epoch, stamps: stampsOf(hit), hit });
         return hit;
     }
 

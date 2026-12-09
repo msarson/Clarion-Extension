@@ -107,6 +107,8 @@ export class TokenCache {
     // cache-key side). The entry stores the last writer's original URI for
     // consumers that enumerate the cache.
     private cache = new Map<string, CachedTokenData>();
+    /** #967 — how many times an open document's text was read anew (openEditCount). */
+    private openEdits = 0;
     // #188 — parsed tokens for CLOSED files (no live TextDocument), validated
     // by file mtime. Without this, every cross-file consumer (Find-All-
     // References, CodeLens counts) re-read + re-tokenized the same on-disk
@@ -390,6 +392,28 @@ export class TokenCache {
     }
 
     /**
+     * #967 — what this cache holds of `uri`, as a stamp that moves when the text it answers
+     * moves: the open document's version and length, else the closed-file entry's date and
+     * length; null when nothing is held. A map lookup, no I/O.
+     */
+    /**
+     * #967 — a count that moves whenever the text of any open document is read anew: an edit in
+     * the editor, a file opened. A memo of an answer read from files it cannot list (a lookup
+     * that found nothing) holds while this count does not move.
+     */
+    public openEditCount(): number {
+        return this.openEdits;
+    }
+
+    public textStamp(uri: string): string | null {
+        const key = TokenCache.canonicalKey(uri);
+        const open = this.cache.get(key);
+        if (open?.documentText !== undefined) return `open:${open.version}:${open.documentText.length}`;
+        const closed = this.closedFileCache.get(key);
+        return closed ? `closed:${closed.mtimeMs}:${closed.text?.length ?? ''}` : null;
+    }
+
+    /**
      * Get tokens for a document, using cached tokens if available
      * Implements incremental line-based re-tokenization for performance
      * @param document The text document
@@ -434,6 +458,9 @@ export class TokenCache {
                 logger.info(`🟢 [TC] Cache HIT v${document.version} tokens=${cached.tokens.length} uri=${document.uri}`);
                 return cached.tokens;
             }
+
+            // #967: an open document's text is (re)read below; see openEditCount.
+            this.openEdits++;
 
             // 🚀 DEBUG: Log incremental check
             if (cached) {
