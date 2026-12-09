@@ -44,6 +44,7 @@ import * as path from 'path';
 import { resolveMemberHeaderTokenForUri } from '../utils/MemberHeaderResolver';
 import { readSourceText } from '../utils/SourceText'; // #879
 import { pickedPrototypeAt, CallSite } from '../utils/MapPrototypePick'; // #948
+import { UserPrototypes } from '../utils/UserPrototypes'; // #967
 
 const logger = LoggerManager.getLogger("ImplementationProvider");
 logger.setLevel("error"); // Production: Only log errors
@@ -57,6 +58,8 @@ export class ImplementationProvider {
     private memberLocator: MemberLocatorService;
     /** #654 — the declaration a `receiver.member` names, shared with hover and Go to Definition. */
     private dottedAccess: DottedAccessResolver;
+    /** #967 — the program's prototypes of a built-in's name, to tell its call from the built-in's. */
+    private userPrototypes: UserPrototypes;
     /** Created on first use — only a weak argument reference that names a real procedure needs it. */
     private definitionProvider?: DefinitionProvider;
 
@@ -68,6 +71,7 @@ export class ImplementationProvider {
         this.overloadResolver = new MethodOverloadResolver();
         this.memberLocator = new MemberLocatorService(this.crossFileCache);
         this.dottedAccess = new DottedAccessResolver(this.memberLocator, this.overloadResolver);
+        this.userPrototypes = new UserPrototypes(this.mapResolver, this.crossFileResolver);
     }
 
     /**
@@ -118,6 +122,12 @@ export class ImplementationProvider {
             const detection = ProcedureCallDetector.isProcedureCallOrReference(document, position, wordRange);
 
             if (detection.isProcedure) {
+                // #967: a call the built-in takes by its argument count, and no procedure of the
+                // program does (`CLIP(T)` beside a user `Clip(STRING,LONG)`), is the built-in:
+                // it has no body to open, as Go to Definition has no declaration to open.
+                if (await this.userPrototypes.builtinByArgumentCount(word, line, wordRange.start.character, document)) {
+                    return null;
+                }
                 logger.info(`Detected procedure ${ProcedureCallDetector.getDetectionMessage(word, detection.isStartCall)}`);
                 const procedureTarget = await this.resolveProcedureReferenceImplementation(
                     word, document, position, line, tokens, detection.isArgumentReference, token);
