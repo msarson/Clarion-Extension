@@ -28,6 +28,16 @@ const MEMBER_PARENTS_KEPT = 64;
  */
 const memberParents = new Map<string, { version: number; epoch: number; path: string }>();
 
+/** How many answers of the MEMBER-file MAP lookup are remembered; the oldest goes first. */
+const MEMBER_MAP_LOOKUPS_KEPT = 256;
+/**
+ * The MEMBER-file MAP lookup's answer (the prototype's uri and line, or none), by module uri, name
+ * and local MAP scope, for the module's version and the cross-file epoch it was asked in. The
+ * lookup resolves the parent through the redirection and reads its MAPs; a built-in's name with
+ * no user prototype is asked on every hover and F12. Module-level, like memberParents.
+ */
+const memberMapLookups = new Map<string, { version: number; epoch: number; hit: { uri: string; line: number } | null }>();
+
 export class UserPrototypes {
     private tokenCache = TokenCache.getInstance();
 
@@ -36,8 +46,7 @@ export class UserPrototypes {
     /**
      * The MEMBER parent of `document`, or null. Asked on every built-in hover meets: the parent's
      * path is remembered per version of the module and cross-file epoch (a parent not found is
-     * not), and its tokens
-     * come from TokenCache, which tokenizes it once per change (#963).
+     * not), and its tokens come from TokenCache, which tokenizes it once per change (#963).
      */
     async memberParentDocument(document: TextDocument): Promise<{ doc: TextDocument; tokens: Token[] } | null> {
         const remembered = memberParents.get(document.uri);
@@ -89,15 +98,12 @@ export class UserPrototypes {
             if (declSource) collect(declSource.doc, declSource.tokens, decl.range.start.line);
         }
         // The MAP that names this module in a MODULE block, wherever the parent reaches it: a MAP
-        // in a file INCLUDEd outside the parent's own MAP too (#754). Go to Definition asks the
-        // same lookup for every built-in call, so it costs no walk of the include chain.
+        // in a file INCLUDEd outside the parent's own MAP too (#754). It reads the parent's MAPs
+        // only, never the include chain, and its answer is remembered (memberMapLookups).
         if (prototypes.length === 0) {
-            const memberToken = resolveMemberHeaderTokenForUri(tokens, document.uri);
-            const found = memberToken?.referencedFile
-                ? await this.crossFileResolver.findMapDeclarationInMemberFile(word, memberToken.referencedFile, document, undefined, containing)
-                : null;
-            const declSource = found ? this.documentAt(found.location.uri) : null;
-            if (found && declSource) collect(declSource.doc, declSource.tokens, found.location.range.start.line);
+            const found = await this.memberMapLookup(word, document, tokens, containing);
+            const declSource = found ? this.documentAt(found.uri) : null;
+            if (found && declSource) collect(declSource.doc, declSource.tokens, found.line);
         }
         if (prototypes.length === 0 && walkIncludes) {
             const hit = await this.mapResolver.findDeclarationInMapIncludes(word, document, tokens, true);
@@ -128,6 +134,26 @@ export class UserPrototypes {
         const indexed = StructureDeclarationIndexer.getInstance().findProcedure(word).length > 0;
         const prototypes = await this.prototypesFor(word, document, indexed);
         return prototypes.length > 0 && builtinFitsInstead(word, count, prototypes);
+    }
+
+    /**
+     * Where the MEMBER parent's MAP that names this module declares `word`, or null; remembered
+     * per module version and cross-file epoch.
+     */
+    private async memberMapLookup(word: string, document: TextDocument, tokens: Token[], containing?: string): Promise<{ uri: string; line: number } | null> {
+        const key = `${document.uri}|${word.toLowerCase()}|${containing?.toLowerCase() ?? ''}`;
+        const epoch = getCrossFileEpoch();
+        const remembered = memberMapLookups.get(key);
+        if (remembered && remembered.version === document.version && remembered.epoch === epoch) return remembered.hit;
+        const memberToken = resolveMemberHeaderTokenForUri(tokens, document.uri);
+        const found = memberToken?.referencedFile
+            ? await this.crossFileResolver.findMapDeclarationInMemberFile(word, memberToken.referencedFile, document, undefined, containing)
+            : null;
+        const hit = found ? { uri: found.location.uri, line: found.location.range.start.line } : null;
+        memberMapLookups.delete(key);
+        if (memberMapLookups.size >= MEMBER_MAP_LOOKUPS_KEPT) memberMapLookups.delete(memberMapLookups.keys().next().value!);
+        memberMapLookups.set(key, { version: document.version, epoch, hit });
+        return hit;
     }
 
     /** The document and tokens of a file a MAP INCLUDEs, or null when it cannot be read. */
