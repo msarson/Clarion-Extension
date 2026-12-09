@@ -36,6 +36,7 @@ import { CallSiteArgumentClassifier, ClassifierContext } from '../utils/CallSite
 import { StructureDeclarationIndexer } from '../utils/StructureDeclarationIndexer';
 import { serverSettings } from '../serverSettings'; // #559
 import { isAttributeKeyword } from '../utils/AttributeKeywords';
+import { isAttributeInAttributePositionAt, isInAttributePosition, tokenIndexAt } from '../utils/AttributePosition';
 import { FileRelationshipGraph } from '../FileRelationshipGraph';
 import { getLocalMapScope, LocalMapScope } from '../utils/LocalMapScopeHelper';
 import { CrossFileResolver } from '../utils/CrossFileResolver';
@@ -227,7 +228,8 @@ export class ReferencesProvider {
             // differ from the file-walk casing (Module.clw:196 AND
             // module.clw:196 in the same result set). Same discipline as the
             // #196/#252 rename-edit dedup: the key is the decoded lowercased path.
-            const locations = rawLocations && this.restoreOnDiskSpelling(this.dedupeByNormalizedLocation(rawLocations));
+            const locations = rawLocations && this.withoutAttributeUses(document, position,
+                this.restoreOnDiskSpelling(this.dedupeByNormalizedLocation(rawLocations)));
             const result = locations && locations.length > 0 ? locations : null;
             resultCount = result?.length ?? -1;
             return result;
@@ -301,6 +303,38 @@ export class ReferencesProvider {
         }
     }
 
+    /**
+     * #960: the references of a procedure named like an attribute (First, Name, Type ...)
+     * leave out the places where the word stands as an attribute (`,FIRST`, `,NAME('x')`):
+     * the text search finds the word there too. Any other word passes untouched.
+     */
+    private withoutAttributeUses(document: TextDocument, position: { line: number; character: number }, locations: Location[]): Location[] {
+        const range = TokenHelper.getWordRangeAtPosition(document, position);
+        if (!range || !isAttributeKeyword(document.getText(range))) return locations;
+        const tokensOf = new Map<string, Token[]>();
+        return locations.filter(loc => {
+            let tokens = tokensOf.get(loc.uri);
+            if (!tokens) {
+                tokens = loc.uri === document.uri ? this.tokenCache.getTokens(document) : this.getTokensForUri(loc.uri);
+                tokensOf.set(loc.uri, tokens);
+            }
+            return !isAttributeInAttributePositionAt(tokens, loc.range.start.line, loc.range.start.character);
+        });
+    }
+
+    /**
+     * #960: true when the token under the cursor, though its word is an attribute keyword,
+     * names a symbol: a label, a call or a plain name, or an Attribute token standing outside
+     * attribute position (a call of a procedure named First arrives as one).
+     */
+    private namesSymbolDespiteAttributeWord(tokens: Token[], position: { line: number; character: number }): boolean {
+        const i = tokenIndexAt(tokens, position.line, position.character);
+        if (i < 0) return false;
+        const t = tokens[i];
+        if (t.type === TokenType.Label || t.type === TokenType.Function || t.type === TokenType.Variable) return true;
+        return t.type === TokenType.Attribute && !isInAttributePosition(tokens, i);
+    }
+
     private async provideReferencesUnfiltered(
         document: TextDocument,
         position: { line: number; character: number },
@@ -331,8 +365,10 @@ export class ReferencesProvider {
             return null;
         }
 
-        // Attribute keywords (ONCE, PRIVATE, VIRTUAL, DERIVED, etc.) are not symbols
-        if (isAttributeKeyword(word)) {
+        // Attribute keywords (ONCE, PRIVATE, VIRTUAL, DERIVED, etc.) are not symbols - where they
+        // stand as one. #960: a procedure may share the word (First, Name, Type ...); its label,
+        // its prototype and its calls are searched like any other name.
+        if (isAttributeKeyword(word) && !this.namesSymbolDespiteAttributeWord(tokens, position)) {
             logger.info(`⏭️ [FAR] Skipping attribute keyword "${word}" — not a referenceable symbol`);
             return null;
         }

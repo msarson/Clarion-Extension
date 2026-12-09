@@ -2,6 +2,7 @@ import { compiledIncludeTest } from '../utils/ConditionalIncludes'; // #807
 import { Definition, Location, Position, Range, DocumentSymbol, CancellationToken } from 'vscode-languageserver-protocol';
 import { TextDocument } from 'vscode-languageserver-textdocument';
 import { ProcedureSignatureUtils } from '../utils/ProcedureSignatureUtils'; // #825
+import { isAttributeInAttributePositionAt } from '../utils/AttributePosition'; // #960
 import { SolutionManager } from '../solution/solutionManager';
 import * as path from 'path';
 import * as fs from 'fs';
@@ -103,6 +104,12 @@ export class DefinitionProvider {
 
             // Don't navigate on words inside comments or after line-continuation markers
             if (TokenHelper.isPositionInComment(tokens, position.line, position.character)) {
+                return null;
+            }
+
+            // #960: an attribute where an attribute stands (`,FIRST`, `,TYPE`, `,NAME('x')`)
+            // declares nothing to go to, though a procedure may share its word.
+            if (isAttributeInAttributePositionAt(tokens, position.line, position.character)) {
                 return null;
             }
 

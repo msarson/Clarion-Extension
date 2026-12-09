@@ -195,6 +195,18 @@ suite('#960 the unresolved-call check on a procedure named like an attribute', (
         });
     }
 
+    // The check is opt-in. A call of First that nothing declares names no procedure, as a call of
+    // Alpha does not; both warn alike. Before #960 the Attribute token was not seen as a call.
+    for (const n of ['First', 'Use', 'Alpha']) {
+        test(`an undeclared call of ${n} is flagged as Alpha's is; the window's USE, ICON and MSG are not`, async () => {
+            const code = ['  PROGRAM', '  MAP', '  END', "Win WINDOW('x'),AT(0,0,10,10)", "  BUTTON('a'),USE(?a), |", "    ICON('b'),MSG('c')", '  END', '  CODE', `  ${n}()`, `  ${n}`];
+            assert.deepStrictEqual(await run(code.join('\r\n')), [
+                `Procedure '${n}' is not declared in this solution.`,
+                `Procedure '${n}' is not declared in this solution.`,
+            ]);
+        });
+    }
+
     test('the attributes of a declaration are never flagged', async () => {
         assert.deepStrictEqual(await run(HOST('Alpha').slice(0, 28).concat(['  Other()']).join('\r\n')), []);
     });

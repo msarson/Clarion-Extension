@@ -96,7 +96,15 @@ export class HoverRouter {
             // 1. Handle special keywords (MODULE, TO, ELSE, PROCEDURE)
             const keywordHover = this.handleSpecialKeywords(context);
             mark('keywords');
-            if (keywordHover) return keywordHover;
+            if (keywordHover) {
+                // #960: a procedure named Type is called as the TYPE built-in is; the one the
+                // program declares wins, as F12 has it.
+                if (word.toUpperCase() === 'TYPE' && /^\s*\(/.test(line.slice(wordRange.end.character))) {
+                    const declared = await this.procedureResolver.resolveProcedureCall(word, document, position, wordRange, line);
+                    if (declared) return declared;
+                }
+                return keywordHover;
+            }
 
             // 1.5 Handle IMPLEMENTS(InterfaceName) hover
             const implementsHover = this.handleImplementsHover(line, position, tokens);

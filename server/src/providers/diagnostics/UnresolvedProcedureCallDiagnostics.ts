@@ -2,6 +2,7 @@ import { TextDocument } from 'vscode-languageserver-textdocument';
 import { Diagnostic, DiagnosticSeverity } from 'vscode-languageserver/node';
 import { Token, TokenType } from '../../ClarionTokenizer';
 import { TokenHelper } from '../../utils/TokenHelper';
+import { isAttributeNamedCall } from '../../utils/AttributePosition';
 import { KeywordService } from '../../utils/KeywordService';
 import { BuiltinFunctionService } from '../../utils/BuiltinFunctionService';
 import { CompilerFlagService } from '../../utils/CompilerFlagService';
@@ -260,6 +261,8 @@ export function isCall(tokens: Token[], i: number): boolean {
     if (t.type === TokenType.StructurePrefix) {
         return !!next && next.line === t.line && next.value === '(' && next.start === t.start + t.value.length;
     }
+    // #960: a procedure named like an attribute (First, Name, Type ...) is called as one.
+    if (t.type === TokenType.Attribute) return isAttributeNamedCall(tokens, i);
     if (t.type !== TokenType.Variable) return false;
     const prev = tokens[i - 1];
     if (prev && prev.line === t.line) return false;

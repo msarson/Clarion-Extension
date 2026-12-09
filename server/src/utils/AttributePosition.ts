@@ -1,0 +1,81 @@
+import { Token, TokenType } from '../tokenizer/TokenTypes';
+
+/**
+ * #960 - where an attribute word stands decides what it is.
+ *
+ * The tokenizer reads a word on its attribute list (FIRST, NAME, TYPE, USE, PRE, STATIC,
+ * OWNER ...) as an Attribute wherever it stands, but a procedure may carry any of those
+ * names, and its calls then arrive as Attribute tokens too. A real attribute always follows
+ * a comma of its declaration: `,PRE(REC)`, `,NAME('x')`, `,FIRST`, or a `|` continuation
+ * whose line ended in that comma. A call never does, unless it is an argument, and an
+ * argument sits inside the parentheses of its call.
+ */
+
+/**
+ * True when tokens[i] stands where an attribute stands: right after a comma of its
+ * statement, outside any parentheses. The statement is followed back over `|`
+ * continuations.
+ */
+export function isInAttributePosition(tokens: Token[], i: number): boolean {
+    let line = tokens[i]?.line;
+    if (line === undefined) return false;
+    let previous: Token | undefined;
+    let depth = 0;
+    for (let j = i - 1; j >= 0; j--) {
+        const t = tokens[j];
+        if (t.line !== line) {
+            // The last token of an earlier line: the statement goes on there only through a `|`.
+            if (t.type !== TokenType.LineContinuation) break;
+            line = t.line;
+            continue;
+        }
+        if (t.type === TokenType.LineContinuation || t.type === TokenType.Comment) continue;
+        if (!previous) previous = t;
+        if (t.value === ')') depth++;
+        else if (t.value === '(') {
+            if (depth === 0) return false; // inside a call's arguments
+            depth--;
+        }
+    }
+    return previous?.value === ',';
+}
+
+/** True when the line before tokens[i]'s line ends in a `|`, so tokens[i] does not start a statement. */
+function continuesStatement(tokens: Token[], i: number): boolean {
+    const prev = tokens[i - 1];
+    return !!prev && prev.line < tokens[i].line && prev.type === TokenType.LineContinuation;
+}
+
+/**
+ * True when tokens[i], an Attribute token, is a call of a procedure that shares the word:
+ * not in attribute position, and either followed by `(` on its line or standing alone as
+ * a statement (`  First`, `  First.`), as a bare Variable call does.
+ */
+export function isAttributeNamedCall(tokens: Token[], i: number): boolean {
+    const t = tokens[i];
+    if (!t || t.type !== TokenType.Attribute) return false;
+    if (isInAttributePosition(tokens, i)) return false;
+    const next = tokens[i + 1];
+    if (next && next.line === t.line && next.value === '(') return true;
+    const prev = tokens[i - 1];
+    if (prev && prev.line === t.line) return false;
+    if (continuesStatement(tokens, i)) return false;
+    if (!next || next.line !== t.line) return true;
+    return next.type === TokenType.EndStatement && (!tokens[i + 2] || tokens[i + 2].line !== t.line);
+}
+
+/**
+ * The index of the token covering (line, character), or -1. A token that contains the
+ * character wins over one that merely ends there: at the start of `FIRST` in `,FIRST` the
+ * comma ends where FIRST begins.
+ */
+export function tokenIndexAt(tokens: Token[], line: number, character: number): number {
+    const inside = tokens.findIndex(t => t.line === line && character >= t.start && character < t.start + t.value.length);
+    return inside >= 0 ? inside : tokens.findIndex(t => t.line === line && character === t.start + t.value.length);
+}
+
+/** True when the token covering (line, character) is an Attribute standing in attribute position. */
+export function isAttributeInAttributePositionAt(tokens: Token[], line: number, character: number): boolean {
+    const i = tokenIndexAt(tokens, line, character);
+    return i >= 0 && tokens[i].type === TokenType.Attribute && isInAttributePosition(tokens, i);
+}
