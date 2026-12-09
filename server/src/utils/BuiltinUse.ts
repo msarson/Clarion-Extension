@@ -75,7 +75,10 @@ export function mayBeBuiltinUse(lineReader: LineReader, lineNo: number, characte
     const line = lineReader(lineNo) ?? '';
     const start = wordStartAt(line, character, word);
     if (start < 0) return true;
-    if (start === 0 && isLabelColumn(lineReader, lineNo)) return false;
+    // A label declares the name: data (`Size LONG`) is the program's, not the built-in. The
+    // label of a procedure (its prototype or its body) keeps the path it had before #963:
+    // Find All References lists such a procedure through the procedure search (#924).
+    if (start === 0 && isLabelColumn(lineReader, lineNo)) return /^\S+\s+(?:PROCEDURE|FUNCTION)\b/i.test(line);
     const member = memberKindAt(lineReader, lineNo, start);
     if (member === 'prefix') return false;
     if (isWrittenAsCall(line, start, word)) return true;

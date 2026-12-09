@@ -46,6 +46,12 @@ suite('#963 BuiltinUse - where the built-in may be meant', () => {
         assert.strictEqual(may(['Clip     LONG'], 'Clip'), false);
     });
 
+    test("a procedure's own label keeps the reading it had before #963 (#924)", () => {
+        assert.strictEqual(may(['Disable PROCEDURE(LONG pWhat)'], 'Disable'), true, 'a prototype or body');
+        assert.strictEqual(may(['Clip FUNCTION(STRING s),STRING'], 'Clip'), true);
+        assert.strictEqual(call(['Disable PROCEDURE(LONG pWhat)'], 'Disable'), false, 'never a call of the built-in');
+    });
+
     test('a word that opens a continuation line at column 0 is not a label', () => {
         assert.strictEqual(may(['  x = |', 'CLIP(x)'], 'CLIP'), true);
         assert.strictEqual(call(['  x = |', 'CLIP(x)'], 'CLIP'), true);
