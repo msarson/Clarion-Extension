@@ -288,13 +288,12 @@ const SHAPES: Sources = {
 suite('#970 - shapes around a field\'s own declaration', () => {
     const ask = useFixture(SHAPES);
 
-    // Which declaration the name inside LIKE(...) goes to is a separate question: a bare global
-    // declared after a same-named class member resolves to the member. Pinned here is only that
-    // the cursor there is not on the field's own declaration.
-    test('the name inside LIKE(...) on a field\'s line is not the field', async () => {
+    // The name inside LIKE(...) is the global declared after the class member (#975), not the
+    // field on whose line it stands.
+    test('the name inside LIKE(...) on a field\'s line is the global, not the field', async () => {
         const here = await ask('q.clw', 14, 'Total');
-        assert.ok(here.f12.length > 0 && !here.f12.includes('q.clw:14'), `Go to Definition: ${here.f12.join(' ')}`);
-        assert.ok(!(here.hover ?? []).includes('q.clw:14'), `hover: ${(here.hover ?? []).join(' ')}`);
+        assert.deepStrictEqual(here.f12, ['q.clw:12'], 'Go to Definition');
+        assert.deepStrictEqual(here.hover, ['q.clw:12'], 'hover');
         assert.ok(!here.card.includes('Sums.Total'), `hover card: ${here.card}`);
         assert.ok(!here.refs.includes('q.clw:29:7'), `Find All References: ${here.refs.join(' ')}`);
     });

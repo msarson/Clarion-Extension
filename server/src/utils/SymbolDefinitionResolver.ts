@@ -11,6 +11,7 @@ import { TokenHelper } from './TokenHelper';
 import { ClarionDocumentSymbolProvider, symbolLabel } from '../providers/ClarionDocumentSymbolProvider';
 import LoggerManager from '../logger';
 import { findLabelQualifiedMember } from './LabelQualifiedMember';
+import { isClassMemberLabel } from './TokenIndexes';
 
 const logger = LoggerManager.getLogger("SymbolDefinitionResolver");
 logger.setLevel("error");
@@ -81,6 +82,11 @@ export class SymbolDefinitionResolver {
 
         // Check each label token for prefix validation
         for (const token of labelTokens) {
+            // #975: a bare name never names a member of a CLASS or an INTERFACE.
+            if (!hasPrefix && isClassMemberLabel(tokens, token)) {
+                logger.info(`❌ CLASS-MEMBER-REJECT: "${token.value}" at line ${token.line} is a class member — bare reference is invalid`);
+                continue;
+            }
             // #265: fields declared inside a structure carrying PRE() are only
             // addressable as Pre:Field or Structure.Field (Language Reference,
             // PRE attribute) — a bare word must never bind to them. The tokenizer

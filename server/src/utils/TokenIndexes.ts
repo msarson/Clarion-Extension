@@ -17,6 +17,7 @@ interface Indexes {
     structuresByLabel?: Buckets;
     topLabels?: Buckets;
     includes?: Token[];
+    classMembers?: Set<Token>;
     memberHeader?: { token: Token | undefined };
 }
 const memo = new WeakMap<Token[], Indexes>();
@@ -66,6 +67,31 @@ export function topLevelLabels(tokens: Token[], name: string): Token[] {
         }
     }
     return ix.topLabels.get(name.toLowerCase()) ?? NONE;
+}
+
+/**
+ * #975 — whether `t` is the column-0 label of a member of a CLASS or an INTERFACE: a line inside its
+ * body. A member is reached only through its object (`Obj.Total`, `SELF.Total`); a bare name never
+ * names one, even in a method of its own class (`Unknown identifier` on Clarion 10 and 12).
+ */
+export function isClassMemberLabel(tokens: Token[], t: Token): boolean {
+    const ix = indexesOf(tokens);
+    if (!ix.classMembers) {
+        const members = new Set<Token>();
+        let bodyFrom = -1;
+        let bodyTo = -1;
+        for (const x of tokens) {
+            if (x.type === TokenType.Structure && (x.subType === TokenType.Class || x.subType === TokenType.Interface) &&
+                x.finishesAt !== undefined && x.finishesAt > x.line) {
+                bodyFrom = x.line;
+                bodyTo = x.finishesAt;
+            } else if (x.type === TokenType.Label && x.start === 0 && x.line > bodyFrom && x.line < bodyTo) {
+                members.add(x);
+            }
+        }
+        ix.classMembers = members;
+    }
+    return ix.classMembers.has(t);
 }
 
 /** INCLUDE tokens that name a file. */

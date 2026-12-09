@@ -1,5 +1,6 @@
 import { Token, TokenType } from '../tokenizer/TokenTypes';
 import { tokensOnLine } from './TokenLineIndex';
+import { isClassMemberLabel } from './TokenIndexes';
 
 /**
  * #960 - where an attribute word stands decides what it is.
@@ -142,6 +143,16 @@ export function ownStructureFieldLabel(tokens: Token[], line: number, character:
     const parent = label?.parent;
     return parent?.type === TokenType.Structure && LABEL_QUALIFIED_STRUCTURES.has(parent.value.toUpperCase())
         ? label : undefined;
+}
+
+/**
+ * #975 - the label token of the member `word` of a CLASS or an INTERFACE declared on `line`, with
+ * the cursor on that label: a property or a method prototype. Undefined otherwise. A member is
+ * reached only through its object, so its bare label names nothing else (a same-named global).
+ */
+export function ownClassMemberLabel(tokens: Token[], line: number, character: number, word: string): Token | undefined {
+    const label = labelUnderCursor(tokens, line, character, word);
+    return label && isClassMemberLabel(tokens, label) ? label : undefined;
 }
 
 /**

@@ -2,7 +2,8 @@ import { compiledIncludeTest } from '../utils/ConditionalIncludes'; // #807
 import { Definition, Location, Position, Range, DocumentSymbol, CancellationToken } from 'vscode-languageserver-protocol';
 import { TextDocument } from 'vscode-languageserver-textdocument';
 import { ProcedureSignatureUtils } from '../utils/ProcedureSignatureUtils'; // #825
-import { isAttributeUseAt, ownPrefixedFieldName, ownStructureFieldLabel } from '../utils/AttributePosition'; // #960, #966, #970
+import { isAttributeUseAt, ownClassMemberLabel, ownPrefixedFieldName, ownStructureFieldLabel } from '../utils/AttributePosition'; // #960, #966, #970, #975
+import { isClassMemberLabel } from '../utils/TokenIndexes'; // #975
 import { SolutionManager } from '../solution/solutionManager';
 import * as path from 'path';
 import * as fs from 'fs';
@@ -187,8 +188,11 @@ export class DefinitionProvider {
             // landed on a same-named label elsewhere (a class member).
             // #970: so does the declaration of a field without a prefix, reached only through
             // its structure (`Sums.Total`).
+            // #975: and the declaration of a member of a CLASS or an INTERFACE, reached only through
+            // its object: the word search landed on a same-named global.
             if (ownPrefixedFieldName(tokens, position.line, position.character, word) ||
-                ownStructureFieldLabel(tokens, position.line, position.character, word)) {
+                ownStructureFieldLabel(tokens, position.line, position.character, word) ||
+                ownClassMemberLabel(tokens, position.line, position.character, word)) {
                 return null;
             }
 
@@ -1776,9 +1780,11 @@ export class DefinitionProvider {
      */
     private findTypeInThisFile(word: string, document: TextDocument): Location | null {
         const name = word.toLowerCase();
-        const declaration = this.tokenCache.getTokens(document).find(t =>
+        const tokens = this.tokenCache.getTokens(document);
+        // #975: not a member of a CLASS or an INTERFACE: `LIKE(Total)` names the global Total.
+        const declaration = tokens.find(t =>
             (t.type === TokenType.Structure && t.label?.toLowerCase() === name) ||
-            (t.type === TokenType.Label && t.start === 0 && t.value.toLowerCase() === name));
+            (t.type === TokenType.Label && t.start === 0 && t.value.toLowerCase() === name && !isClassMemberLabel(tokens, t)));
         if (!declaration) return null;
         return Location.create(document.uri, labelRange(declaration.line, declaration.label ?? declaration.value));
     }

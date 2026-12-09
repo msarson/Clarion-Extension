@@ -9,6 +9,7 @@ import { SymbolFinderService, resetSymbolFinderPerfStats, readSymbolFinderPerfSt
 import { StructureDeclarationIndexer } from '../../utils/StructureDeclarationIndexer';
 import { CLARION_STRUCTURAL_WORDS } from '../../services/ReferenceCountIndex';
 import { makeTimeSlicer } from '../../utils/cooperativeScan';
+import { isClassMemberLabel } from '../../utils/TokenIndexes'; // #975
 import LoggerManager from '../../logger';
 
 // Inherit the default log level (debug in dev, error in release per
@@ -203,8 +204,9 @@ function buildScopeContext(tokens: Token[], document: TextDocument): ScopeContex
 
     const declaredNames = new Set<string>();
     for (const t of tokens) {
+        // #975: not a member of a CLASS or an INTERFACE, which a bare name never names.
         if (t.type === TokenType.Label && t.value) {
-            declaredNames.add(t.value.toUpperCase());
+            if (!isClassMemberLabel(tokens, t)) declaredNames.add(t.value.toUpperCase());
         } else if (t.type === TokenType.Variable && t.value && !isInsideCode(t.line)) {
             declaredNames.add(t.value.toUpperCase());
         }

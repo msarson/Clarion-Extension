@@ -28,7 +28,7 @@ import { ProcedureHoverResolver } from './hover/ProcedureHoverResolver';
 import { MethodHoverResolver } from './hover/MethodHoverResolver';
 import { RoutineHoverResolver } from './hover/RoutineHoverResolver';
 import { HoverContextBuilder } from './hover/HoverContextBuilder';
-import { ownPrefixedFieldName, ownQualifiedFieldName, ownStructureFieldLabel } from '../utils/AttributePosition'; // #966, #970
+import { ownClassMemberLabel, ownPrefixedFieldName, ownQualifiedFieldName, ownStructureFieldLabel } from '../utils/AttributePosition'; // #966, #970, #975
 import { FileDefinitionResolver } from '../utils/FileDefinitionResolver';
 import { HoverRouter } from './hover/HoverRouter';
 import { StructureFieldResolver } from './hover/StructureFieldResolver';
@@ -256,13 +256,17 @@ export class HoverProvider {
             // GROUP(Type), INTERFACE(Type), or LIKE(Type) — skip all slow symbol resolution
             // and go straight to the SDI-based type lookup.
             {
-                const typeArgRegex = /\b(?:CLASS|INTERFACE|QUEUE|GROUP|LIKE)\s*\(\s*([A-Za-z_]\w*)\b/gi;
+                const typeArgRegex = /\b(CLASS|INTERFACE|QUEUE|GROUP|LIKE)\s*\(\s*([A-Za-z_]\w*)\b/gi;
                 let typeArgMatch: RegExpExecArray | null;
                 while ((typeArgMatch = typeArgRegex.exec(line)) !== null) {
-                    if (typeArgMatch[1].toLowerCase() === word.toLowerCase()) {
+                    if (typeArgMatch[2].toLowerCase() === word.toLowerCase()) {
                         // #698 — the index holds include files; a type declared in this file is
                         // answered from its tokens, with the same card.
-                        return (await this.checkClassTypeHover(word, document, true)) ?? this.sameFileTypeHover(word, document, tokens);
+                        const typeHover = (await this.checkClassTypeHover(word, document, true)) ?? this.sameFileTypeHover(word, document, tokens);
+                        // #975: LIKE(...) also takes a variable (`Total LIKE(Total)`), which the
+                        // lookups below answer.
+                        if (typeHover || typeArgMatch[1].toUpperCase() !== 'LIKE') return typeHover;
+                        break;
                     }
                 }
             }
@@ -336,6 +340,11 @@ export class HoverProvider {
                 const dottedFieldHover = await this.resolveDottedFieldHover(tokens, document, position);
                 mark('dottedField(noScope)');
                 if (dottedFieldHover) return dottedFieldHover;
+
+                // #975: the declaration of a member of a CLASS or an INTERFACE shows the member;
+                // the global lookup below finds only a same-named global.
+                const ownMember = ownClassMemberLabel(tokens, position.line, position.character, word);
+                if (ownMember) return this.variableResolver.classMemberDeclarationHover(ownMember, tokens, document, position.line);
 
                 // Check for global variable (in current file or MEMBER parent)
                 const globalVarHover = await this.variableResolver.findGlobalVariableHover(word, tokens, document, position.line);

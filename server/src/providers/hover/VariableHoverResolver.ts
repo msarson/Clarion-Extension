@@ -250,6 +250,15 @@ export class VariableHoverResolver {
     }
 
     /**
+     * #975 — the card of a member of a CLASS or an INTERFACE on its own declaration. A bare name
+     * never names a member, so the global lookups above no longer find it; the card is the one
+     * they built for it.
+     */
+    async classMemberDeclarationHover(member: Token, tokens: Token[], document: TextDocument, hoverLine?: number): Promise<Hover> {
+        return this.globalCard(member, tokens, document, hoverLine);
+    }
+
+    /**
      * Search the INCLUDE chain of a file and equates.clw for a label.
      * Also handles prefix:field notation (e.g. "SetG:SettingsGroup") by looking for
      * structure fields with the matching PRE prefix and field name.

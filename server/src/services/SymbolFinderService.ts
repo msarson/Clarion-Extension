@@ -15,7 +15,7 @@
 
 import { compiledIncludeTest } from '../utils/ConditionalIncludes'; // #807
 import { tokensOnLine, findInLineRange } from '../utils/TokenLineIndex';
-import { topLevelLabels } from '../utils/TokenIndexes';
+import { isClassMemberLabel, topLevelLabels } from '../utils/TokenIndexes';
 import { globalScopeIndex } from '../utils/GlobalScopeIndex';
 import { TextDocument } from 'vscode-languageserver-textdocument';
 import { Token, TokenType } from '../ClarionTokenizer';
@@ -884,10 +884,12 @@ export class SymbolFinderService {
         const moduleScopeEndLine = firstProcToken ? firstProcToken.line : Number.MAX_SAFE_INTEGER;
         
         // Find variable in module scope (exclude structure fields which have a parent token)
+        // #975: and the members of a CLASS or an INTERFACE, which a bare name never names.
         const candidateVars = topLevelLabels(tokens, word).filter(t => // #711 — was a walk of every token
             t.type === TokenType.Label &&
             t.start === 0 &&
             t.parent === undefined &&
+            !isClassMemberLabel(tokens, t) &&
             t.line < moduleScopeEndLine &&
             t.value.toLowerCase() === word.toLowerCase()
         );

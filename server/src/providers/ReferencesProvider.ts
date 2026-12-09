@@ -53,6 +53,7 @@ import { resolvePrefixedName } from '../utils/PrefixChain';
 import { controlsOf, resolveFieldEquate } from '../utils/FieldEquateResolver';
 import { isBareExecutionMarker } from '../utils/ExecutionMarker';
 import { tokensOnLine } from '../utils/TokenLineIndex';
+import { isClassMemberLabel } from '../utils/TokenIndexes'; // #975
 import { onDiskSpelling, pathToCanonicalUri, toCanonicalUri, toFsPath } from '../utils/UriUtils';
 import LoggerManager from '../logger';
 import { resolveMemberHeaderTokenForUri } from '../utils/MemberHeaderResolver';
@@ -4894,6 +4895,12 @@ export class ReferencesProvider {
                         token.start === 0 &&
                         (token.structurePrefix || SymbolFinderService.requiresDotQualification(token)) &&
                         !(fileUri === declarationUri && token.line === declarationLine)) {
+                        continue;
+                    }
+                    // #975 — nor is the label of a member of a CLASS or an INTERFACE: a member is
+                    // reached only through its object, never by the bare word.
+                    if (scopeType !== 'field' && token.start === 0 && !isDeclarationLabel &&
+                        isClassMemberLabel(tokens, token)) {
                         continue;
                     }
                     // #827 — the tail of a colon type in a declaration (`*HTTP:Answer answer`
