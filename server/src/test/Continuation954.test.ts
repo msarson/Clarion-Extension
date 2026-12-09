@@ -81,6 +81,51 @@ suite('A blank line after a continuation ends the statement (#954)', () => {
         assert.deepStrictEqual(planSparseLines(lines, 'Target').nameStatements, [1, 3]);
     });
 
+    test('#771 with CRLF line endings: a blank line ends the statement, a bar-only line does not', () => {
+        assert.strictEqual(moduleType(classThenModule('').replace(/\n/g, '\r\n')), TokenType.Structure);
+        assert.strictEqual(moduleType(classThenModule('      ').replace(/\n/g, '\r\n')), TokenType.Structure);
+        assert.strictEqual(moduleType(classThenModule("              |").replace(/\n/g, '\r\n')), TokenType.Attribute);
+    });
+
+    suite('a continuation and a blank line inside an OMIT block', () => {
+        // The tokenizer reads the lines of an OMIT block as it reads any others; the terminator
+        // line gives no token.
+        function omitted(between: string): string {
+            return [
+                "  PROGRAM",                         // 0
+                "  MAP",                             // 1
+                "  END",                             // 2
+                "ProgressDlg   CLASS(),TYPE",        // 3
+                "              END",                 // 4
+                "  OMIT('***')",                     // 5
+                "Other   CLASS(),TYPE, |",           // 6
+                between,                             // 7
+                "              MODULE('Other.clw')", // 8
+                "              END",                 // 9
+                "  ***",                             // 10
+                "  CODE",                            // 11
+                "  x# = 1",                          // 12
+                ""].join('\r\n');
+        }
+        const shape = (code: string, keep: (line: number) => boolean) => new ClarionTokenizer(code).tokenize()
+            .filter(t => keep(t.line)).map(t => `${t.line}:${t.start}:${t.type}:${t.value}`);
+
+        test('in the block, MODULE after the blank line starts a new statement', () => {
+            const module = new ClarionTokenizer(omitted('')).tokenize().filter(t => t.value.toUpperCase() === 'MODULE');
+            assert.deepStrictEqual(module.map(t => [t.line, t.type]), [[8, TokenType.Structure]]);
+        });
+
+        test('the terminator line gives no token', () => {
+            assert.deepStrictEqual(shape(omitted(''), l => l === 10), []);
+        });
+
+        test('nothing outside the block moves: the same tokens as with a comment line, which already ended it', () => {
+            const outside = (l: number) => l < 5 || l > 10;
+            assert.deepStrictEqual(shape(omitted(''), outside), shape(omitted('! a note'), outside));
+            assert.deepStrictEqual(shape(omitted(''), outside), shape(omitted('              |'), outside));
+        });
+    });
+
     test('control: a direct continuation is unchanged', () => {
         assert.strictEqual(moduleType(classThenModule(null)), TokenType.Attribute);
         assert.strictEqual(queueIsStructure(prototypeWithQueue(null)), false);
