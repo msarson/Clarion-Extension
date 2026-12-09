@@ -99,14 +99,15 @@ const byPlace = (a: string, b: string) => {
     return fa.localeCompare(fb) || parseInt(la, 10) - parseInt(lb, 10) || parseInt(ca ?? '0', 10) - parseInt(cb ?? '0', 10);
 };
 
-suite('#975 - a global declared after a same-named class member', () => {
+/** The answers with the cursor one character into the last `word` on `line` of p.clw, memoised. */
+function useFixture(sources: Sources): (line: number, word: string) => Promise<Answers> {
     let fx: ReferencesFixture;
     let doc: TextDocument;
     const memo = new Map<string, Promise<Answers>>();
 
     suiteSetup(async () => {
         setServerInitialized(true);
-        fx = await createReferencesFixture(SOURCES, { App: ['p.clw'] });
+        fx = await createReferencesFixture(sources, { App: ['p.clw'] });
         doc = fx.open('p.clw');
     });
     suiteTeardown(async () => {
@@ -117,13 +118,12 @@ suite('#975 - a global declared after a same-named class member', () => {
         }
     });
 
-    /** The answers with the cursor one character into the last `word` on `line` of p.clw, memoised. */
-    const ask = (line: number, word: string): Promise<Answers> => {
+    return (line: number, word: string): Promise<Answers> => {
         const key = `${line}|${word}`;
         let pending = memo.get(key);
         if (!pending) {
             pending = (async () => {
-                const at = SOURCES['p.clw'][line].lastIndexOf(word);
+                const at = sources['p.clw'][line].lastIndexOf(word);
                 assert.ok(at >= 0, `no "${word}" on line ${line}`);
                 const position = { line, character: at + 1 };
                 const def = await new DefinitionProvider().provideDefinition(doc, position);
@@ -155,6 +155,10 @@ suite('#975 - a global declared after a same-named class member', () => {
         }
         return pending;
     };
+}
+
+suite('#975 - a global declared after a same-named class member', () => {
+    const ask = useFixture(SOURCES);
 
     interface Symbol { what: string; declaration: number; uses: string[]; from: Array<[string, number]> }
 
@@ -294,5 +298,179 @@ suite('#975 - a bare name of a class member, with no global, is undeclared', () 
         } finally {
             TokenCache.getInstance().clearTokens(doc.uri);
         }
+    });
+});
+
+/**
+ * A class declared in a procedure's data section, beside a local and a parameter named as its
+ * members, and a ROUTINE's own variable named as one. Builds on Clarion 10 and the Clarion 12 beta.
+ */
+const LOCAL: Sources = {
+    'p.clw': [
+        '  PROGRAM',                       // 0
+        '  MAP',                           // 1
+        '    Proc(LONG Count)',            // 2
+        '  END',                           // 3
+        '  CODE',                          // 4
+        '  Proc(1)',                       // 5
+        'Proc     PROCEDURE(LONG Count)',  // 6
+        'Loc      CLASS',                  // 7
+        'Total      LONG',                 // 8  a member of the local class
+        'Count      LONG',                 // 9  a member named as the parameter
+        'Sub        LONG',                 // 10 a member named as the routine's variable
+        'Init       PROCEDURE',            // 11
+        '         END',                    // 12
+        'Total    LONG',                   // 13 a local named as a member
+        '  CODE',                          // 14
+        '  Loc.Total = 1',                 // 15
+        '  Total = 2',                     // 16 the local
+        '  Count = 3',                     // 17 the parameter
+        '  Loc.Init()',                    // 18
+        '  DO Rtn',                        // 19
+        'Rtn      ROUTINE',                // 20
+        '  DATA',                          // 21
+        'Sub      LONG',                   // 22 the routine's variable
+        '  CODE',                          // 23
+        '  Sub = 4',                       // 24
+        'Loc.Init PROCEDURE',              // 25
+        '  CODE',                          // 26
+        '  SELF.Total = 5',                // 27
+        '  SELF.Sub = 6',                  // 28
+    ],
+};
+
+suite('#975 - a local class beside a local, a parameter and a routine variable of its members\' names', () => {
+    const ask = useFixture(LOCAL);
+
+    test('the member\'s declaration: Go to Definition goes nowhere, hover and References are the member\'s', async () => {
+        const here = await ask(8, 'Total');
+        assert.deepStrictEqual(here.f12, [], 'Go to Definition');
+        assert.deepStrictEqual(here.hover, ['p.clw:8'], 'hover');
+        assert.deepStrictEqual(here.refs, ['p.clw:8:0', 'p.clw:15:6', 'p.clw:27:7'], 'Find All References');
+    });
+    test('Loc.Total is the member', async () => {
+        const here = await ask(15, 'Total');
+        assert.deepStrictEqual(here.f12, ['p.clw:8'], 'Go to Definition');
+        assert.deepStrictEqual(here.hover, ['p.clw:8'], 'hover');
+    });
+    test('a bare Total in the procedure is the local', async () => {
+        for (const line of [13, 16]) {
+            const here = await ask(line, 'Total');
+            if (line === 16) assert.deepStrictEqual(here.f12, ['p.clw:13'], `Go to Definition, line ${line}`);
+            assert.deepStrictEqual(here.hover, ['p.clw:13'], `hover, line ${line}`);
+            assert.deepStrictEqual(here.refs, ['p.clw:13:0', 'p.clw:16:2'], `Find All References, line ${line}`);
+        }
+    });
+    test('a bare Count in the procedure is the parameter, not the member', async () => {
+        const here = await ask(17, 'Count');
+        assert.deepStrictEqual(here.f12, ['p.clw:6'], 'Go to Definition');
+        assert.ok(!(here.hover ?? []).includes('p.clw:9'), `hover: ${(here.hover ?? []).join(' ')}`);
+        assert.ok(!here.refs.includes('p.clw:9:0'), `Find All References: ${here.refs.join(' ')}`);
+    });
+    test('a bare Sub in the ROUTINE is its own variable, and the member keeps its own uses', async () => {
+        const here = await ask(24, 'Sub');
+        assert.deepStrictEqual(here.f12, ['p.clw:22'], 'Go to Definition');
+        assert.deepStrictEqual(here.hover, ['p.clw:22'], 'hover');
+        assert.deepStrictEqual(here.refs, ['p.clw:22:0', 'p.clw:24:2'], 'Find All References');
+        assert.deepStrictEqual((await ask(10, 'Sub')).refs, ['p.clw:10:0', 'p.clw:28:7'], 'Find All References from the member');
+    });
+    test('none of the bare names is flagged as undeclared', () => {
+        const text = LOCAL['p.clw'].join('\n');
+        const doc = TextDocument.create('file:///l975.clw', 'clarion', 1, text);
+        const diags = validateUndeclaredVariables(new ClarionTokenizer(text).tokenize(), doc);
+        assert.deepStrictEqual(diags.map(d => `${d.range.start.line}: ${d.message}`), []);
+    });
+});
+
+/**
+ * A class closed by a period, a class with MODULE and LINK, and a GROUP in a class body, each with
+ * globals named as its members. Builds on Clarion 10 and the Clarion 12 beta.
+ */
+const BODIES: Sources = {
+    'p.clw': [
+        '  PROGRAM',                                             // 0
+        '  MAP',                                                 // 1
+        '  END',                                                 // 2
+        'Dot      CLASS',                                        // 3
+        'Amount     LONG',                                       // 4  in a class closed by a period
+        '         .',                                            // 5
+        "Ext      CLASS,TYPE,MODULE('ext.clw'),LINK('ext.clw')", // 6
+        'Rate       LONG',                                       // 7  in a class with MODULE and LINK
+        '         END',                                          // 8
+        'Box      CLASS',                                        // 9
+        'Dims       GROUP',                                      // 10 a GROUP in a class body
+        'Wide         LONG',                                     // 11 its field
+        '           END',                                        // 12
+        '         END',                                          // 13
+        'Amount   LONG',                                         // 14
+        'Rate     LONG',                                         // 15
+        'Wide     LONG',                                         // 16
+        'Dims     LONG',                                         // 17
+        'ExtObj   Ext',                                          // 18
+        '  CODE',                                                // 19
+        '  Dot.Amount = 1',                                      // 20
+        '  Amount = 2',                                          // 21
+        '  ExtObj.Rate = 3',                                     // 22
+        '  Rate = 4',                                            // 23
+        '  Box.Dims.Wide = 5',                                   // 24
+        '  Wide = 6',                                            // 25
+        '  Dims = 7',                                            // 26
+    ],
+    'ext.clw': [
+        "  MEMBER('p.clw')",
+        '  MAP',
+        '  END',
+    ],
+};
+
+suite('#975 - a class closed by a period, a class with MODULE and LINK, a GROUP in a class body', () => {
+    const ask = useFixture(BODIES);
+
+    // what, word, member line, global line, use of the global, member uses, global uses
+    const PAIRS: Array<[string, string, number, number, number, string[], string[]]> = [
+        ['a class closed by a period', 'Amount', 4, 14, 21, ['p.clw:4:0', 'p.clw:20:6'], ['p.clw:14:0', 'p.clw:21:2']],
+        ['a class with MODULE and LINK', 'Rate', 7, 15, 23, ['p.clw:7:0', 'p.clw:22:9'], ['p.clw:15:0', 'p.clw:23:2']],
+        ['a GROUP in a class body', 'Dims', 10, 17, 26, ['p.clw:10:0', 'p.clw:24:6'], ['p.clw:17:0', 'p.clw:26:2']],
+        ['a field of a GROUP in a class body', 'Wide', 11, 16, 25, ['p.clw:11:0', 'p.clw:24:11'], ['p.clw:16:0', 'p.clw:25:2']],
+    ];
+    for (const [what, word, member, global, use, memberUses, globalUses] of PAIRS) {
+        test(`${what}: a bare ${word} is the global`, async () => {
+            for (const line of [global, use]) {
+                const here = await ask(line, word);
+                if (line === use) assert.deepStrictEqual(here.f12, [`p.clw:${global}`], `Go to Definition, line ${line}`);
+                assert.deepStrictEqual(here.hover, [`p.clw:${global}`], `hover, line ${line}`);
+                assert.deepStrictEqual(here.refs, globalUses, `Find All References, line ${line}`);
+            }
+        });
+        test(`${what}: the member keeps its own declaration and uses`, async () => {
+            const here = await ask(member, word);
+            assert.deepStrictEqual(here.f12, [], 'Go to Definition');
+            assert.deepStrictEqual(here.hover, [`p.clw:${member}`], 'hover');
+            assert.deepStrictEqual(here.refs, memberUses, 'Find All References');
+        });
+    }
+});
+
+/** A class not yet closed while it is being typed: the globals after it still resolve. */
+const OPEN: Sources = {
+    'p.clw': [
+        '  PROGRAM',                       // 0
+        '  MAP',                           // 1
+        '  END',                           // 2
+        'Open     CLASS',                  // 3
+        'Size       LONG',                 // 4
+        'Count    LONG',                   // 5
+        '  CODE',                          // 6
+        '  Count = 1',                     // 7
+    ],
+};
+
+suite('#975 - a class not yet closed', () => {
+    const ask = useFixture(OPEN);
+
+    test('a global after it still resolves from its use', async () => {
+        const here = await ask(7, 'Count');
+        assert.deepStrictEqual(here.f12, ['p.clw:5'], 'Go to Definition');
+        assert.deepStrictEqual(here.hover, ['p.clw:5'], 'hover');
     });
 });
