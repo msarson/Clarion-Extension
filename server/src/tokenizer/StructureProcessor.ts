@@ -5,6 +5,7 @@
 import { Token, TokenType } from './TokenTypes';
 import LoggerManager from '../logger';
 import { firstTokenAfterLine } from '../utils/TokenLineIndex';
+import { followsColon } from '../utils/PrefixChain';
 
 const logger = LoggerManager.getLogger("StructureProcessor");
 logger.setLevel("error");
@@ -58,7 +59,10 @@ export class StructureProcessor {
                 const fieldsInStructure: Token[] = [];
                 for (let k = firstTokenAfterLine(tokens, structure.line); k < tokens.length && tokens[k].line < structureEnd; k++) {
                     const t = tokens[k];
-                    if (t.type === TokenType.Variable || t.type === TokenType.Label) fieldsInStructure.push(t);
+                    if (t.type !== TokenType.Variable && t.type !== TokenType.Label) continue;
+                    // #969: the tail of a PRE:Name the tokenizer split (`KEY(LINE:Depth)`) is a use.
+                    if (followsColon(tokens, k)) continue;
+                    fieldsInStructure.push(t);
                 }
 
                 if (TOKENIZER_TRACE) logger.info(`🔍 [DEBUG] Found ${fieldsInStructure.length} potential fields in structure ${structure.value}`);

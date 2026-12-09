@@ -38,7 +38,8 @@ export interface PrefixedName {
  * Token types that can be a link in a prefix chain. The tokenizer classifies the
  * same identifier differently depending on where the one-colon cap fell and on
  * whether the word collides with a keyword, so this is deliberately broad: what
- * makes a token part of a name here is the `:` welded to it, not its type.
+ * makes a token part of a name here is that the token after it is a `:` on the
+ * same line, not its type.
  *
  * #969: a prefix may be any word the tokenizer knows, and it then arrives as that
  * word's type: `BOX:Width` as WindowElement, `KEY:` as Keyword, `DATA:` as
@@ -83,6 +84,18 @@ export function resolvePrefixedName(tokens: Token[], index: number): PrefixedNam
     }
 
     return { name, startIndex, start: tokens[startIndex].start };
+}
+
+/**
+ * Whether `tokens[index]` comes straight after a `:` on its line, with nothing between:
+ * the tail of a `PRE:Name` the tokenizer split. #969: inside a structure such a token
+ * is a use (`Key1 KEY(LINE:Depth)`, LINE being a window control), never a field.
+ */
+export function followsColon(tokens: Token[], index: number): boolean {
+    const token = tokens[index];
+    const before = tokens[index - 1];
+    return !!before && before.value === ':' && before.line === token.line &&
+        before.start + before.value.length === token.start;
 }
 
 /**

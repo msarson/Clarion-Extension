@@ -3,7 +3,7 @@ import { BranchInfo, BranchKind } from './tokenizer/TokenTypes';
 import LoggerManager from "./logger";
 import { ProcedureUtils } from './utils/ProcedureUtils';
 import { isAttributeKeyword } from './utils/AttributeKeywords';
-import { resolvePrefixedName, prefixedNameStartsLine } from './utils/PrefixChain';
+import { resolvePrefixedName, prefixedNameStartsLine, followsColon } from './utils/PrefixChain';
 import { MAP_STRUCTURE_KEYWORD, MAP_PROTOTYPE_NON_NAME } from './utils/MapPrototypeRules';
 import { WindowDescriptor, WindowDescriptorParser } from './tokenizer/WindowDescriptorParser';
 import { ViewDescriptor, ViewDescriptorParser } from './tokenizer/ViewDescriptorParser';
@@ -826,8 +826,10 @@ export class DocumentStructure {
                     if (DOCSTRUCT_TRACE) logger.debug(`🔧 [ROUTINE-DATA-FIX] Handling CODE/DATA as execution marker: "${token.value}" at line ${token.line}`);
                     this.handleExecutionMarker(token);
                 }
-                // Add label tokens as children of their parent structure (for GROUP/QUEUE/RECORD fields)
-                else if (this.structureStack.length > 0) {
+                // Add label tokens as children of their parent structure (for GROUP/QUEUE/RECORD fields).
+                // #969: not the tail of a PRE:Name the tokenizer split (`Key1 KEY(LINE:Depth)`,
+                // LINE being a window control): that bare Depth is a use of the field.
+                else if (this.structureStack.length > 0 && !followsColon(this.tokens, i)) {
                     const parentStructure = this.structureStack[this.structureStack.length - 1];
                     const structureTypes = ["RECORD", "GROUP", "QUEUE", "FILE", "VIEW", "WINDOW", "REPORT"];
                     if (structureTypes.includes(parentStructure.value.toUpperCase())) {
