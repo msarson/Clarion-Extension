@@ -39,6 +39,11 @@ export interface PrefixedName {
  * same identifier differently depending on where the one-colon cap fell and on
  * whether the word collides with a keyword, so this is deliberately broad: what
  * makes a token part of a name here is the `:` welded to it, not its type.
+ *
+ * #969: a prefix may be any word the tokenizer knows, and it then arrives as that
+ * word's type: `BOX:Width` as WindowElement, `KEY:` as Keyword, `DATA:` as
+ * ExecutionMarker, `COLOR:` as Property, `INCLUDE:` as Directive. All of these build
+ * as a PRE on Clarion 10 and 12.
  */
 const CHAIN_LINK = new Set<TokenType>([
     TokenType.StructurePrefix,
@@ -46,6 +51,11 @@ const CHAIN_LINK = new Set<TokenType>([
     TokenType.Variable,
     TokenType.Function,
     TokenType.Attribute,
+    TokenType.WindowElement,
+    TokenType.Keyword,
+    TokenType.ExecutionMarker,
+    TokenType.Property,
+    TokenType.Directive,
 ]);
 
 /**
