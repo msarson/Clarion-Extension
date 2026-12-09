@@ -52,6 +52,21 @@ suite('#963 BuiltinUse - where the built-in may be meant', () => {
         assert.strictEqual(call(['Disable PROCEDURE(LONG pWhat)'], 'Disable'), false, 'never a call of the built-in');
     });
 
+    test('a procedure label is recognised in any case, after a tab or several spaces, and with attributes after it', () => {
+        assert.strictEqual(may(['Size procedure'], 'Size'), true, 'lower case');
+        assert.strictEqual(may(['Size\tPROCEDURE'], 'Size'), true, 'a tab');
+        assert.strictEqual(may(['Size      PROCEDURE'], 'Size'), true, 'several spaces');
+        assert.strictEqual(may(['Size PROCEDURE,PRIVATE'], 'Size'), true, 'an attribute after the keyword');
+    });
+
+    test('a ROUTINE label is a declaration, not the built-in (false)', () => {
+        assert.strictEqual(may(['Size ROUTINE'], 'Size'), false);
+    });
+
+    test('a method prototype inside a CLASS keeps the procedure-label reading (true)', () => {
+        assert.strictEqual(may(['MyClass CLASS', 'Size PROCEDURE'], 'Size'), true);
+    });
+
     test('a word that opens a continuation line at column 0 is not a label', () => {
         assert.strictEqual(may(['  x = |', 'CLIP(x)'], 'CLIP'), true);
         assert.strictEqual(call(['  x = |', 'CLIP(x)'], 'CLIP'), true);
