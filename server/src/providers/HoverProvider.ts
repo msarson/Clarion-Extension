@@ -28,7 +28,7 @@ import { ProcedureHoverResolver } from './hover/ProcedureHoverResolver';
 import { MethodHoverResolver } from './hover/MethodHoverResolver';
 import { RoutineHoverResolver } from './hover/RoutineHoverResolver';
 import { HoverContextBuilder } from './hover/HoverContextBuilder';
-import { ownPrefixedFieldName } from '../utils/AttributePosition'; // #966
+import { ownPrefixedFieldName, ownQualifiedFieldName } from '../utils/AttributePosition'; // #966, #970
 import { FileDefinitionResolver } from '../utils/FileDefinitionResolver';
 import { HoverRouter } from './hover/HoverRouter';
 import { StructureFieldResolver } from './hover/StructureFieldResolver';
@@ -241,6 +241,15 @@ export class HoverProvider {
             // found a same-named label elsewhere (a class member).
             word = ownPrefixedFieldName(tokens, position.line, word) ?? word;
             trace.word = word;
+
+            // #970: the declaration of a field without a prefix shows the field, titled as its
+            // structure names it (`Sums.Total`). The variable lookups below took its bare label
+            // for a same-named label elsewhere (a class member).
+            const qualifiedField = ownQualifiedFieldName(tokens, position.line, word);
+            if (qualifiedField) {
+                const ownFieldHover = await this.variableResolver.findStructureFieldDeclarationHover(word, tokens, document, position.line, qualifiedField);
+                if (ownFieldHover) return ownFieldHover;
+            }
 
             // ⚡ FAST PATH: if the cursor is on a type argument — CLASS(Type), QUEUE(Type),
             // GROUP(Type), INTERFACE(Type), or LIKE(Type) — skip all slow symbol resolution

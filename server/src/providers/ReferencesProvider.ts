@@ -36,7 +36,7 @@ import { CallSiteArgumentClassifier, ClassifierContext } from '../utils/CallSite
 import { StructureDeclarationIndexer } from '../utils/StructureDeclarationIndexer';
 import { serverSettings } from '../serverSettings'; // #559
 import { isAttributeKeyword } from '../utils/AttributeKeywords';
-import { isAttributeUseAt, isInAttributePosition, ownPrefixedFieldName, tokenIndexAt } from '../utils/AttributePosition';
+import { isAttributeUseAt, isInAttributePosition, ownPrefixedFieldName, ownStructureFieldLabel, tokenIndexAt } from '../utils/AttributePosition';
 import { FileRelationshipGraph } from '../FileRelationshipGraph';
 import { getLocalMapScope, LocalMapScope } from '../utils/LocalMapScopeHelper';
 import { CrossFileResolver } from '../utils/CrossFileResolver';
@@ -50,7 +50,7 @@ import { resolvePrefixedName } from '../utils/PrefixChain';
 import { controlsOf, resolveFieldEquate } from '../utils/FieldEquateResolver';
 import { isBareExecutionMarker } from '../utils/ExecutionMarker';
 import { tokensOnLine } from '../utils/TokenLineIndex';
-import { onDiskSpelling, pathToCanonicalUri, toCanonicalUri } from '../utils/UriUtils';
+import { onDiskSpelling, pathToCanonicalUri, toCanonicalUri, toFsPath } from '../utils/UriUtils';
 import LoggerManager from '../logger';
 import { resolveMemberHeaderTokenForUri } from '../utils/MemberHeaderResolver';
 import { readSourceText } from '../utils/SourceText'; // #879
@@ -613,8 +613,11 @@ export class ReferencesProvider {
         }
 
         // Plain symbol path
-        let foundSymbol = await this.procedureWhereUsedAsOne(
-            await this.symbolFinder.findSymbol(word, document, position), word, document, tokens, position, token)
+        // #970: on a field's own declaration the field is the symbol: a lookup of its bare label
+        // took a same-named label elsewhere (a class member) for it.
+        let foundSymbol = await this.ownStructureFieldSymbol(word, document, tokens, position.line)
+            ?? await this.procedureWhereUsedAsOne(
+                await this.symbolFinder.findSymbol(word, document, position), word, document, tokens, position, token)
             ?? await this.findMapPrototype(word, document, tokens, token);
         // #963: `N(...)` with no procedure N is the built-in, whatever data of that name is in
         // scope (the compiler's reading: `S = CLIP(S)` beside `Clip LONG`).
@@ -1296,15 +1299,18 @@ export class ReferencesProvider {
         // A field of a GROUP or QUEUE declared in this document (`Tally.Rows`) is data, not a
         // class member: the class-member scan below matched `.Rows` behind any receiver and
         // missed the group's own accesses. Answer from the field's declaration instead, so a
-        // use site lists what the declaration lists.
-        if (!isSelfOrParent && declarationFile && declarationLine >= 0 &&
-            toCanonicalUri(declarationFile).toLowerCase() === toCanonicalUri(document.uri).toLowerCase()) {
-            const docTokens = this.tokenCache.getTokens(document);
-            const declToken = docTokens.find(t =>
+        // use site lists what the declaration lists. #970: a field declared in another file (a
+        // global GROUP of the PROGRAM, used from a MEMBER module) is answered from its file.
+        if (!isSelfOrParent && declarationFile && declarationLine >= 0) {
+            const sameFile = toCanonicalUri(declarationFile).toLowerCase() === toCanonicalUri(document.uri).toLowerCase();
+            const declared = sameFile
+                ? { doc: document, tokens: this.tokenCache.getTokens(document) }
+                : await this.memberLocator.loadDocumentForPath(toFsPath(declarationFile));
+            const declToken = declared?.tokens.find(t =>
                 t.line === declarationLine && t.start === 0 && t.type === TokenType.Label);
-            if (declToken && this.structureFieldQualifier(declToken, () => docTokens)) {
+            if (declared && declToken && this.structureFieldQualifier(declToken, () => declared.tokens)) {
                 this.trace({ route: 'member-structure-field', word });
-                return this.provideReferencesUnfiltered(document, { line: declarationLine, character: 0 }, context, token);
+                return this.provideReferencesUnfiltered(declared.doc, { line: declarationLine, character: 0 }, context, token);
             }
         }
         // --- Determine files to search -----------------------------------
@@ -4822,6 +4828,12 @@ export class ReferencesProvider {
                  TokenHelper.requiresDotQualification(symbolInfo.token))) ||
                 (!!dotQualifier && TokenHelper.requiresDotQualification(symbolInfo.token));
 
+            // #970 — the labels of the structures that declare the field, innermost first.
+            const ownStructureLabels = new Set<string>();
+            for (let p = symbolInfo.token.parent; p && p.type === TokenType.Structure; p = p.parent) {
+                if (p.label) ownStructureLabels.add(p.label.toLowerCase());
+            }
+
             // #268 — lazily-built per-file classifier context for call-site
             // overload filtering (only when this file actually contains a call).
             let callSiteCtx: ClassifierContext | null = null;
@@ -4856,6 +4868,13 @@ export class ReferencesProvider {
                     if (fieldQualifiedOnly &&
                         !(fileUri === declarationUri && token.line === declarationLine) &&
                         !this.isOwnQualifiedTail(tokens, i, fieldPrefixes, () => getCandidateFileLines()?.[token.line])) {
+                        continue;
+                    }
+                    // #970 — and a dotted tail is the field only through one of its own
+                    // structures: `Outer.Inner.Total` is not the `Total` of `Sums GROUP`.
+                    if (dotQualifier && fieldQualifiedOnly &&
+                        !(fileUri === declarationUri && token.line === declarationLine) &&
+                        !this.dotTailThroughOwnStructure(getCandidateFileLines()?.[token.line], token.start, ownStructureLabels)) {
                         continue;
                     }
                     // #487 — and for a NON-field symbol (a local, module or global), a col-0
@@ -5040,6 +5059,48 @@ export class ReferencesProvider {
     }
 
     private static readonly LABEL_QUALIFIED_STRUCTURES = new Set(['GROUP', 'QUEUE', 'FILE', 'RECORD']);
+
+    /**
+     * #970 - false when the word at `start` of `lineText` is the tail of a dotted name whose
+     * segment before the dot is not one of `structureLabels` (lower case); true otherwise, including when
+     * no dot comes before it or the line is unknown.
+     */
+    private dotTailThroughOwnStructure(lineText: string | undefined, start: number, structureLabels: Set<string>): boolean {
+        if (lineText === undefined) return true;
+        const receiver = lineText.substring(0, start).match(/([A-Za-z_][\w:]*)\s*\.\s*$/);
+        // A prefixed receiver (`PER:Addr.Street`) names its structure after the colon.
+        return !receiver || structureLabels.has(receiver[1].substring(receiver[1].lastIndexOf(':') + 1).toLowerCase());
+    }
+
+    /**
+     * #970 - the field declared on `line` as `word`, as the symbol to search for: the field's own
+     * token, in the scope of its outermost structure (global, module or local), so the search
+     * names it through its structure (`Sums.Total`). Null when the word there is no such field
+     * of a structure reached by its label (structureFieldQualifier), or the structure does not
+     * resolve to itself.
+     */
+    private async ownStructureFieldSymbol(word: string, document: TextDocument, tokens: Token[], line: number): Promise<SymbolInfo | null> {
+        const label = ownStructureFieldLabel(tokens, line, word);
+        // A field of a TYPE structure is reached through the variables declared with it.
+        if (!label || !this.structureFieldQualifier(label, () => tokens)) return null;
+        let outer = label.parent!;
+        while (outer.parent?.type === TokenType.Structure) outer = outer.parent;
+        if (!outer.label) return null;
+        const owner = await this.symbolFinder.findSymbol(outer.label, document, { line: outer.line, character: 0 });
+        if (!owner || owner.location.line !== outer.line ||
+            toCanonicalUri(owner.location.uri).toLowerCase() !== toCanonicalUri(document.uri).toLowerCase()) {
+            return null;
+        }
+        const type = tokensOnLine(tokens, line).find(t => t.start > label.start)?.value ?? owner.type;
+        return {
+            token: label,
+            type,
+            scope: owner.scope,
+            location: { uri: document.uri, line, character: label.start },
+            originalWord: word,
+            searchWord: word,
+        };
+    }
 
     /**
      * Whether a dotted StructureField token (`Tally.Rows`, `Outer.Tally.Rows`)

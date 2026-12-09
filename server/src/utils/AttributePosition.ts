@@ -112,3 +112,39 @@ export function ownPrefixedFieldName(tokens: Token[], line: number, word: string
         t.type === TokenType.Label && t.start === 0 && !!t.structurePrefix && t.value.toLowerCase() === lower);
     return label ? `${label.structurePrefix}:${label.value}` : undefined;
 }
+
+/**
+ * #970 - the label token of the field `word` declared on `line`: a column-0 label whose parent
+ * is a GROUP, QUEUE, FILE, RECORD or other data structure (a class member has no parent).
+ * Undefined when the word there is not such a label.
+ */
+export function ownStructureFieldLabel(tokens: Token[], line: number, word: string): Token | undefined {
+    const lower = word.toLowerCase();
+    return tokensOnLine(tokens, line).find(t =>
+        t.type === TokenType.Label && t.start === 0 && t.value.toLowerCase() === lower &&
+        t.parent?.type === TokenType.Structure);
+}
+
+/**
+ * #970 - the name the language gives the field without a prefix whose own label `word` is, on
+ * `line`: the labels of its structures and its own, dotted (`Sums.Total`, `Outer.Inner.Total`).
+ * Undefined when the word there is not such a field, or a structure on the way has no label or
+ * is a TYPE.
+ *
+ * Without PRE a field is reached only through its structure: its bare label is `Unknown
+ * identifier` on Clarion 10 and 12, and a word search for it lands on a same-named label
+ * elsewhere (a class member).
+ */
+export function ownQualifiedFieldName(tokens: Token[], line: number, word: string): string | undefined {
+    const label = ownStructureFieldLabel(tokens, line, word);
+    if (!label || label.structurePrefix) return undefined;
+    const names = [label.value];
+    for (let p = label.parent; p && p.type === TokenType.Structure; p = p.parent) {
+        // A TYPE structure's fields are reached through the variables declared with it.
+        const isType = tokensOnLine(tokens, p.line).some(t =>
+            t.start > p!.start && t.type === TokenType.Attribute && t.value.toUpperCase() === 'TYPE');
+        if (!p.label || isType) return undefined;
+        names.unshift(p.label);
+    }
+    return names.join('.');
+}

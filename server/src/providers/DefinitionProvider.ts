@@ -2,7 +2,7 @@ import { compiledIncludeTest } from '../utils/ConditionalIncludes'; // #807
 import { Definition, Location, Position, Range, DocumentSymbol, CancellationToken } from 'vscode-languageserver-protocol';
 import { TextDocument } from 'vscode-languageserver-textdocument';
 import { ProcedureSignatureUtils } from '../utils/ProcedureSignatureUtils'; // #825
-import { isAttributeUseAt, ownPrefixedFieldName } from '../utils/AttributePosition'; // #960, #966
+import { isAttributeUseAt, ownPrefixedFieldName, ownStructureFieldLabel } from '../utils/AttributePosition'; // #960, #966, #970
 import { SolutionManager } from '../solution/solutionManager';
 import * as path from 'path';
 import * as fs from 'fs';
@@ -185,7 +185,9 @@ export class DefinitionProvider {
             // #966: the declaration of a field of a PRE'd structure declares the field and goes
             // nowhere. Its bare label names no other symbol: the later paths word-searched it and
             // landed on a same-named label elsewhere (a class member).
-            if (ownPrefixedFieldName(tokens, position.line, word)) {
+            // #970: so does the declaration of a field without a prefix, reached only through
+            // its structure (`Sums.Total`).
+            if (ownPrefixedFieldName(tokens, position.line, word) || ownStructureFieldLabel(tokens, position.line, word)) {
                 return null;
             }
 
