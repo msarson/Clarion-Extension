@@ -25,7 +25,7 @@ import { TextDocument } from 'vscode-languageserver-textdocument';
 import { TokenCache } from '../TokenCache';
 import { MemberLocatorService } from './MemberLocatorService';
 import { MethodOverloadResolver } from '../utils/MethodOverloadResolver';
-import { ChainedPropertyResolver, Owner } from '../utils/ChainedPropertyResolver';
+import { ChainedPropertyResolver, Owner, StructureOwner } from '../utils/ChainedPropertyResolver';
 import type { MemberEnumItem, MemberInfo } from '../utils/ClassMemberScan';
 
 export type ReceiverKind = 'self' | 'parent' | 'object' | 'chain' | 'structure' | 'interface';
@@ -84,15 +84,9 @@ export class DottedAccessResolver {
             if (!owner) return null;
             kind = 'chain';
             if (owner.kind === 'structure') {
-                // #552: a field of a structure - no class, no overloads. A field it takes from its
-                // type argument answers as a member of that type, as it did before its own fields
-                // were read.
+                // #552: a field of a structure - no class, no overloads.
                 const field = await this.chains.resolve(receiver, memberName, document, position, paramCount);
-                if (!field) return null;
-                const fromBase = owner.base !== undefined && field.className.toLowerCase() !== owner.className.toLowerCase();
-                return fromBase
-                    ? { receiverKind: kind, receiverClass: owner.base!, member: field }
-                    : { receiverKind: kind, receiverClass: owner.className, member: field, structureField: true };
+                return field ? DottedAccessResolver.structureMember(kind, owner, field) : null;
             }
             className = owner.name;
             // #779: `SELF.IFace` leads to the INTERFACE the class implements
@@ -119,11 +113,7 @@ export class DottedAccessResolver {
                     if (!owner) return null;
                     if (owner.kind === 'structure') {
                         const field = await this.chains.findMemberInOwner(owner, memberName, document, paramCount);
-                        if (!field) return null;
-                        const fromBase = owner.base !== undefined && field.className.toLowerCase() !== owner.className.toLowerCase();
-                        return fromBase
-                            ? { receiverKind: 'structure', receiverClass: owner.base!, member: field }
-                            : { receiverKind: 'structure', receiverClass: owner.className, member: field, structureField: true };
+                        return field ? DottedAccessResolver.structureMember('structure', owner, field) : null;
                     }
                     kind = 'object';
                     className = owner.name;
@@ -150,6 +140,18 @@ export class DottedAccessResolver {
             }
         }
         return member ? { receiverKind: kind, receiverClass: className, member, pickedSignature } : null;
+    }
+
+    /**
+     * A field found in a structure owner. A field it takes from its type argument answers as a
+     * member of that type, as it did before a structure's own fields were read (#552); its own is
+     * a structure field (#846).
+     */
+    private static structureMember(kind: ReceiverKind, owner: StructureOwner, field: MemberInfo): DottedMember {
+        const fromBase = owner.base !== undefined && field.className.toLowerCase() !== owner.className.toLowerCase();
+        return fromBase
+            ? { receiverKind: kind, receiverClass: owner.base!, member: field }
+            : { receiverKind: kind, receiverClass: owner.className, member: field, structureField: true };
     }
 
     /**

@@ -137,7 +137,8 @@ type OverloadFilter = {
  * back and the scan keeps those whose receiver is of the target class family
  * (keepChainHitsOfClassFamily).
  */
-type PendingChainHit = { location: Location; receiver: string; line: number };
+/** `strict`: a receiver that does not resolve drops the hit rather than keeping it (#955). */
+type PendingChainHit = { location: Location; receiver: string; line: number; strict?: boolean };
 
 /**
  * Provides "Find All References" for Clarion symbols.
@@ -2757,7 +2758,9 @@ export class ReferencesProvider {
      * declared with in SELF's class, wherever that class is declared. One resolve per receiver
      * per method: SELF is the same class throughout a method. A receiver that does not resolve
      * is kept, the bias of the other receiver checks here (rename must not miss a use), and so
-     * is one whose resolve fails. Null when the search is cancelled.
+     * is one whose resolve fails - except a `strict` hit (#955: a chain rooted in a variable or a
+     * structure's label, matched by the member's name alone), which only a receiver of the
+     * family keeps. Null when the search is cancelled.
      */
     private async keepChainHitsOfClassFamily(
         pending: PendingChainHit[],
@@ -2769,13 +2772,14 @@ export class ReferencesProvider {
         token?: CancellationToken
     ): Promise<Location[] | null> {
         const classLower = className?.toLowerCase();
-        if (!classLower) return pending.map(p => p.location);
+        const unchecked = () => pending.filter(p => !p.strict).map(p => p.location);
+        if (!classLower) return unchecked();
         let doc: TextDocument | null = cursorDocument;
         if (cursorDocument.uri.toLowerCase() !== fileUri.toLowerCase()) {
             const text = this.tokenCache.getDocumentText(fileUri) ?? this.readFileTextForUri(fileUri);
             doc = text === null ? null : this.tokenCache.closedFileDocument(fileUri, text);
         }
-        if (!doc) return pending.map(p => p.location);
+        if (!doc) return unchecked();
 
         const inFamily = (name: string | undefined): boolean => !!name &&
             (classFamily ? classFamily.has(name.toLowerCase()) : name.toLowerCase() === classLower);
@@ -2786,7 +2790,7 @@ export class ReferencesProvider {
         let resolves = 0;
         for (const p of pending) {
             const method = methods.find(t => p.line >= t.line && p.line <= t.finishesAt!);
-            const key = p.receiver.toLowerCase() + '@' + (method ? method.line : -1);
+            const key = p.receiver.toLowerCase() + '@' + (method ? method.line : -1) + (p.strict ? '!' : '');
             let keep = verdicts.get(key);
             if (keep === undefined) {
                 if (await this.yieldIfNeeded(resolves++, token)) return null;
@@ -2794,9 +2798,9 @@ export class ReferencesProvider {
                     const r = await this.dottedAccess.resolve(p.receiver, memberName, doc, p.line, undefined);
                     // #846: a structure's own field (`SELF.Grp.Hits`, Grp an inline GROUP) is no
                     // class member, though the class whose body declares the GROUP owns it.
-                    keep = !r || (!r.structureField && (inFamily(r.receiverClass) || inFamily(r.member.className)));
+                    keep = r ? !r.structureField && (inFamily(r.receiverClass) || inFamily(r.member.className)) : !p.strict;
                 } catch {
-                    keep = true;
+                    keep = !p.strict;
                 }
                 verdicts.set(key, keep);
             }
@@ -3244,19 +3248,21 @@ export class ReferencesProvider {
             // `Rec.Item.Apply()`) tokenizes as StructureField("Rec.Item") + Variable / Function,
             // with no token for the dot between them. The branches here read only a SELF / PARENT
             // root in that shape, so such an access was no reference from any start point. Its
-            // receiver is checked as a SELF chain's is (keepChainHitsOfClassFamily, through the
-            // resolver hover and Go to Definition use), never by its text.
+            // receiver is checked through the resolver hover and Go to Definition use, never by
+            // its text, and strictly: a receiver that does not resolve (a FILE's field without
+            // its RECORD, a record of a dictionary) drops the hit, or Rename would edit it.
             if ((token.type === TokenType.Variable || token.type === TokenType.Function) &&
                 token.value.toLowerCase() === memberLower && classLower && pendingChains) {
                 const prev = i > 0 ? tokens[i - 1] : null;
                 if (prev && prev.type === TokenType.StructureField && prev.line === token.line &&
                     prev.start + prev.value.length + 1 === token.start &&
-                    !/^(self|parent)\b/i.test(prev.value)) {
+                    !/^(self|parent)\./i.test(prev.value)) {
                     if (isCompatibleCallSite(i)) {
                         pendingChains.push({
                             location: Location.create(fileUri, Range.create(token.line, token.start, token.line, token.start + token.value.length)),
                             receiver: prev.value,
                             line: token.line,
+                            strict: true,
                         });
                     }
                     continue;

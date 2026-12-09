@@ -321,8 +321,11 @@ suite('#955 - fields of a FILE reached through its prefix, and a class member of
             .map(l => `${l.range.start.line}:${l.range.start.character}`).sort(byPlace);
     const renameAt = async (line: number, word: string) => {
         const edit = await new RenameProvider().provideRename(doc, at(line, word), 'Renamed');
-        return Object.values(edit?.changes ?? {}).flat()
-            .map(e => `${e.range.start.line}:${e.range.start.character}`).sort(byPlace);
+        const edits = [
+            ...Object.values(edit?.changes ?? {}).flat(),
+            ...((edit?.documentChanges ?? []) as any[]).flatMap(c => c.edits ?? []),
+        ] as Array<{ range: { start: { line: number; character: number } } }>;
+        return edits.map(e => `${e.range.start.line}:${e.range.start.character}`).sort(byPlace);
     };
 
     // A field access the search cannot read through its receiver (`Pers.Addr`, a FILE's field

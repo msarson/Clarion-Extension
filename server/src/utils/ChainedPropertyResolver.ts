@@ -7,6 +7,7 @@ import { TokenHelper } from './TokenHelper';
 import { resolveEnclosingClassName } from './EnclosingClassResolver';
 import { MemberLocatorService } from '../services/MemberLocatorService';
 import { stripDeclarationComment } from './ClassMemberScan';
+import { toFsPath } from './UriUtils';
 import LoggerManager from '../logger';
 
 const logger = LoggerManager.getLogger("ChainedPropertyResolver");
@@ -36,6 +37,15 @@ export interface StructureOwner { kind: 'structure'; file: string; line: number;
 export interface ClassOwner { kind: 'class'; name: string }
 export type Owner = ClassOwner | StructureOwner;
 const INLINE_STRUCTURES = new Set(['GROUP', 'QUEUE', 'RECORD']);
+
+/**
+ * #955 — colon words that named no prefixed field, as `uri|version|prefix:field`. Such a word
+ * is asked of every receiver that resolves no other way, and proving the miss walks the MEMBER
+ * parent and the INCLUDE chain. A new version of the asking document asks again; a change in
+ * another file is seen once the asking document is edited. Oldest entries go first.
+ */
+const prefixFieldMisses = new Set<string>();
+const PREFIX_FIELD_MISSES_MAX = 512;
 /** A bare structure keyword, optionally with attributes (`GROUP`, `QUEUE,PRE(Q)`) — no type argument. */
 const BARE_STRUCTURE_RE = /^(GROUP|QUEUE|RECORD)\s*(,.*)?$/i;
 /** A structure keyword with a type argument (`GROUP(Type)`, `QUEUE(PRE:Type),PRE(Q)`). */
@@ -185,7 +195,7 @@ export class ChainedPropertyResolver {
     private async findOwnFieldInStructure(owner: StructureOwner, fieldName: string, document: TextDocument): Promise<ChainedMemberInfo | null> {
         // A structure the asking document declares is read from that document, as it stands in
         // the editor (#955: a document that is not on disk had no fields here).
-        const sameDocument = decodeURIComponent(owner.file).toLowerCase() === decodeURIComponent(document.uri).toLowerCase();
+        const sameDocument = toFsPath(owner.file).toLowerCase() === toFsPath(document.uri).toLowerCase();
         const loaded = sameDocument
             ? { doc: document, tokens: this.tokenCache.getTokens(document) }
             : await this.memberLocator.loadDocumentForPath(decodeURIComponent(owner.file.replace(/^file:\/\/\//i, '')));
@@ -351,8 +361,16 @@ export class ChainedPropertyResolver {
     public async resolvePrefixedFieldOwner(word: string, document: TextDocument, line: number): Promise<Owner | null> {
         const colon = word.indexOf(':');
         if (colon <= 0 || colon === word.length - 1) return null;
+        const missKey = `${document.uri.toLowerCase()}|${document.version}|${word.toLowerCase()}`;
+        if (prefixFieldMisses.has(missKey)) return null;
         const found = await this.memberLocator.findPrefixFieldTokenInChain(word.substring(0, colon), word.substring(colon + 1), document);
-        if (!found) return null;
+        if (!found) {
+            prefixFieldMisses.add(missKey);
+            if (prefixFieldMisses.size > PREFIX_FIELD_MISSES_MAX) {
+                prefixFieldMisses.delete(prefixFieldMisses.values().next().value!);
+            }
+            return null;
+        }
         const declLine = found.token.line;
         // A field's type is what follows its label on the declaration line.
         const text = found.doc.getText({ start: { line: declLine, character: 0 }, end: { line: declLine, character: Number.MAX_VALUE } });
