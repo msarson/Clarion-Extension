@@ -203,4 +203,59 @@ suite('SymbolFinderService #374 — built-in gate before the cross-file tiers', 
         assert.ok(result, 'the field is its own declaration');
         assert.strictEqual(result!.location.line, 4);
     });
+
+    /** The cross-file tiers entered by findSymbol(word) with the cursor on the last `word` of the last line. */
+    async function tiersEntered(body: string[], word: string, cursorWord = word): Promise<number> {
+        const lines = ["  MEMBER('prog374.clw')", '  MAP', '  END', 'MyProc PROCEDURE()', '  CODE', ...body];
+        const last = lines.length - 1;
+        const finder = newFinder();
+        const counts = gateInstrument(finder);
+        await finder.findSymbol(word, makeDoc(lines), { line: last, character: lines[last].lastIndexOf(cursorWord) + 1 });
+        return counts.global + counts.sibling;
+    }
+
+    // #963 review — a member call of a built-in's name is a method, never data: the dot tiers
+    // answer it, and the symbol lookup keeps the #374 early exit for it, as before #963.
+    for (const [shape, line, word] of [
+        ['SELF.Clear()', '  SELF.Clear()', 'Clear'],
+        ['File.Next()', '  Fil.Next()', 'Next'],
+        ['Q.Free()', '  Q.Free()', 'Free'],
+        ['a bare method statement Win.Display', '  Win.Display', 'Display'],
+        ['a member call with a comment after it', '  Win.Display  ! show it', 'Display'],
+    ] as Array<[string, string, string]>) {
+        test(`#963 review: the member call ${shape} skips the cross-file tiers`, async () => {
+            assert.strictEqual(await tiersEntered([line], word), 0);
+        });
+    }
+
+    test('#963 review: a field named like a bare-callable built-in (`Grp.Display = 1`) is data and looks for its declaration', async () => {
+        assert.ok(await tiersEntered(['  Grp.Display = 1'], 'Display') > 0);
+    });
+
+    test('#963 review: a built-in call that opens a continuation line at column 0 still skips the tiers', async () => {
+        assert.strictEqual(await tiersEntered(['  x = |', 'CLIP(x)'], 'CLIP'), 0);
+    });
+
+    test('#963 review: a call on a continuation line indented as usual still skips the tiers', async () => {
+        assert.strictEqual(await tiersEntered(['  x = |', '      CLIP(x)'], 'CLIP'), 0);
+    });
+
+    test('#963 review: a field on a continuation line after its GROUP (`Grp |` / `.Size = 2`) looks for its declaration', async () => {
+        assert.ok(await tiersEntered(['  Grp |', '    .Size = 2'], 'Size') > 0);
+    });
+
+    test('#963 review: HIDE(?Ok) skips the tiers', async () => {
+        assert.strictEqual(await tiersEntered(['  HIDE(?Ok)'], 'HIDE'), 0);
+    });
+
+    // The editor passes a property or event equate whole: `PROP:Hide` and `EVENT:Accepted` are
+    // not built-ins, whatever HIDE and ACCEPTED are, so they walk as `PROP:Text` and `EVENT:Timer` do.
+    for (const [line, word, twinLine, twin] of [
+        ['  ?Ok{PROP:Hide} = 1', 'PROP:Hide', '  ?Ok{PROP:Text} = 1', 'PROP:Text'],
+        ['  IF EVENT() = EVENT:Accepted THEN.', 'EVENT:Accepted', '  IF EVENT() = EVENT:Timer THEN.', 'EVENT:Timer'],
+    ] as Array<[string, string, string, string]>) {
+        test(`#963 review: ${word} walks as ${twin} does`, async () => {
+            assert.strictEqual(await tiersEntered([line], word), await tiersEntered([twinLine], twin));
+        });
+    }
 });
