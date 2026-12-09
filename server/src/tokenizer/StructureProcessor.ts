@@ -31,7 +31,7 @@ export class StructureProcessor {
         // #966: a structure nested in a PRE'd one may carry a PRE of its own, but its fields take
         // the OUTER prefix (`PER:Width`; `BOX:Width` is an unknown identifier on Clarion 10 and 12).
         // Structures come in document order, so the outer one stamps first and the inner one
-        // must not overwrite it.
+        // must not overwrite its prefix. The field's structure is still the innermost one.
         const stampedByOuter = new Set<Token>();
         // For each structure, check if it has a PRE attribute
         for (const structure of structures) {
@@ -65,10 +65,10 @@ export class StructureProcessor {
 
                 // Mark these as structure fields and add the prefix
                 for (const field of fieldsInStructure) {
-                    if (stampedByOuter.has(field)) continue;
-                    stampedByOuter.add(field);
                     field.isStructureField = true;
                     field.structureParent = structure;
+                    if (stampedByOuter.has(field)) continue;
+                    stampedByOuter.add(field);
                     field.structurePrefix = prefix;
                     if (TOKENIZER_TRACE) {
                         logger.info(`🔍 [DEBUG] Field ${field.value} assigned prefix ${prefix}`);
