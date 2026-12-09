@@ -4,6 +4,7 @@ import { Token, TokenType } from '../../ClarionTokenizer';
 import { TokenHelper } from '../../utils/TokenHelper';
 import { KeywordService } from '../../utils/KeywordService';
 import { BuiltinFunctionService } from '../../utils/BuiltinFunctionService';
+import { isWrittenAsCall } from '../../utils/BuiltinUse'; // #967
 import { CompilerFlagService } from '../../utils/CompilerFlagService'; // #420
 import { SymbolFinderService, resetSymbolFinderPerfStats, readSymbolFinderPerfStats } from '../../services/SymbolFinderService';
 import { StructureDeclarationIndexer } from '../../utils/StructureDeclarationIndexer';
@@ -67,8 +68,8 @@ const CONDITION_KEYWORDS = new Set([
 // these even if the document doesn't declare them locally.
 const BUILT_IN_IDENTIFIERS = new Set([
     'SELF', 'PARENT', 'NULL', 'TRUE', 'FALSE',
-    'RECORDS', 'ERRORCODE', 'ERROR', 'ERRORFILE', 'ERRORLINE',
-    'POINTER', 'POSITION', 'SIZE',
+    // #967: no built-in function here. RECORDS, ERRORCODE, SIZE and the like are reached only by
+    // a call written with its brackets; bare, both compilers read the name as undeclared.
     // Built-in property targets: PRINTER{PROPPRINT:Device}, TARGET{PROP:Text}, SYSTEM{PROP:Icon}.
     'PRINTER', 'TARGET', 'SYSTEM',
 ]);
@@ -207,7 +208,8 @@ function buildScopeContext(tokens: Token[], document: TextDocument): ScopeContex
         // #975: not a member of a CLASS or an INTERFACE, which a bare name never names.
         if (t.type === TokenType.Label && t.value) {
             if (!isClassMemberLabel(tokens, t)) declaredNames.add(t.value.toUpperCase());
-        } else if (t.type === TokenType.Variable && t.value && !isInsideCode(t.line)) {
+        } else if ((t.type === TokenType.Variable || t.type === TokenType.Property) && t.value && !isInsideCode(t.line)) {
+            // #967: a Property word (Width, Size...) names a parameter as any other word does.
             declaredNames.add(t.value.toUpperCase());
         }
     }
@@ -233,14 +235,17 @@ async function augmentDeclaredViaSymbolFinder(
     symbolFinder: SymbolFinderService
 ): Promise<void> {
     const candidateNames = new Set<string>();
+    // #967: a name spelled like a built-in is looked up from one of its own uses. From any other
+    // position findSymbol cannot tell the value use from a built-in call and takes the #374 exit.
+    const ownProbe = new Map<string, { line: number; character: number }>();
     for (const t of ctx.tokens) {
         // #300: match detectCheckableName's own acceptance set. Dotted receivers
         // (`thisStartup.Module`) tokenize as TokenType.StructureField — the Variable-only gate
         // here meant the COLLECT pass flagged their leading name while this AUGMENT pass never
         // attempted to resolve it: the diagnostic condemned names it never looked up.
-        if (t.type !== TokenType.Variable && t.type !== TokenType.StructureField) continue;
+        if (t.type !== TokenType.Variable && t.type !== TokenType.StructureField && t.type !== TokenType.Property) continue;
         if (!ctx.isInsideCode(t.line)) continue;
-        const candidate = detectCheckableName(t);
+        const candidate = detectCheckableName(t, document);
         if (!candidate) continue;
         const upper = candidate.name.toUpperCase();
         if (ctx.declaredNames.has(upper)) continue;
@@ -252,7 +257,7 @@ async function augmentDeclaredViaSymbolFinder(
         // #345: built-in statements/functions (OPEN, GET, CLEAR, ...) are not in
         // the 40-entry keyword list — 'OPEN' alone triggered the full include-
         // chain cold build (32s measured) hunting a declaration that can't exist.
-        if (BuiltinFunctionService.getInstance().isBuiltin(candidate.name)) continue;
+        if (isBuiltinCallOrStatement(t, document)) continue;
         // #420: predefined compiler flags (DLL_MODE, _DEBUG_, _C80_ …) are set by the
         // compiler — never declared, never flagged, never worth a cross-file lookup.
         if (CompilerFlagService.getInstance().isCompilerFlag(candidate.name)) continue;
@@ -268,6 +273,9 @@ async function augmentDeclaredViaSymbolFinder(
         // Using the shared discriminator realigns AUGMENT with COLLECT (#300).
         if (isGluedNumberSuffix(t, document)) continue;
         candidateNames.add(upper);
+        if (!ownProbe.has(upper) && BuiltinFunctionService.getInstance().isBuiltin(candidate.name)) {
+            ownProbe.set(upper, { line: t.line, character: t.start });
+        }
     }
     if (candidateNames.size === 0) return;
 
@@ -302,7 +310,7 @@ async function augmentDeclaredViaSymbolFinder(
                 continue;
             }
             const nameT0 = Date.now();
-            const resolved = await symbolFinder.findSymbol(upperName, document, probePos);
+            const resolved = await symbolFinder.findSymbol(upperName, document, ownProbe.get(upperName) ?? probePos);
             const nameMs = Date.now() - nameT0;
             findSymbolMs += nameMs;
             slowest.push({ name: upperName, ms: nameMs });
@@ -368,7 +376,7 @@ function collectUndeclaredDiagnostics(ctx: ScopeContext, document: TextDocument)
         // line resolves to a checkable name shape — bare identifier OR
         // dotted-access scope.
         const first = firstSignificant(lineTokens, 0);
-        const lhsCandidate = first ? detectCheckableName(first) : null;
+        const lhsCandidate = first ? detectCheckableName(first, document) : null;
         if (lhsCandidate) {
             const firstIdx = lineTokens.indexOf(first!);
             const next = firstSignificant(lineTokens, firstIdx + 1);
@@ -462,15 +470,30 @@ function makeDiagnostic(token: Token, name: string, length: number): Diagnostic 
  * Built-in identifiers (SELF, PARENT, …) are non-checkable in either shape —
  * `SELF.Method` doesn't fire because `SELF` is built-in.
  */
+/**
+ * #967: a built-in name where the compiler reaches the built-in - a call written with its
+ * brackets (`CLIP(T)`), or the whole statement (`YIELD`). Anywhere else the name is a value,
+ * which only a declaration of the program's own can answer.
+ */
+function isBuiltinCallOrStatement(token: Token, document: TextDocument): boolean {
+    if (!BuiltinFunctionService.getInstance().isBuiltin(token.value)) return false;
+    const line = document.getText({ start: { line: token.line, character: 0 }, end: { line: token.line + 1, character: 0 } });
+    if (isWrittenAsCall(line, token.start, token.value)) return true;
+    const before = line.slice(0, token.start);
+    const after = line.slice(token.start + token.value.length);
+    return /^\s*$/.test(before) && /^\s*(?:[;!]|$)/.test(after);
+}
+
 interface CheckableName {
     name: string;
     length: number;
 }
-function detectCheckableName(token: Token): CheckableName | null {
-    // Bare-identifier shape — `TokenType.Variable` only. Dotted shapes
+function detectCheckableName(token: Token, document: TextDocument): CheckableName | null {
+    // Bare-identifier shape — `TokenType.Variable`, and since #967 the Property words (Size,
+    // Width, Text...) the tokenizer sets apart: bare in code, they are names like any other. Dotted shapes
     // (`Obj.Field`) tokenise as `TokenType.StructureField` so the dotted
     // branch below also accepts that type.
-    if (token.type === TokenType.Variable) {
+    if (token.type === TokenType.Variable || token.type === TokenType.Property) {
         if (!containsSpecialChars(token.value)) {
             if (BUILT_IN_IDENTIFIERS.has(token.value.toUpperCase())) return null;
             // #124 — Clarion operator/control-flow keywords (AND/OR/XOR/NOT/TO/BY/...)
@@ -484,7 +507,10 @@ function detectCheckableName(token: Token): CheckableName | null {
             if (CLARION_STRUCTURAL_WORDS.has(token.value.toLowerCase())) return null;
             // #345 — built-in statements/functions (OPEN, GET, CLEAR, ...) are
             // runtime-provided; never flag and never spend lookups on them.
-            if (BuiltinFunctionService.getInstance().isBuiltin(token.value)) return null;
+            // #967 — but only where the built-in is reached: a call written with its brackets, or
+            // a whole statement (YIELD). Used as a value (`Size = 1`, `X = Today`) the name is
+            // undeclared unless the program declares it (Clarion 10 and 12: "Unknown identifier").
+            if (isBuiltinCallOrStatement(token, document)) return null;
             // #420 — predefined compiler flags are compiler-provided, see the augment pass.
             if (CompilerFlagService.getInstance().isCompilerFlag(token.value)) return null;
             return { name: token.value, length: token.value.length };
@@ -544,7 +570,7 @@ function collectUndeclaredInRange(
     for (let i = fromIdx; i < lineTokens.length; i++) {
         const t = lineTokens[i];
         if (t.type === TokenType.Comment) continue;
-        const candidate = detectCheckableName(t);
+        const candidate = detectCheckableName(t, document);
         if (!candidate) continue;
         if (declaredNames.has(candidate.name.toUpperCase())) continue;
         if (isGluedNumberSuffix(t, document)) continue;

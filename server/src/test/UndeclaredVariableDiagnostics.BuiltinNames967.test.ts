@@ -69,6 +69,11 @@ suite('#967 guards: a built-in call, a whole-statement built-in and a declared n
             assert.deepStrictEqual(flagged(run(procedure(data, [line]))), []);
         });
     }
+
+    test('a parameter named like a Property word (`LONG Width`) is declared', () => {
+        const code = ['Work PROCEDURE(LONG Width, STRING Text)', '  CODE', '  Width = 1', '  Text = Width', '  RETURN'].join('\n');
+        assert.deepStrictEqual(flagged(run(code)), []);
+    });
 });
 
 suite('#967 a name spelled like a built-in, declared in another file, is not flagged', () => {

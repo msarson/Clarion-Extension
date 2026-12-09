@@ -9,6 +9,10 @@ import { TokenHelper } from '../utils/TokenHelper';
 import { KeywordService } from '../utils/KeywordService';
 import { BuiltinFunctionService } from '../utils/BuiltinFunctionService';
 import { DirectiveService } from '../utils/DirectiveService';
+import { MapProcedureResolver } from '../utils/MapProcedureResolver';
+import { CrossFileResolver } from '../utils/CrossFileResolver';
+import { UserPrototypes } from '../utils/UserPrototypes'; // #967
+import { callArgumentCount } from '../utils/BuiltinArity'; // #967
 import { DefinitionProvider } from './DefinitionProvider';
 import { ImplementationProvider } from './ImplementationProvider';
 import { ReferencesProvider } from './ReferencesProvider';
@@ -48,6 +52,8 @@ function isCallable(t: Token): boolean {
 
 export class CallHierarchyProvider {
     private readonly tokenCache = TokenCache.getInstance();
+    /** #967 — the program's own prototypes of a built-in's name, to read a call by its argument count. */
+    private readonly userPrototypes = new UserPrototypes(new MapProcedureResolver(), new CrossFileResolver(this.tokenCache));
 
     constructor(
         private readonly definitionProvider: DefinitionProvider = new DefinitionProvider(),
@@ -159,6 +165,9 @@ export class CallHierarchyProvider {
 
         const groups = new Map<string, CallHierarchyOutgoingCall>();
         const memo = new Map<string, Promise<CallHierarchyItem | null>>();
+        const builtinByCount = new Map<string, boolean>();
+        const lines = document.getText().split(/\r?\n/);
+        const lineOf = (n: number) => lines[n] ?? '';
         const add = (to: CallHierarchyItem, range: Range) => {
             const key = `${to.uri}#${to.range.start.line}`;
             const g = groups.get(key);
@@ -181,7 +190,21 @@ export class CallHierarchyProvider {
             if (name.toUpperCase() === 'DO') continue;
             const receiver = tokens[i - 1]?.line === t.line && (tokens[i - 1].type === TokenType.StructureField || tokens[i - 1].value === '.')
                 ? tokens[i - 1].value : '';
-            const key = `${receiver}|${name.toUpperCase()}`;
+            // #967: a built-in's name is read by its argument count: `CLIP(T)` beside a user
+            // `Clip(STRING,LONG)` is the built-in, no call of the procedure.
+            let count = '';
+            if (!receiver && builtins.isBuiltin(name)) {
+                const lineText = lineOf(t.line);
+                count = String(callArgumentCount(name, lineText, t.start) ?? '');
+                const countKey = `${name.toUpperCase()}/${count}`;
+                let builtin = builtinByCount.get(countKey);
+                if (builtin === undefined) {
+                    builtin = await this.userPrototypes.builtinByArgumentCount(name, lineText, t.start, document);
+                    builtinByCount.set(countKey, builtin);
+                }
+                if (builtin) continue;
+            }
+            const key = `${receiver}|${name.toUpperCase()}|${count}`;
             let pending = memo.get(key);
             if (!pending) { pending = this.resolveCallee(document, tokens, t, cancel); memo.set(key, pending); }
             const to = await pending;

@@ -150,7 +150,9 @@ suite('UndeclaredVariableDiagnostics — keyword filter (#124 Phase A)', () => {
                 "NOT is in clarion-keywords.json today — fires anyway proves the bug is the missing KeywordService.isKeyword call, not the registry contents");
         });
 
-        test("'BAND' in IF condition is NOT flagged (bitwise-AND operator-keyword)", () => {
+        // #967: BAND is a built-in function, not an operator. Written infix it does not compile on
+        // Clarion 10 or 12 ("Unknown procedure label"), and the bare name is reported.
+        test("'BAND' written infix in an IF condition is not the built-in, and is flagged (#967)", () => {
             const diags = runDiagnostic([
                 "TestProc PROCEDURE()",
                 "a LONG",
@@ -159,7 +161,7 @@ suite('UndeclaredVariableDiagnostics — keyword filter (#124 Phase A)', () => {
                 "  IF a BAND b",
                 "  END",
             ].join('\n'));
-            expectNoFire(diags, 'BAND');
+            assert.strictEqual(diags.filter(d => String(d.message).includes("'BAND'")).length, 1);
         });
     });
 

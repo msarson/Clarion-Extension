@@ -45,6 +45,7 @@ import { getLocalMapScope, LocalMapScope } from '../utils/LocalMapScopeHelper';
 import { CrossFileResolver } from '../utils/CrossFileResolver';
 import { MapProcedureResolver } from '../utils/MapProcedureResolver';
 import { isBuiltinCallAt, mayBeBuiltinUse } from '../utils/BuiltinUse'; // #963
+import { prototypeArity } from '../utils/BuiltinArity'; // #967
 import { resolveFileInNoSolutionMode } from '../solution/findFileNoSolution';
 import { buildIncDirsToScan } from './incDirsScope';
 import { cooperativeCheckpoint } from '../utils/cooperativeScan';
@@ -1441,9 +1442,7 @@ export class ReferencesProvider {
                 declLineText = getDeclarationLineText(filterDeclFsPath, filterDeclLine);
             }
             if (declLineText && ProcedureUtils.containsProcedureKeyword(declLineText)) { // #247: PROCEDURE ≡ FUNCTION
-                const maxArgs = countParametersInDeclaration(declLineText);
-                const defaultCount = ClarionPatterns.countDefaultParams(declLineText);
-                const minArgs = maxArgs - defaultCount;
+                const { minArgs, maxArgs } = prototypeArity(declLineText); // #967: shared
                 overloadFilter = {
                     minArgs,
                     maxArgs,
@@ -1495,10 +1494,9 @@ export class ReferencesProvider {
                         if (matched.declarationLine !== overloadFilter.declarationLine) {
                             logger.info(`🎯 [#249] Cursor-call args re-point anchor: decl line ${overloadFilter.declarationLine} → ${matched.declarationLine}`);
                             declarationLine = matched.declarationLine;
-                            const maxArgs = countParametersInDeclaration(matched.signature);
-                            const defaultCount = ClarionPatterns.countDefaultParams(matched.signature);
+                            const { minArgs, maxArgs } = prototypeArity(matched.signature);
                             overloadFilter = {
-                                minArgs: maxArgs - defaultCount,
+                                minArgs,
                                 maxArgs,
                                 declarationLine: matched.declarationLine,
                                 declarationFileNorm: overloadFilter.declarationFileNorm,
@@ -3625,9 +3623,7 @@ export class ReferencesProvider {
         }
         if (!declLineText || !ProcedureUtils.containsProcedureKeyword(declLineText)) return undefined; // #247: PROCEDURE ≡ FUNCTION
 
-        const maxArgs = countParametersInDeclaration(declLineText);
-        const defaultCount = ClarionPatterns.countDefaultParams(declLineText);
-        const minArgs = maxArgs - defaultCount;
+        const { minArgs, maxArgs } = prototypeArity(declLineText);
         const filter: OverloadFilter = {
             minArgs,
             maxArgs,

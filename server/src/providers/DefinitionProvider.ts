@@ -20,6 +20,7 @@ import { TokenHelper } from '../utils/TokenHelper';
 import { resolveEnclosingClassName } from '../utils/EnclosingClassResolver';
 import { BuiltinFunctionService } from '../utils/BuiltinFunctionService'; // #374
 import { isBuiltinCallAt } from '../utils/BuiltinUse'; // #963
+import { UserPrototypes } from '../utils/UserPrototypes'; // #967
 import { pathToCanonicalUri } from '../utils/UriUtils';
 import { labelLocation, labelRange } from '../utils/ProcedureNameRange'; // #690, #697
 import { findSectionLocation } from '../utils/SectionLocator';
@@ -76,6 +77,8 @@ export class DefinitionProvider {
     private symbolResolver = new SymbolDefinitionResolver();
     private fileResolver = new FileDefinitionResolver();
     private crossFileResolver = new CrossFileResolver(this.tokenCache);
+    /** #967 — the program's own prototypes of a built-in's name, to read a call by its argument count. */
+    private userPrototypes = new UserPrototypes(this.mapResolver, this.crossFileResolver);
     private memberLocator = new MemberLocatorService();
     /** #651 — the declaration a single-level `receiver.member` names, shared with hover. */
     private dottedAccess = new DottedAccessResolver(this.memberLocator, this.overloadResolver);
@@ -392,6 +395,12 @@ export class DefinitionProvider {
             // it as the nearest declaration in scope, and reaches a same-named procedure only
             // through `Name()`. It is retried after those tiers instead; see the second call to
             // this method further down.
+            // #967: a call the built-in takes by its argument count, and no procedure of the program
+            // does (`CLIP(T)` beside a user `Clip(STRING,LONG)`), is the built-in: nothing to open.
+            if (await this.userPrototypes.builtinByArgumentCount(word, line, wordRange.start.character, document)) {
+                return null;
+            }
+
             const strongProcedureCall = await this.resolveProcedureCallDefinition(
                 word, document, position, line, tokens, wordRange, false);
             if (strongProcedureCall) {

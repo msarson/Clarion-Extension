@@ -15,7 +15,7 @@ import { resolveMemberHeaderTokenForUri } from '../../utils/MemberHeaderResolver
 import { choosePrototype, CallSite, OverloadChoice } from '../../utils/MapPrototypePick';
 import { readSourceText } from '../../utils/SourceText'; // #879
 import { findBodyOnlyProcedure } from '../../utils/BodyOnlyProcedure';
-import { pathToCanonicalUri } from '../../utils/UriUtils'; // #963
+import { UserPrototypes } from '../../utils/UserPrototypes'; // #963, #967
 
 const logger = LoggerManager.getLogger("ProcedureHoverResolver");
 logger.setLevel("error");
@@ -29,6 +29,8 @@ export class ProcedureHoverResolver {
     private mapResolver: MapProcedureResolver;
     private crossFileResolver: CrossFileResolver;
     private formatter: HoverFormatter;
+    /** #963, #967 — the MEMBER parent and the program's own prototypes of a built-in's name. */
+    readonly userPrototypes: UserPrototypes;
 
     constructor(
         mapResolver: MapProcedureResolver,
@@ -38,6 +40,7 @@ export class ProcedureHoverResolver {
         this.mapResolver = mapResolver;
         this.crossFileResolver = crossFileResolver;
         this.formatter = formatter;
+        this.userPrototypes = new UserPrototypes(mapResolver, crossFileResolver);
     }
 
     /**
@@ -209,37 +212,10 @@ export class ProcedureHoverResolver {
      * any module of the program; HoverProvider's MEMBER-parent tier then gives its card.
      */
     async memberParentMapDeclares(word: string, document: TextDocument, line: string): Promise<boolean> {
-        // Hover asks on every built-in it meets: the parent's path is remembered per version of
-        // this module (a parent not found is not), and its tokens come from TokenCache, which
-        // tokenizes it once per change.
-        const remembered = this.memberParents.get(document.uri);
-        let parentPath = remembered?.version === document.version ? remembered.path : null;
-        if (!parentPath) {
-            const memberToken = resolveMemberHeaderTokenForUri(this.tokenCache.getTokens(document), document.uri);
-            if (!memberToken?.referencedFile) return false;
-            parentPath = await this.crossFileResolver.resolveFile(memberToken.referencedFile, document.uri);
-            if (!parentPath) return false;
-            this.memberParents.delete(document.uri);
-            if (this.memberParents.size >= ProcedureHoverResolver.MEMBER_PARENTS_KEPT) {
-                this.memberParents.delete(this.memberParents.keys().next().value!);
-            }
-            this.memberParents.set(document.uri, { version: document.version, path: parentPath });
-        }
-        try {
-            const parentUri = pathToCanonicalUri(parentPath);
-            const parentDoc = this.tokenCache.closedFileDocumentFor(parentUri)
-                ?? this.tokenCache.closedFileDocument(parentUri, readSourceText(parentPath));
-            const parentTokens = this.tokenCache.getTokens(parentDoc);
-            return !!this.mapResolver.findMapDeclaration(word, parentTokens, parentDoc, line, getLocalMapScope(document.uri)?.containingProcedure);
-        } catch {
-            return false;
-        }
+        const parent = await this.userPrototypes.memberParentDocument(document);
+        if (!parent) return false;
+        return !!this.mapResolver.findMapDeclaration(word, parent.tokens, parent.doc, line, getLocalMapScope(document.uri)?.containingProcedure);
     }
-
-    /** #963 — how many MEMBER modules' parent paths are remembered; the oldest goes first. */
-    private static readonly MEMBER_PARENTS_KEPT = 64;
-    /** #963 — a MEMBER module's parent path, by the module's uri, for the version it was read at. */
-    private memberParents = new Map<string, { version: number; path: string }>();
 
     /**
      * #929 — a call to a procedure whose only declaration is its body: no prototype was found

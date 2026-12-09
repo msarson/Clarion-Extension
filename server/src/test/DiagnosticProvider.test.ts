@@ -3255,13 +3255,15 @@ MyProc PROCEDURE()
             assert.strictEqual(undeclaredDiags(code).length, 0);
         });
 
-        test('RECORDS / ERRORCODE — built-in identifiers', () => {
+        // #967: Clarion 10 and 12 refuse both lines ("Unknown identifier: RECORDS" / "ERRORCODE"):
+        // a built-in function is reached only by a call written with its brackets.
+        test('RECORDS / ERRORCODE assigned bare — undeclared, as the compiler reads them (#967)', () => {
             const code = `MyProc PROCEDURE()
   CODE
   RECORDS = 1
   ERRORCODE = 0
   RETURN`;
-            assert.strictEqual(undeclaredDiags(code).length, 0);
+            assert.strictEqual(undeclaredDiags(code).length, 2);
         });
     });
 

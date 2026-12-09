@@ -23,6 +23,9 @@ import { DataTypeService } from '../utils/DataTypeService';
 import * as fs from 'fs';
 import * as path from 'path';
 import { readSourceText } from '../utils/SourceText'; // #879
+import { MapProcedureResolver } from '../utils/MapProcedureResolver';
+import { CrossFileResolver } from '../utils/CrossFileResolver';
+import { UserPrototypes } from '../utils/UserPrototypes'; // #967
 
 const logger = LoggerManager.getLogger("SignatureHelpProvider");
 logger.setLevel("error");
@@ -41,6 +44,8 @@ export class SignatureHelpProvider {
     private attributeService = AttributeService.getInstance();
     private controlService = ControlService.getInstance();
     private dataTypeService = DataTypeService.getInstance();
+    /** #967 — the MEMBER parent, for a procedure's prototypes when no solution names the program file. */
+    private userPrototypes = new UserPrototypes(new MapProcedureResolver(), new CrossFileResolver(TokenCache.getInstance()));
 
     /**
      * Provides signature help at a given position
@@ -96,11 +101,13 @@ export class SignatureHelpProvider {
                 // Check if it's a built-in function with signatures
                 const builtinSigs = declarationSig ? [] : this.getBuiltinSignatures(methodName);
                 // #963 — a procedure the program declares under a built-in's name is what it calls.
-                const declaredSigs = builtinSigs.length > 0 ? this.findUserProcedures(methodName, tokens, document) : [];
+                const declaredSigs = builtinSigs.length > 0 ? await this.findUserProcedures(methodName, tokens, document) : [];
                 if (declarationSig) {
                     signatures = [declarationSig];
                 } else if (declaredSigs.length > 0) {
-                    signatures = declaredSigs;
+                    // #967: while the call is typed its argument count is not settled, and the count
+                    // is what picks the built-in or the program's procedure: both, the program's first.
+                    signatures = [...declaredSigs, ...builtinSigs];
                 } else if (builtinSigs.length > 0) {
                     signatures = builtinSigs;
                 } else {
@@ -498,11 +505,11 @@ export class SignatureHelpProvider {
         }
         
         // Otherwise, find procedure declarations in MAP (current file first)
-        return this.findUserProcedures(methodName, tokens, document);
+        return await this.findUserProcedures(methodName, tokens, document);
     }
 
-    /** The MAP prototypes of a procedure: the current file's MAP, else the program file's. */
-    private findUserProcedures(methodName: string, tokens: Token[], document: TextDocument): SignatureInformation[] {
+    /** The MAP prototypes of a procedure: the current file's MAP, else the program file's, else the MEMBER parent's. */
+    private async findUserProcedures(methodName: string, tokens: Token[], document: TextDocument): Promise<SignatureInformation[]> {
         let procedures = this.findProcedureInMap(methodName, tokens, document);
 
         // If not found locally, search the program file's MAP via the FileRelationshipGraph
@@ -512,6 +519,11 @@ export class SignatureHelpProvider {
                 const programTokens = this.tokenCache.getTokens(programDoc);
                 procedures = this.findProcedureInMap(methodName, programTokens, programDoc);
             }
+        }
+        // #967: without a solution the program file is not known; the MEMBER parent is.
+        if (procedures.length === 0) {
+            const parent = await this.userPrototypes.memberParentDocument(document);
+            if (parent) procedures = this.findProcedureInMap(methodName, parent.tokens, parent.doc);
         }
         
         return procedures.map(proc => this.createSignatureInformation(methodName, proc.signature, proc.paramCount, proc.parameters));

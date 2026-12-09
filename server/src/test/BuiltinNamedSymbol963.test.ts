@@ -224,15 +224,15 @@ for (const withSolution of [false, true]) {
             return (help?.signatures ?? []).map(s => s.label);
         };
 
-        test('signature help on a call of the user Clip in the declaring file is its own prototype', async () => {
+        test('signature help on a call of the user Clip in the declaring file lists its own prototype first, then the built-in (#967)', async () => {
             const labels = await signature('main.clw', 13, 'Clip');
-            assert.ok(labels.length > 0 && labels.every(l => /pText/.test(l)), JSON.stringify(labels));
+            assert.ok(/pText/.test(labels[0] ?? '') && labels.slice(1).every(l => /^CLIP\(STRING string\)/.test(l)), JSON.stringify(labels));
         });
 
         if (withSolution) {
-            test('signature help on a call of the user Clip from another MEMBER is its own prototype', async () => {
+            test('signature help on a call of the user Clip from another MEMBER lists its own prototype first, then the built-in (#967)', async () => {
                 const labels = await signature('modB.clw', 4, 'Clip');
-                assert.ok(labels.length > 0 && labels.every(l => /pText/.test(l)), JSON.stringify(labels));
+                assert.ok(/pText/.test(labels[0] ?? '') && labels.slice(1).every(l => /^CLIP\(STRING string\)/.test(l)), JSON.stringify(labels));
             });
         }
 

@@ -132,6 +132,13 @@ export class HoverRouter {
             mark('gotoLabel');
             if (gotoHover) return gotoHover;
 
+            // 2.9 #967: a call the built-in takes by its argument count, and no procedure of the
+            // program does (`CLIP(T)` beside a user `Clip(STRING,LONG)`), is the built-in.
+            if (await this.builtinByArgumentCount(word, line, wordRange, document)) {
+                const builtinHover = await this.handleBuiltin(word, line, wordRange, document, position, tokens, documentStructure, true);
+                if (builtinHover) return builtinHover;
+            }
+
             // 3. Handle procedure calls
             const procedureCallHover = await this.procedureResolver.resolveProcedureCall(word, document, position, wordRange, line);
             mark('procedureCall');
@@ -1465,6 +1472,15 @@ export class HoverRouter {
     /**
      * Handle built-in functions
      */
+    /**
+     * #967 — whether the call of `word` at the cursor means the built-in by its argument count:
+     * the built-in takes that many arguments and no prototype of the program's procedure does.
+     * Only a built-in name written as a call that the built-in can take is looked up further.
+     */
+    private async builtinByArgumentCount(word: string, line: string, wordRange: any, document: TextDocument): Promise<boolean> {
+        return this.procedureResolver.userPrototypes.builtinByArgumentCount(word, line, wordRange.start.character, document);
+    }
+
     private async handleBuiltin(
         word: string,
         line: string,
@@ -1472,7 +1488,9 @@ export class HoverRouter {
         document: any,
         position: any,
         tokens: Token[],
-        documentStructure: { getControlContextAt(line: number, character: number): { controlToken: Token | null } }
+        documentStructure: { getControlContextAt(line: number, character: number): { controlToken: Token | null } },
+        /** #967 — the argument count already chose the built-in over a procedure of the program. */
+        builtinChosen = false
     ): Promise<Hover | null> {
         if (!this.builtinService.isBuiltin(word)) {
             return null;
@@ -1530,7 +1548,7 @@ export class HoverRouter {
         }
 
         // #963 — a procedure of this name in the MEMBER parent's MAP is what the program calls.
-        if (await this.procedureResolver.memberParentMapDeclares(word, document, line)) {
+        if (!builtinChosen && await this.procedureResolver.memberParentMapDeclares(word, document, line)) {
             return null;
         }
 
