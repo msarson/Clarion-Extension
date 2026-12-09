@@ -44,6 +44,7 @@ import { findLabelQualifiedMember } from '../utils/LabelQualifiedMember';
 import { resolveMemberHeaderToken } from '../utils/MemberHeaderResolver';
 import { readSourceText, readSourceTextAsync } from '../utils/SourceText'; // #879
 import { mayBeBuiltinUse } from '../utils/BuiltinUse'; // #963
+import { documentLines } from '../utils/ContinuedReceiver';
 
 const logger = LoggerManager.getLogger("SymbolFinderService");
 const perfLogger = LoggerManager.getLogger("SymbolFinderService.Perf", "perf");
@@ -1864,9 +1865,7 @@ export class SymbolFinderService {
     ): Promise<SymbolInfo | null> {
         const tokens = this.tokenCache.getTokens(document);
         // #963: the #374 built-in gates below hold only where the built-in may be meant.
-        const builtinMeant = () => mayBeBuiltinUse(
-            document.getText({ start: { line: position.line, character: 0 }, end: { line: position.line + 1, character: 0 } }).replace(/\r?\n$/, ''),
-            position.character, word);
+        const builtinMeant = () => mayBeBuiltinUse(documentLines(document), position.line, position.character, word);
 
         logger.info(`🔍 Finding symbol: "${word}" at line ${position.line}`);
         

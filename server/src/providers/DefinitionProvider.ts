@@ -394,7 +394,7 @@ export class DefinitionProvider {
             // #963: `N(...)` with no procedure N found above is the built-in, whatever data of that
             // name is in scope (the compiler's reading: `S = CLIP(S)` beside `Clip LONG`). Only a
             // procedure the symbol lookup knows (the procedure index) may still answer.
-            if (isBuiltinCallAt(line, position.character, word)) {
+            if (isBuiltinCallAt(documentLines(document), position.line, position.character, word)) {
                 const procedure = await this.symbolFinder.findSymbol(word, document, position);
                 if (procedure && (procedure.type === 'PROCEDURE' || procedure.type === 'FUNCTION')) {
                     return Location.create(procedure.location.uri, {

@@ -23,7 +23,7 @@ interface DllProjectLike {
 }
 import { TokenHelper } from '../utils/TokenHelper';
 import { ChainedPropertyResolver, ChainedMemberInfo } from '../utils/ChainedPropertyResolver';
-import { documentLines, textBeforeDot as receiverTextBeforeDot } from '../utils/ContinuedReceiver';
+import { documentLines, LineReader, textBeforeDot as receiverTextBeforeDot } from '../utils/ContinuedReceiver';
 import { countParametersInCall, countParametersInDeclaration, getDeclarationLineText } from '../utils/ClassMemberScan';
 import { MemberLocatorService } from '../services/MemberLocatorService';
 import { DottedAccessResolver } from '../services/DottedAccessResolver';
@@ -618,14 +618,14 @@ export class ReferencesProvider {
             ?? await this.findMapPrototype(word, document, tokens, token);
         // #963: `N(...)` with no procedure N is the built-in, whatever data of that name is in
         // scope (the compiler's reading: `S = CLIP(S)` beside `Clip LONG`).
-        const cursorLine = document.getText({ start: { line: position.line, character: 0 }, end: { line: position.line + 1, character: 0 } }).replace(/\r?\n$/, '');
+        const lines = documentLines(document);
         if (foundSymbol && foundSymbol.type !== 'PROCEDURE' && foundSymbol.type !== 'FUNCTION' &&
-            isBuiltinCallAt(cursorLine, position.character, word)) {
+            isBuiltinCallAt(lines, position.line, position.character, word)) {
             foundSymbol = null;
         }
         if (!foundSymbol) {
             if (token?.isCancellationRequested) return null;
-            if (this.isUndeclaredBuiltin(word, document, tokens, cursorLine, position.character)) {
+            if (this.isUndeclaredBuiltin(word, document, tokens, lines, position)) {
                 this.trace({ route: 'builtin', word });
                 return null;
             }
@@ -3508,8 +3508,8 @@ export class ReferencesProvider {
      * #963: and only where the built-in may be meant (a call, or a bare YIELD), not at a label,
      * `Grp.Size` or `Clip = 1`, which name a declaration of the program.
      */
-    private isUndeclaredBuiltin(word: string, document: TextDocument, tokens: Token[], line: string, character: number): boolean {
-        if (!mayBeBuiltinUse(line, character, word)) return false;
+    private isUndeclaredBuiltin(word: string, document: TextDocument, tokens: Token[], lines: LineReader, position: Position): boolean {
+        if (!mayBeBuiltinUse(lines, position.line, position.character, word)) return false;
         if (getLocalMapScope(document.uri)?.containingProcedure) return false;
         return this.findProcedureLabelLine(word.toLowerCase(), tokens, ReferencesProvider.PROCEDURE_SUBTYPES) === null;
     }

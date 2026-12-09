@@ -28,6 +28,9 @@ import { Token, TokenType } from '../../ClarionTokenizer';
 import { tokensOnLine } from '../../utils/TokenLineIndex';
 import { continuesPreviousLine } from '../../utils/PrefixChain';
 import { BranchInfo } from '../../tokenizer/TokenTypes';
+import { TextDocument } from 'vscode-languageserver-textdocument';
+import { documentLines } from '../../utils/ContinuedReceiver';
+import { isMemberStart, isWrittenAsCall } from '../../utils/BuiltinUse'; // #963
 import * as path from 'path';
 import LoggerManager from '../../logger';
 
@@ -1442,11 +1445,13 @@ export class HoverRouter {
      * #963 — the card of a built-in written bare that cannot be called bare (NULL in
      * `a &= NULL`): the last resort of hover, once nothing the program declares answers.
      */
-    builtinConstantHover(word: string, line: string, wordStart: number): Hover | null {
+    builtinConstantHover(word: string, document: TextDocument, lineNo: number, wordStart: number): Hover | null {
         if (!this.builtinService.isBuiltin(word) || HANDLED_BY_SPECIAL_KEYWORDS.has(word.toUpperCase())) return null;
         if (this.builtinService.canCallWithoutArguments(word)) return null;
-        if (line.slice(0, wordStart).trimEnd().endsWith('.') || isDotBase(line, wordStart, word.length)) return null;
-        if (/^\s*\(/.test(line.slice(wordStart + word.length))) return null;
+        const lines = documentLines(document);
+        const line = lines(lineNo) ?? '';
+        if (isMemberStart(lines, lineNo, wordStart) || isDotBase(line, wordStart, word.length)) return null;
+        if (isWrittenAsCall(line, wordStart, word)) return null;
         const doc = this.builtinService.getSignatures(word)[0]?.documentation;
         const description = typeof doc === 'string' ? doc : (doc?.value ?? '');
         return this.formatter.formatKeyword({

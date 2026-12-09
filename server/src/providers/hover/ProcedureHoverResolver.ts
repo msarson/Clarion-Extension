@@ -209,21 +209,38 @@ export class ProcedureHoverResolver {
      * any module of the program; HoverProvider's MEMBER-parent tier then gives its card.
      */
     async memberParentMapDeclares(word: string, document: TextDocument, line: string): Promise<boolean> {
-        const tokens = this.tokenCache.getTokens(document);
-        const memberToken = resolveMemberHeaderTokenForUri(tokens, document.uri);
-        if (!memberToken?.referencedFile) return false;
-        const parentPath = await this.crossFileResolver.resolveFile(memberToken.referencedFile, document.uri);
-        if (!parentPath) return false;
+        // The parent is resolved once per version of this module, and tokenized once per text
+        // of the parent: hover asks on every built-in it meets.
+        let parent = this.memberParents.get(document.uri);
+        if (!parent || parent.version !== document.version) {
+            const memberToken = resolveMemberHeaderTokenForUri(this.tokenCache.getTokens(document), document.uri);
+            const path = memberToken?.referencedFile
+                ? await this.crossFileResolver.resolveFile(memberToken.referencedFile, document.uri)
+                : null;
+            parent = { version: document.version, path };
+            this.memberParents.set(document.uri, parent);
+        }
+        if (!parent.path) return false;
         try {
-            const parentUri = pathToCanonicalUri(parentPath);
+            const parentUri = pathToCanonicalUri(parent.path);
             const parentDoc = this.tokenCache.closedFileDocumentFor(parentUri)
-                ?? this.tokenCache.closedFileDocument(parentUri, readSourceText(parentPath));
-            const parentTokens = this.tokenCache.getTokens(parentDoc);
-            return !!this.mapResolver.findMapDeclaration(word, parentTokens, parentDoc, line, getLocalMapScope(document.uri)?.containingProcedure);
+                ?? this.tokenCache.closedFileDocument(parentUri, readSourceText(parent.path));
+            const text = parentDoc.getText();
+            let read = this.parentTokens.get(parentUri);
+            if (!read || read.text !== text) {
+                read = { text, doc: parentDoc, tokens: this.tokenCache.getTokens(parentDoc) };
+                this.parentTokens.set(parentUri, read);
+            }
+            return !!this.mapResolver.findMapDeclaration(word, read.tokens, read.doc, line, getLocalMapScope(document.uri)?.containingProcedure);
         } catch {
             return false;
         }
     }
+
+    /** #963 — a MEMBER module's parent path, by the module's uri, for the version it was read at. */
+    private memberParents = new Map<string, { version: number; path: string | null }>();
+    /** #963 — a parent's tokens, by its uri, for the text they were read from. */
+    private parentTokens = new Map<string, { text: string; doc: TextDocument; tokens: Token[] }>();
 
     /**
      * #929 — a call to a procedure whose only declaration is its body: no prototype was found

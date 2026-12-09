@@ -1,4 +1,6 @@
 import { BuiltinFunctionService } from './BuiltinFunctionService';
+import { ClarionTokenizer } from '../ClarionTokenizer';
+import { LineReader, isContinuedMemberDot } from './ContinuedReceiver';
 
 /**
  * #963 - where a word named like a built-in stands decides whether the built-in can be meant.
@@ -7,12 +9,18 @@ import { BuiltinFunctionService } from './BuiltinFunctionService';
  * with a variable or field N in scope (Clarion 10 and 12 build `S = CLIP(S)` beside `Clip LONG`
  * and `SIZE(Grp)` beside a field Size). A built-in that takes no arguments may also be called
  * bare (`YIELD`). Anywhere else the name is a declaration of the program: `Clip = 1`,
- * `Grp.Size`, and the label that declares it.
+ * `Grp.Size`, `REC:Size`, and the label that declares it.
+ *
+ * A member call (`SELF.Clear()`, `Q.Free()`, a bare `Win.Display` statement) is a method, never
+ * data: the dot tiers resolve it, and the symbol lookup keeps its #374 early exit for it, as it
+ * did before #963. A field of a GROUP is never called, so `X.N(` is not the field this issue
+ * is about.
  */
 
 /**
  * The start of the whole word `word` on `line` that covers `character`, or -1. A prefix colon
- * before it is a boundary (the `Size` of `BOX:Size`); see isMemberStart.
+ * before it is a boundary (the `Size` of `BOX:Size`); a colon after it is not (`SIZE:x` is
+ * another name). The cursor may stand anywhere from the word's first character to its end.
  */
 export function wordStartAt(line: string, character: number, word: string): number {
     const lower = line.toLowerCase();
@@ -25,10 +33,22 @@ export function wordStartAt(line: string, character: number, word: string): numb
     return -1;
 }
 
-/** True when the word at `start` is a member: after a dot (`Grp.Size`) or a prefix (`BOX:Size`). */
-function isMemberStart(line: string, start: number): boolean {
+/** How the word at `start` hangs off what comes before it: after a dot, after a prefix colon, or neither. */
+export function memberKindAt(lineReader: LineReader, lineNo: number, start: number): 'dot' | 'prefix' | null {
+    const line = lineReader(lineNo) ?? '';
     const before = line.slice(0, start);
-    return before.endsWith(':') || before.trimEnd().endsWith('.');
+    if (before.endsWith(':')) return 'prefix';
+    const trimmed = before.trimEnd();
+    if (!trimmed.endsWith('.')) return null;
+    const dot = trimmed.length - 1;
+    // A dot that opens the line is a member only when the line continues a receiver (#940).
+    if (trimmed.trim() === '.') return isContinuedMemberDot(lineReader, lineNo, dot) ? 'dot' : null;
+    return 'dot';
+}
+
+/** True when the word at `start` is a member: after a dot (`Grp.Size`) or a prefix (`BOX:Size`). */
+export function isMemberStart(lineReader: LineReader, lineNo: number, start: number): boolean {
+    return memberKindAt(lineReader, lineNo, start) !== null;
 }
 
 /** True when `word`, starting at `start` on `line`, is followed by `(`: written as a call. */
@@ -36,26 +56,40 @@ export function isWrittenAsCall(line: string, start: number, word: string): bool
     return /^\s*\(/.test(line.slice(start + word.length));
 }
 
-/**
- * True when `word` at `character` on `line` may be the built-in of that name: written as a call,
- * or bare when the built-in needs no arguments. False for a name no built-in has, for the label
- * that declares the name, for a member after a dot or a prefix, and for a bare use of a name whose built-in
- * needs arguments. When the cursor is not on the word the built-in reading is kept.
- */
-export function mayBeBuiltinUse(line: string, character: number, word: string): boolean {
-    const builtins = BuiltinFunctionService.getInstance();
-    if (!builtins.isBuiltin(word)) return false;
-    const start = wordStartAt(line, character, word);
-    if (start < 0) return true;
-    if (start === 0) return false;
-    if (isMemberStart(line, start)) return false;
-    if (isWrittenAsCall(line, start, word)) return true;
-    return builtins.canCallWithoutArguments(word);
+/** True when the word at column 0 of `lineNo` is a label: the line does not continue the one above. */
+function isLabelColumn(lineReader: LineReader, lineNo: number): boolean {
+    const above = lineNo > 0 ? lineReader(lineNo - 1) : undefined;
+    return above === undefined || !ClarionTokenizer.endsWithContinuation(above);
 }
 
-/** True when `word` at `character` on `line` is a call `N(` of a built-in N. */
-export function isBuiltinCallAt(line: string, character: number, word: string): boolean {
-    if (!BuiltinFunctionService.getInstance().isBuiltin(word)) return false;
+/**
+ * True when `word` at `character` on line `lineNo` may be the built-in of that name, or a method
+ * of that name: written as a call, or bare when the built-in needs no arguments. False for a name
+ * no built-in has, for the label that declares the name, for a member after a prefix, for a
+ * field after a dot, and for a bare use of a name whose built-in needs arguments. When the
+ * cursor is not on the word the built-in reading is kept.
+ */
+export function mayBeBuiltinUse(lineReader: LineReader, lineNo: number, character: number, word: string): boolean {
+    const builtins = BuiltinFunctionService.getInstance();
+    if (!builtins.isBuiltin(word)) return false;
+    const line = lineReader(lineNo) ?? '';
     const start = wordStartAt(line, character, word);
-    return start > 0 && !isMemberStart(line, start) && isWrittenAsCall(line, start, word);
+    if (start < 0) return true;
+    if (start === 0 && isLabelColumn(lineReader, lineNo)) return false;
+    const member = memberKindAt(lineReader, lineNo, start);
+    if (member === 'prefix') return false;
+    if (isWrittenAsCall(line, start, word)) return true;
+    if (!builtins.canCallWithoutArguments(word)) return false;
+    // A bare member is a method only as a statement of its own (`Win.Display`), not as data
+    // in an expression or an assignment (`Grp.Display = 1`).
+    return member === 'dot' ? /^\s*(?:[!;]|$)/.test(line.slice(start + word.length)) : true;
+}
+
+/** True when `word` at `character` on line `lineNo` is a call `N(` of a built-in N, not of a method. */
+export function isBuiltinCallAt(lineReader: LineReader, lineNo: number, character: number, word: string): boolean {
+    if (!BuiltinFunctionService.getInstance().isBuiltin(word)) return false;
+    const line = lineReader(lineNo) ?? '';
+    const start = wordStartAt(line, character, word);
+    if (start < 0 || (start === 0 && isLabelColumn(lineReader, lineNo))) return false;
+    return !isMemberStart(lineReader, lineNo, start) && isWrittenAsCall(line, start, word);
 }
