@@ -1,5 +1,5 @@
 import { TextDocument } from 'vscode-languageserver-textdocument';
-import { Diagnostic } from 'vscode-languageserver/node';
+import { Diagnostic, DiagnosticSeverity } from 'vscode-languageserver/node';
 import { yieldToRequests } from '../utils/cooperativeScan';
 import { ClarionTokenizer, Token, TokenType } from '../ClarionTokenizer';
 import { DocumentStructure } from '../DocumentStructure';
@@ -12,7 +12,7 @@ import LoggerManager from '../logger';
 
 import { validateStructureTerminators, validateConditionalBlocks, validateFileStructures, validateCaseStructures, validateExecuteStructures, validateViewProjectFields } from './diagnostics/StructureDiagnostics';
 import { validateClassInterfaceImplementationAsync as _validateClassInterfaceImplementationAsync, validateClassProperties } from './diagnostics/ClassDiagnostics';
-import { validateReturnStatements, validateDiscardedReturnValuesForPlainCalls, validateDiscardedReturnValues as _validateDiscardedReturnValues } from './diagnostics/ReturnValueDiagnostics';
+import { validateReturnStatements, validateDiscardedReturnValuesForPlainCalls, validateDiscardedReturnValues as _validateDiscardedReturnValues, RVD_SCAN_CAPPED_CODE } from './diagnostics/ReturnValueDiagnostics';
 import { validateCycleBreakOutsideLoop } from './diagnostics/ControlFlowDiagnostics';
 import { validateUndeclaredVariablesAsync as _validateUndeclaredVariablesAsync } from './diagnostics/UndeclaredVariableDiagnostics';
 import { SymbolFinderService } from '../services/SymbolFinderService';
@@ -219,7 +219,12 @@ export class DiagnosticProvider {
         isStale?: () => boolean
     ): Promise<Diagnostic[]> {
         if (!isDiagnosticEnabled('discardedReturnValues')) return []; // #542
-        return applyCheckSeverity('discardedReturnValues', this.filterOmitted(await _validateDiscardedReturnValues(tokens, document, memberLocator, getOpenDocumentContent, isStale), tokens, document)); // #543
+        const diagnostics = applyCheckSeverity('discardedReturnValues', this.filterOmitted(await _validateDiscardedReturnValues(tokens, document, memberLocator, getOpenDocumentContent, isStale), tokens, document)); // #543
+        // #944 — the cap notice takes a Hint from the setting, never Warning or Error.
+        for (const d of diagnostics) {
+            if (d.code === RVD_SCAN_CAPPED_CODE) d.severity = Math.max(d.severity ?? DiagnosticSeverity.Information, DiagnosticSeverity.Information) as DiagnosticSeverity;
+        }
+        return diagnostics;
     }
 
     /**

@@ -393,6 +393,12 @@ export function __lastCrossFileFilesScannedForTest(): number {
 const DECLARING_FILE_CAP = 256;
 let declaringFileCap = DECLARING_FILE_CAP;
 
+/**
+ * #944 — the code of the notice a pass leaves when the cap left a declaring file unread. The
+ * check's severity setting may lower it to a Hint, never raise it above Information.
+ */
+export const RVD_SCAN_CAPPED_CODE = 'rvd-scan-capped';
+
 /** #937 — test hook: the cap on the files one pass reads; `undefined` restores it. */
 export function __setDeclaringFileCapForTest(cap: number | undefined): void {
     declaringFileCap = cap ?? DECLARING_FILE_CAP;
@@ -690,9 +696,20 @@ async function validateCrossFilePlainCalls(
         }
     }
 
-    if (warnableProcs.size === 0) return [];
-
     const diagnostics: Diagnostic[] = [];
+    // #944 — no silent caps: a pass that left a declaring file unread says so, once, on the
+    // first line. Made on every capped pass (the scan is never memoised).
+    if (counts.capped) {
+        diagnostics.push({
+            severity: DiagnosticSeverity.Information,
+            range: { start: { line: 0, character: 0 }, end: { line: 0, character: 0 } },
+            message: `The discarded return value check read ${declaringFileCap} of the files that can declare a procedure; calls declared in the others are not checked.`,
+            code: RVD_SCAN_CAPPED_CODE,
+            source: 'clarion'
+        });
+    }
+    if (warnableProcs.size === 0) return diagnostics;
+
     const ASSIGN_RE = /^[A-Za-z_][A-Za-z0-9_:]*\s*[+\-*/&|]?=/;
 
     const inCode = linesInRanges(codeRanges, docLines.length); // #711
