@@ -1,4 +1,5 @@
 import { Token, TokenType } from '../tokenizer/TokenTypes';
+import { tokensOnLine } from './TokenLineIndex';
 
 /**
  * #960 - where an attribute word stands decides what it is.
@@ -94,4 +95,20 @@ export function tokenIndexAt(tokens: Token[], line: number, character: number): 
 export function isAttributeUseAt(tokens: Token[], line: number, character: number): boolean {
     const i = tokenIndexAt(tokens, line, character);
     return i >= 0 && tokens[i].type === TokenType.Attribute && isInAttributePosition(tokens, i);
+}
+
+/**
+ * #966 - the name the language gives the field whose own label `word` is, on `line`: `PRE:Field`,
+ * or undefined when the word there is not the label of a field of a PRE'd structure.
+ *
+ * On its declaration a field's bare label names nothing (a PRE'd field is reached only as
+ * `PRE:Field` or `Structure.Field`), so a word search for it lands on a same-named label elsewhere.
+ * The tokenizer stamps the field's prefix on its label: the outermost one, which is the one the
+ * language uses (StructureProcessor).
+ */
+export function ownPrefixedFieldName(tokens: Token[], line: number, word: string): string | undefined {
+    const lower = word.toLowerCase();
+    const label = tokensOnLine(tokens, line).find(t =>
+        t.type === TokenType.Label && t.start === 0 && !!t.structurePrefix && t.value.toLowerCase() === lower);
+    return label ? `${label.structurePrefix}:${label.value}` : undefined;
 }
