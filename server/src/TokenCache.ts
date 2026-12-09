@@ -403,8 +403,7 @@ export class TokenCache {
             logger.info(`🔍 [DEBUG] Document language ID: ${document.languageId}`);
             
             // Skip XML files to prevent crashes
-            const fileExt = document.uri.toLowerCase();
-            if (fileExt.endsWith('.xml') || fileExt.endsWith('.cwproj')) {
+            if (TokenCache.isUntokenized(document.uri)) {
                 logger.info(`⚠️ [DEBUG] TokenCache skipping XML file: ${document.uri}`);
                 return [];
             }
@@ -474,19 +473,19 @@ export class TokenCache {
             const fullStart = performance.now();
             
             try {
-                const tokenizer = new ClarionTokenizer(document.getText());
-                const tokens = tokenizer.tokenize();
-                const conditionalDeps = TokenCache.applyConditionalIncludes(tokens, document.uri, currentText); // #807
+                const read = TokenCache.tokenizeSource(currentText, document.uri);
+                const tokens = read.tokens;
+                const conditionalDeps = read.conditionalDeps;
 
                 // 🚀 PERFORMANCE: Build line-based cache
                 const cacheStart = performance.now();
                 const lineTokens = this.buildLineTokenMap(document, tokens);
                 const cacheTime = performance.now() - cacheStart;
-                
+
                 // ClarionTokenizer.tokenize() already ran DocumentStructure.process() internally.
                 // Reuse that instance — do NOT call process() again on the same token array,
                 // as a second pass corrupts subType assignments (e.g. MapProcedure explosion).
-                const structure = tokenizer.getDocumentStructure() ?? (() => {
+                const structure = read.structure ?? (() => {
                     const s = new DocumentStructure(tokens, TokenCache.linesIfOmit(document));
                     s.process();
                     return s;
@@ -500,7 +499,7 @@ export class TokenCache {
                     documentText: currentText,
                     structure: structure,
                     uri: document.uri,
-                    conditionalDeps: conditionalDeps.size ? conditionalDeps : undefined,
+                    conditionalDeps,
                 });
                 
                 const fullTime = performance.now() - fullStart;
@@ -765,12 +764,10 @@ export class TokenCache {
             const content = this.readClosedFileText(filePath);
             // tokenize() builds + runs DocumentStructure.process() internally; a
             // second process() here would be redundant (and double-push children).
-            const tokenizer = new ClarionTokenizer(content);
-            const tokens = tokenizer.tokenize();
-            const conditionalDeps = TokenCache.applyConditionalIncludes(tokens, uri, content); // #807
-            const entry: ClosedFileEntry = { tokens, mtimeMs, checkedAt: now, conditionalDeps: conditionalDeps.size ? conditionalDeps : undefined };
+            const read = TokenCache.tokenizeSource(content, uri);
+            const entry: ClosedFileEntry = { tokens: read.tokens, mtimeMs, checkedAt: now, conditionalDeps: read.conditionalDeps };
             if (withStructure) {
-                entry.structure = tokenizer.getDocumentStructure() ?? TokenCache.emptyStructure();
+                entry.structure = read.structure ?? TokenCache.emptyStructure();
                 entry.text = content; // #937: see closedFileDocumentFor
             }
             // Delete first: set() on a key that is held keeps its old place in the order,
@@ -1023,6 +1020,23 @@ export class TokenCache {
             }
         }
         return hinted ? conditionalDependencies(filePath, text) : new Map();
+    }
+
+    /** #941 — a file that is never tokenized: a project or other XML file. Its tokens are none. */
+    static isUntokenized(uriOrPath: string): boolean {
+        return /\.(xml|cwproj)$/i.test(uriOrPath);
+    }
+
+    /**
+     * #941 — the one full read of source text into tokens: the tokenizer's run, which builds and
+     * processes the structure as it goes (never process() it again), and the INCLUDE decisions of
+     * its COMPILE/OMIT blocks (#807), with the other files they were read from (none: undefined).
+     */
+    static tokenizeSource(text: string, uri: string): { tokens: Token[]; structure?: DocumentStructure; conditionalDeps?: Map<string, number> } {
+        const tokenizer = new ClarionTokenizer(text);
+        const tokens = tokenizer.tokenize();
+        const deps = TokenCache.applyConditionalIncludes(tokens, uri, text);
+        return { tokens, structure: tokenizer.getDocumentStructure() ?? undefined, conditionalDeps: deps.size ? deps : undefined };
     }
 
     static linesIfOmit(document: TextDocument): SourceLines | undefined {

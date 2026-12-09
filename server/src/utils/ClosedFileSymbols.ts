@@ -21,7 +21,7 @@ export function documentSymbolsOfClosedFile(
     tokenCache: TokenCache = TokenCache.getInstance(),
 ): ClarionDocumentSymbol[] {
     // A project or other XML file is not tokenized.
-    if (/\.(xml|cwproj)$/i.test(askedUri)) {
+    if (TokenCache.isUntokenized(askedUri)) {
         return provider.provideDocumentSymbols([], askedUri, TextDocument.create(askedUri, 'clarion', 1, readSourceText(foundPath)));
     }
     const document = tokenCache.closedFileDocumentFor(pathToCanonicalUri(foundPath));
