@@ -5068,22 +5068,22 @@ export class ReferencesProvider {
      * #970 - whether the word at `start` of `lineText` may be the field declared in the structures
      * labelled `structureLabels` (lower case). A word reached through a dot is the field only when
      * the name before the dot is one of those structures: `Outer.Inner.Total` is not the `Total`
-     * of `Sums GROUP`. A word with no dot before it, or on a line not known, is left to the other
-     * checks.
+     * of `Sums GROUP`. A word with no dot before it, on a line not known, or behind a dot whose
+     * name cannot be read is kept, for the other checks to judge.
      */
     private dotTailThroughOwnStructure(lineText: string | undefined, start: number, structureLabels: Set<string>): boolean {
         const receiver = receiverBeforeDot(lineText, start);
+        if (!receiver) return true;
         // A prefixed receiver (`PER:Addr.Street`) names its structure after the colon.
-        return receiver === undefined || structureLabels.has(receiver.substring(receiver.lastIndexOf(':') + 1).toLowerCase());
+        return structureLabels.has(receiver.substring(receiver.lastIndexOf(':') + 1).toLowerCase());
     }
 
     /**
      * #970 - the field declared as `word` on the line of `position`, the cursor on its label, as
-     * the symbol to search for: the field's own
-     * token, in the scope of its outermost structure (global, module or local), so the search
-     * names it through its structure (`Sums.Total`). Null when the word there is no such field
-     * of a structure reached by its label (structureFieldQualifier), or the structure does not
-     * resolve to itself.
+     * the symbol to search for: the field's own token, in the scope of its outermost structure
+     * (global, module or local), so the search names it through its structure (`Sums.Total`).
+     * Null when the word there is no field of a structure reached by its label
+     * (structureFieldQualifier), or the structure does not resolve to itself.
      */
     private async ownStructureFieldSymbol(word: string, document: TextDocument, tokens: Token[],
                                           position: { line: number; character: number }): Promise<SymbolInfo | null> {
@@ -5116,7 +5116,8 @@ export class ReferencesProvider {
      * the last segment is the field and the one before it is that structure.
      */
     private isQualifiedFieldAccess(value: string, qualifierLower: string, fieldLower: string): boolean {
-        const segments = value.toLowerCase().split('.');
+        // #970: a space may stand before the dot (`Plain .Total` is one token).
+        const segments = value.toLowerCase().split('.').map(s => s.trim());
         return segments.length >= 2 &&
             segments[segments.length - 1] === fieldLower &&
             segments[segments.length - 2] === qualifierLower;

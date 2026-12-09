@@ -166,11 +166,28 @@ export function ownQualifiedFieldName(tokens: Token[], line: number, character: 
 }
 
 /**
- * The segment before the `.` that stands right before `start` in `lineText`: `Sums` for the
- * `Total` of `Sums.Total`, `PER:Addr` for the `Street` of `PER:Addr.Street`. An empty string
- * when the dot has no name before it; undefined when no dot stands right before `start`.
+ * The name before the `.` that stands right before `start` in `lineText`: `Sums` for the `Total`
+ * of `Sums.Total`, `Sums[2].Total` and `Sums .Total`, `Inner` in `Outer.Inner[1].Total`,
+ * `PER:Addr` in `PER:Addr.Street`. Spaces and balanced subscripts or parentheses between the name
+ * and the dot are skipped. An empty string when the dot is there but no name before it can be
+ * read; undefined when no dot stands right before `start`.
  */
 export function receiverBeforeDot(lineText: string | undefined, start: number): string | undefined {
     if (!lineText || start <= 0 || lineText[start - 1] !== '.') return undefined;
-    return lineText.substring(0, start - 1).match(/[A-Za-z_][\w:]*$/)?.[0] ?? '';
+    let end = start - 1;
+    const skipSpaces = () => { while (end > 0 && /\s/.test(lineText[end - 1])) end--; };
+    skipSpaces();
+    while (end > 0 && (lineText[end - 1] === ']' || lineText[end - 1] === ')')) {
+        let depth = 0;
+        let i = end - 1;
+        for (; i >= 0; i--) {
+            const c = lineText[i];
+            if (c === ']' || c === ')') depth++;
+            else if ((c === '[' || c === '(') && --depth === 0) break;
+        }
+        if (i < 0) return '';
+        end = i;
+        skipSpaces();
+    }
+    return lineText.substring(0, end).match(/[A-Za-z_][\w:]*$/)?.[0] ?? '';
 }
