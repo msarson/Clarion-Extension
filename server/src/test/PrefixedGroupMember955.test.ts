@@ -392,9 +392,12 @@ suite('#955 - a prefixed field declared in the MEMBER parent after a request mis
         fx = await createReferencesFixture({ 'prog.clw': PARENT, 'work.clw': MODULE });
     });
     teardown(async () => {
-        await fx.dispose();
-        TokenCache.closedFileFreshMs = freshMs;
-        setServerInitialized(false);
+        try {
+            await fx.dispose();
+        } finally {
+            TokenCache.closedFileFreshMs = freshMs;
+            setServerInitialized(false);
+        }
     });
 
     test('the same request on the unchanged module answers once the parent declares the field', async () => {
