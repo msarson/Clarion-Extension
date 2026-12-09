@@ -96,7 +96,16 @@ const LINES = [
     'Pick      PROCEDURE(*LONG pValue)',                // 73
     '  CODE',                                           // 74
     'Pick      PROCEDURE(*STRING pText)',               // 75
-    '  CODE',                                           // 76
+    'Rec       GROUP,PRE(REC)',                         // 76
+    'Item        &Thing',                               // 77
+    'Inner       GROUP',                                // 78
+    'Hits          LONG',                               // 79
+    '            END',                                  // 80
+    '          END',                                    // 81
+    '  CODE',                                           // 82
+    '  REC:Item &= Obj',                                // 83
+    '  REC:Item.Label = \'b\'',                         // 84
+    '  REC:Inner.Hits = 1',                             // 85
 ];
 const SOURCE = LINES.join('\r\n');
 
@@ -127,6 +136,8 @@ const CASES: Array<[string, number, string, number?]> = [
     ['bare statement call to a name ending in a colon (#929)', 68, 'Tail:'],
     ['overloaded MAP procedure, a LONG variable picks the *LONG prototype (#948)', 32, 'Pick'],
     ['overloaded MAP procedure, a STRING variable picks the *STRING prototype (#948)', 33, 'Pick'],
+    ['member of a reference field of a prefixed GROUP, reached by the prefix (#955)', 84, 'Label'],
+    ['field of a GROUP nested in a prefixed GROUP, reached by the prefix (#955)', 85, 'Hits'],
 ];
 
 /**
