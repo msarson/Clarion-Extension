@@ -98,53 +98,79 @@ export function isAttributeUseAt(tokens: Token[], line: number, character: numbe
 }
 
 /**
- * #966 - the name the language gives the field whose own label `word` is, on `line`: `PRE:Field`,
- * or undefined when the word there is not the label of a field of a PRE'd structure.
+ * #970 - the column-0 label on `line` spelled `word` when the cursor, at `character`, is on it,
+ * and not on the same word elsewhere on the line (`Total LIKE(Total)`).
+ */
+function labelUnderCursor(tokens: Token[], line: number, character: number, word: string): Token | undefined {
+    const lower = word.toLowerCase();
+    return tokensOnLine(tokens, line).find(t =>
+        t.type === TokenType.Label && t.start === 0 && t.value.toLowerCase() === lower &&
+        character <= t.value.length);
+}
+
+/** The structures whose fields are reached through their label: `Grp.Field`, `Pers.Record.Field`. */
+export const LABEL_QUALIFIED_STRUCTURES: ReadonlySet<string> = new Set(['GROUP', 'QUEUE', 'FILE', 'RECORD']);
+
+/** True when `structure` has the TYPE attribute: its fields are reached through the variables declared with it. */
+export function isTypeStructure(tokens: Token[], structure: Token): boolean {
+    return tokensOnLine(tokens, structure.line).some(t =>
+        t.start > structure.start && t.type === TokenType.Attribute && t.value.toUpperCase() === 'TYPE');
+}
+
+/**
+ * #966 - the name the language gives the field whose own label `word` is, on `line`, with the
+ * cursor on that label: `PRE:Field`, or undefined when the word there is not the label of a field
+ * of a PRE'd structure.
  *
  * On its declaration a field's bare label names nothing (a PRE'd field is reached only as
  * `PRE:Field` or `Structure.Field`), so a word search for it lands on a same-named label elsewhere.
  * The tokenizer stamps the field's prefix on its label: the outermost one, which is the one the
  * language uses (StructureProcessor).
  */
-export function ownPrefixedFieldName(tokens: Token[], line: number, word: string): string | undefined {
-    const lower = word.toLowerCase();
-    const label = tokensOnLine(tokens, line).find(t =>
-        t.type === TokenType.Label && t.start === 0 && !!t.structurePrefix && t.value.toLowerCase() === lower);
-    return label ? `${label.structurePrefix}:${label.value}` : undefined;
+export function ownPrefixedFieldName(tokens: Token[], line: number, character: number, word: string): string | undefined {
+    const label = labelUnderCursor(tokens, line, character, word);
+    return label?.structurePrefix ? `${label.structurePrefix}:${label.value}` : undefined;
 }
 
 /**
- * #970 - the label token of the field `word` declared on `line`: a column-0 label whose parent
- * is a GROUP, QUEUE, FILE, RECORD or other data structure (a class member has no parent).
- * Undefined when the word there is not such a label.
+ * #970 - the label token of the field `word` declared on `line`, with the cursor on that label:
+ * a column-0 label whose parent is a GROUP, QUEUE, FILE or RECORD. A class member has no parent,
+ * and the controls of a WINDOW, REPORT or VIEW are no fields. Undefined otherwise.
  */
-export function ownStructureFieldLabel(tokens: Token[], line: number, word: string): Token | undefined {
-    const lower = word.toLowerCase();
-    return tokensOnLine(tokens, line).find(t =>
-        t.type === TokenType.Label && t.start === 0 && t.value.toLowerCase() === lower &&
-        t.parent?.type === TokenType.Structure);
+export function ownStructureFieldLabel(tokens: Token[], line: number, character: number, word: string): Token | undefined {
+    const label = labelUnderCursor(tokens, line, character, word);
+    const parent = label?.parent;
+    return parent?.type === TokenType.Structure && LABEL_QUALIFIED_STRUCTURES.has(parent.value.toUpperCase())
+        ? label : undefined;
 }
 
 /**
  * #970 - the name the language gives the field without a prefix whose own label `word` is, on
- * `line`: the labels of its structures and its own, dotted (`Sums.Total`, `Outer.Inner.Total`).
- * Undefined when the word there is not such a field, or a structure on the way has no label or
- * is a TYPE.
+ * `line`, with the cursor on that label: the labels of its structures and its own, dotted
+ * (`Sums.Total`, `Outer.Inner.Total`). Undefined when the word there is not such a field, or a
+ * structure on the way has no label, is a TYPE, or is no GROUP, QUEUE, FILE or RECORD.
  *
  * Without PRE a field is reached only through its structure: its bare label is `Unknown
  * identifier` on Clarion 10 and 12, and a word search for it lands on a same-named label
  * elsewhere (a class member).
  */
-export function ownQualifiedFieldName(tokens: Token[], line: number, word: string): string | undefined {
-    const label = ownStructureFieldLabel(tokens, line, word);
+export function ownQualifiedFieldName(tokens: Token[], line: number, character: number, word: string): string | undefined {
+    const label = ownStructureFieldLabel(tokens, line, character, word);
     if (!label || label.structurePrefix) return undefined;
     const names = [label.value];
     for (let p = label.parent; p && p.type === TokenType.Structure; p = p.parent) {
-        // A TYPE structure's fields are reached through the variables declared with it.
-        const isType = tokensOnLine(tokens, p.line).some(t =>
-            t.start > p!.start && t.type === TokenType.Attribute && t.value.toUpperCase() === 'TYPE');
-        if (!p.label || isType) return undefined;
+        if (!p.label || !LABEL_QUALIFIED_STRUCTURES.has(p.value.toUpperCase()) || isTypeStructure(tokens, p)) return undefined;
         names.unshift(p.label);
     }
     return names.join('.');
+}
+
+/**
+ * The segment before the `.` that stands right before `start` in `lineText`: `Sums` for the
+ * `Total` of `Sums.Total`, `PER:Addr` for the `Street` of `PER:Addr.Street`. An empty string
+ * when the dot has no name before it; undefined when no dot stands right before `start`.
+ */
+export function receiverBeforeDot(lineText: string | undefined, start: number): string | undefined {
+    if (!lineText || start <= 0 || lineText[start - 1] !== '.') return undefined;
+    return lineText.substring(0, start - 1).match(/[A-Za-z_][\w:]*$/)?.[0] ?? '';
 }

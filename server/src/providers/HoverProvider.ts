@@ -28,7 +28,7 @@ import { ProcedureHoverResolver } from './hover/ProcedureHoverResolver';
 import { MethodHoverResolver } from './hover/MethodHoverResolver';
 import { RoutineHoverResolver } from './hover/RoutineHoverResolver';
 import { HoverContextBuilder } from './hover/HoverContextBuilder';
-import { ownPrefixedFieldName, ownQualifiedFieldName } from '../utils/AttributePosition'; // #966, #970
+import { ownPrefixedFieldName, ownQualifiedFieldName, ownStructureFieldLabel } from '../utils/AttributePosition'; // #966, #970
 import { FileDefinitionResolver } from '../utils/FileDefinitionResolver';
 import { HoverRouter } from './hover/HoverRouter';
 import { StructureFieldResolver } from './hover/StructureFieldResolver';
@@ -239,14 +239,15 @@ export class HoverProvider {
             // #966: the declaration of a field of a PRE'd structure is read as `PRE:Field`, the name
             // the field is reached by. Its bare label is no name of it: a search for the bare word
             // found a same-named label elsewhere (a class member).
-            word = ownPrefixedFieldName(tokens, position.line, word) ?? word;
+            word = ownPrefixedFieldName(tokens, position.line, position.character, word) ?? word;
             trace.word = word;
 
-            // #970: the declaration of a field without a prefix shows the field, titled as its
-            // structure names it (`Sums.Total`). The variable lookups below took its bare label
-            // for a same-named label elsewhere (a class member).
-            const qualifiedField = ownQualifiedFieldName(tokens, position.line, word);
-            if (qualifiedField) {
+            // #970: the declaration of a field of a GROUP, QUEUE, FILE or RECORD without a prefix
+            // shows the field, titled as its structures name it (`Sums.Total`) where they do. The
+            // variable lookups below took its bare label for a same-named label elsewhere (a class
+            // member).
+            if (ownStructureFieldLabel(tokens, position.line, position.character, word)) {
+                const qualifiedField = ownQualifiedFieldName(tokens, position.line, position.character, word);
                 const ownFieldHover = await this.variableResolver.findStructureFieldDeclarationHover(word, tokens, document, position.line, qualifiedField);
                 if (ownFieldHover) return ownFieldHover;
             }

@@ -187,7 +187,8 @@ export class DefinitionProvider {
             // landed on a same-named label elsewhere (a class member).
             // #970: so does the declaration of a field without a prefix, reached only through
             // its structure (`Sums.Total`).
-            if (ownPrefixedFieldName(tokens, position.line, word) || ownStructureFieldLabel(tokens, position.line, word)) {
+            if (ownPrefixedFieldName(tokens, position.line, position.character, word) ||
+                ownStructureFieldLabel(tokens, position.line, position.character, word)) {
                 return null;
             }
 
