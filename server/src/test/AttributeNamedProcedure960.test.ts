@@ -30,6 +30,8 @@ import { HoverProvider } from '../providers/HoverProvider';
 import { DefinitionProvider } from '../providers/DefinitionProvider';
 import { ReferencesProvider } from '../providers/ReferencesProvider';
 import { validateUnresolvedProcedureCalls } from '../providers/diagnostics/UnresolvedProcedureCallDiagnostics';
+import { validatePrivateProcedureCalls } from '../providers/diagnostics/PrivateProcedureDiagnostics';
+import { TokenCache } from '../TokenCache';
 import { askReferencesAndRename, createReferencesFixture, ReferencesFixture, showLocation, Sources } from './support/referencesFixture';
 
 const NAMES = ['First', 'Name', 'Type', 'Use', 'Pre', 'Static', 'Owner'];
@@ -181,6 +183,34 @@ for (const solution of [true, false]) {
         });
     });
 }
+
+/**
+ * A PRIVATE procedure named like an attribute, called from another module: Clarion 12 refuses
+ * `First()` in modB with "Invalid use of PRIVATE procedure", and builds the call in its own
+ * module. HiddenProc is the control.
+ */
+suite('#960 the PRIVATE-call check on a procedure named like an attribute', () => {
+    for (const n of ['First', 'Name', 'Type', 'HiddenProc']) {
+        const sources: Sources = {
+            'main.clw': ['  PROGRAM', '  MAP', "    MODULE('modA.clw')", `${n} PROCEDURE(),PRIVATE`, 'CallerA PROCEDURE()', '    END',
+                "    MODULE('modB.clw')", 'CallerB PROCEDURE()', '    END', '  END', '  CODE', '  CallerA()', '  CallerB()'],
+            'modA.clw': ["  MEMBER('main.clw')", `${n} PROCEDURE`, '  CODE', 'CallerA PROCEDURE', '  CODE', `  ${n}()`],
+            'modB.clw': ["  MEMBER('main.clw')", 'CallerB PROCEDURE', '  CODE', `  ${n}()`, `  ${n}`],
+        };
+        test(`${n}: the calls from another module are reported, the one in its own module is not`, async () => {
+            setServerInitialized(true);
+            const fx = await createReferencesFixture(sources);
+            try {
+                const lines = async (file: string) => {
+                    const doc = fx.open(file);
+                    return (await validatePrivateProcedureCalls(TokenCache.getInstance().getTokens(doc), doc)).map(d => `${d.range.start.line}:${d.range.start.character}`);
+                };
+                assert.deepStrictEqual(await lines('modB.clw'), ['3:2', '4:2'], 'modB');
+                assert.deepStrictEqual(await lines('modA.clw'), [], 'modA');
+            } finally { await fx.dispose(); setServerInitialized(false); }
+        });
+    }
+});
 
 suite('#960 the unresolved-call check on a procedure named like an attribute', () => {
     const run = async (code: string) => {
