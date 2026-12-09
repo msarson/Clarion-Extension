@@ -74,6 +74,14 @@ suite('#967 guards: a built-in call, a whole-statement built-in and a declared n
         assert.deepStrictEqual(flagged(run(procedure([], ['  T = CLIP |', '      (T)']))), []);
     });
 
+    test('a name before a mid-line `|` (the OR operator, `X = Size | Y`) is still flagged', () => {
+        assert.deepStrictEqual(flagged(run(procedure(['Y        LONG'], ['  X = Size | Y']))), ['Size']);
+    });
+
+    test('a built-in call continued after its name with a comment (`T = CLIP | ! note`) is not flagged', () => {
+        assert.deepStrictEqual(flagged(run(procedure([], ['  T = CLIP | ! note', '      (T)']))), []);
+    });
+
     test('a whole-statement built-in after `;` (`OF 1 ; YIELD`) is not flagged', () => {
         assert.deepStrictEqual(flagged(run(procedure([], ['  CASE X', '  OF 1 ; YIELD', '  END']))), []);
     });

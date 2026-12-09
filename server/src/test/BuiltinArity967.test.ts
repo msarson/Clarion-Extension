@@ -26,6 +26,8 @@ import { UserPrototypes } from '../utils/UserPrototypes';
 import { MapProcedureResolver } from '../utils/MapProcedureResolver';
 import { CrossFileResolver } from '../utils/CrossFileResolver';
 import { TokenCache } from '../TokenCache';
+import { StructureDeclarationIndexer } from '../utils/StructureDeclarationIndexer';
+import { bumpCrossFileEpoch } from '../utils/crossFileEpoch';
 
 const userPrototypesFor = () => new UserPrototypes(new MapProcedureResolver(), new CrossFileResolver(TokenCache.getInstance()));
 
@@ -319,6 +321,102 @@ suite('#967 argument counts and the program prototypes they are compared with', 
             assert.strictEqual(await up.builtinByArgumentCount('Clip', '  T = CLIP(T)', 6, doc), true, 'the control case');
             assert.strictEqual(await up.builtinByArgumentCount('Clip', '  T = Obj.Clip(T)', 10, doc), false);
             assert.strictEqual(await up.builtinByArgumentCount('Clip', '  T = PRE:Clip(T)', 10, doc), false);
+        } finally { await fx.dispose(); }
+    });
+});
+
+/**
+ * #967 round 2: a user Clip(STRING,LONG) whose prototype only the MAP include walk reaches (a MAP
+ * in a file INCLUDEd outside the parent's MAP, #754), with no procedure index, with an index that
+ * knows it (.inc) and with one that does not (.clw, which the index does not scan).
+ */
+const walkOnly = (ext: string): Sources => ({
+    'main.clw': [
+        '  PROGRAM',                                            // 0
+        `  INCLUDE('decls.${ext}')`,                            // 1
+        '  MAP',                                                // 2
+        "    MODULE('modW.clw')",                               // 3
+        'CallerW PROCEDURE()',                                  // 4
+        '    END',                                              // 5
+        '  END',                                                // 6
+        '  CODE',                                               // 7
+        '  CallerW()',                                          // 8
+    ],
+    [`decls.${ext}`]: [
+        '  MAP',                                                // 0
+        "    MODULE('modW.clw')",                               // 1
+        'Clip PROCEDURE(STRING pText, LONG pWidth),STRING',     // 2
+        '    END',                                              // 3
+        '  END',                                                // 4
+    ],
+    'modW.clw': [
+        "  MEMBER('main.clw')",                                 // 0
+        'Clip PROCEDURE(STRING pText, LONG pWidth)',            // 1
+        '  CODE',                                               // 2
+        "  RETURN 'x'",                                         // 3
+        'CallerW PROCEDURE',                                    // 4
+        'T        STRING(20)',                                  // 5
+        '  CODE',                                               // 6
+        '  T = CLIP(T)',                                        // 7  the built-in
+        '  T = CLIP(T, 2)',                                     // 8  the user's
+    ],
+});
+
+for (const [ext, index] of [['inc', 'none'], ['inc', 'built'], ['clw', 'built']] as Array<[string, 'none' | 'built']>) {
+    const what = index === 'none' ? 'no procedure index yet' : ext === 'inc' ? 'an index that knows it' : 'an index that lacks it (.clw)';
+    suite(`#967 a prototype only the include walk reaches, ${what}`, () => {
+        const sources = walkOnly(ext);
+        let fx: ReferencesFixture;
+        suiteSetup(async () => {
+            setServerInitialized(true);
+            fx = await createReferencesFixture(sources, { App: Object.keys(sources) });
+            if (index === 'none') StructureDeclarationIndexer.getInstance().clearCache();
+        });
+        suiteTeardown(async () => { await fx.dispose(); setServerInitialized(false); });
+
+        const at = (line: number) => ({ line, character: sources['modW.clw'][line].indexOf('CLIP') + 1 });
+        const show = (l: { file: string; line: number }) => `${path.basename(l.file).toLowerCase()}:${l.line}`;
+        const user = (s: string) => /^(decls\.(inc|clw)|modw\.clw):\d+$/.test(s) && s !== 'modw.clw:7' && s !== 'modw.clw:8';
+
+        test('the walk reaches the prototype', async () => {
+            const doc = fx.open('modW.clw');
+            const hit = await new MapProcedureResolver().findDeclarationInMapIncludes('Clip', doc, TokenCache.getInstance().getTokens(doc));
+            assert.ok(hit, 'no walk hit');
+            assert.strictEqual(index === 'none' || ext === 'clw' ? StructureDeclarationIndexer.getInstance().findProcedure('Clip').length : 1, index === 'none' || ext === 'clw' ? 0 : 1);
+        });
+        test('CLIP(T, 2), the user\'s count, is never the built-in: F12 and Ctrl+F12 open the user procedure', async () => {
+            const doc = fx.open('modW.clw');
+            const f12 = definitionLocations(await new DefinitionProvider().provideDefinition(doc, at(8))).map(show);
+            const impl = definitionLocations(await new ImplementationProvider().provideImplementation(doc, at(8))).map(show);
+            assert.ok(f12.length > 0 && f12.every(user), `F12 ${JSON.stringify(f12)}`);
+            assert.deepStrictEqual(impl, ['modw.clw:1']);
+        });
+        test('CLIP(T), the built-in\'s count, opens no user procedure', async () => {
+            const doc = fx.open('modW.clw');
+            const f12 = definitionLocations(await new DefinitionProvider().provideDefinition(doc, at(7))).map(show);
+            const impl = definitionLocations(await new ImplementationProvider().provideImplementation(doc, at(7))).map(show);
+            assert.deepStrictEqual([...f12, ...impl].filter(user), []);
+        });
+    });
+}
+
+suite('#967 round 2: the MEMBER-parent memo follows the cross-file epoch', () => {
+    test('a bumped epoch resolves the MEMBER parent again', async () => {
+        const fx = await createReferencesFixture(MODULES);
+        try {
+            const doc = fx.open('modB.clw');
+            const resolver = new CrossFileResolver(TokenCache.getInstance());
+            let resolved = 0;
+            const original = resolver.resolveFile.bind(resolver);
+            resolver.resolveFile = async (...args: Parameters<typeof resolver.resolveFile>) => { resolved++; return original(...args); };
+            const up = new UserPrototypes(new MapProcedureResolver(), resolver);
+            assert.ok(await up.memberParentDocument(doc), 'the parent is found');
+            const first = resolved;
+            await up.memberParentDocument(doc);
+            assert.strictEqual(resolved, first, 'remembered within an epoch');
+            bumpCrossFileEpoch();
+            await up.memberParentDocument(doc);
+            assert.strictEqual(resolved, first + 1, 'resolved again after the epoch moves');
         } finally { await fx.dispose(); }
     });
 });
