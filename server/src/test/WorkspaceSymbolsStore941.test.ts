@@ -206,6 +206,91 @@ suite('Workspace symbols: what is kept of unopened project files, and when it go
         assert.deepStrictEqual({ runs: runs.runs, lookups: lookups.sort() }, { runs: 2, lookups: ['far.clw', 'far.clw', 'gone.clw', 'gone.clw'] });
     });
 
+    /**
+     * The next lookup of `fileName` waits until released, answering what `answer` then gives.
+     * `started` settles when that lookup is made.
+     */
+    const heldLookup = (fileName: string): { started: Promise<void>; release: () => void } => {
+        let release!: () => void;
+        let markStarted!: () => void;
+        const started = new Promise<void>(resolve => { markStarted = resolve; });
+        const gate = new Promise<void>(resolve => { release = resolve; });
+        const before = answer;
+        let held = false;
+        answer = name => {
+            if (held || name.toLowerCase() !== fileName) return before(name);
+            held = true;
+            markStarted();
+            return gate.then(() => before(name));
+        };
+        return { started, release };
+    };
+
+    test('a date check cancelled part way counts as not done: the next query looks at the dates again', async () => {
+        sm.solution = solutionOf(['near.clw', 'far.clw']);
+        await search('');   // holds near.clw, then far.clw
+        const far = path.join(root, 'elsewhere', 'far.clw');
+        fs.writeFileSync(far, procedure('MovedProc'));
+        const moved = new Date(Date.now() + 5000);
+        fs.utimesSync(far, moved, moved);
+        await later(60_000, async () => {
+            // Asked at each checkpoint; the open-document map is empty, so the first is the date
+            // check's look at near.clw and the second, before far.clw, cancels.
+            let asked = 0;
+            const token = { get isCancellationRequested() { return ++asked >= 2; }, onCancellationRequested: () => ({ dispose() { /* none */ } }) };
+            assert.deepStrictEqual(await provider.provideWorkspaceSymbols('', token as never), []);
+            assert.strictEqual(asked, 2, 'cancelled inside the date check');
+            // Same moment: had the cancelled check counted, far.clw's old symbols would be listed.
+            assert.deepStrictEqual(await search('Proc'), ['NearProc in proj/near.clw', 'MovedProc in elsewhere/far.clw']);
+        });
+    });
+
+    test('two queries at once, one looking at dates while the other reads files: both complete and right, nothing stale kept', async () => {
+        // Enough files for the date check to yield part way (every 25).
+        const names = Array.from({ length: 40 }, (_, i) => `m${String(i).padStart(2, '0')}.clw`);
+        for (const name of names) fs.writeFileSync(path.join(root, 'proj', name), procedure(`P${name.slice(1, 3)}`));
+        sm.solution = solutionOf(names);
+        await search('');
+        const changed = path.join(root, 'proj', 'm33.clw');
+        fs.writeFileSync(changed, procedure('Changed33'));
+        const moved = new Date(Date.now() + 5000);
+        fs.utimesSync(changed, moved, moved);
+        const expected = names.map(name => name === 'm33.clw' ? 'Changed33 in proj/m33.clw' : `P${name.slice(1, 3)} in proj/${name}`);
+
+        await later(60_000, async () => {
+            const first = search('');
+            // Let the first query reach its date check's yield before the second starts.
+            await new Promise<void>(resolve => setImmediate(resolve));
+            const second = search('');
+            assert.deepStrictEqual(await Promise.all([first, second]), [expected, expected]);
+            const runs = countingTokenizes();
+            assert.deepStrictEqual(await search(''), expected);
+            assert.strictEqual(runs.runs, 0, 'every file is held, and held as it is now');
+        });
+    });
+
+    test('a file read by a query that outlived its solution load is not kept for the new load', async () => {
+        // Both loads find far.clw at the same place. The old query reads it after the reload,
+        // while the new query is still waiting for its own lookup of it.
+        const oldLookup = heldLookup('far.clw');
+        const oldQuery = search('');
+        await oldLookup.started;
+        sm.solution = solutionOf(['near.clw', 'far.clw', 'gone.clw']);
+        const newLookup = heldLookup('far.clw');
+        const newQuery = search('Proc');
+        await newLookup.started;
+        oldLookup.release();
+        await oldQuery;   // read far.clw as it was
+
+        // A change its date does not show: only a read of its own gives the new load the new text.
+        const far = path.join(root, 'elsewhere', 'far.clw');
+        const { mtime } = fs.statSync(far);
+        fs.writeFileSync(far, procedure('NewLoadProc'));
+        fs.utimesSync(far, mtime, mtime);
+        newLookup.release();
+        assert.deepStrictEqual(await newQuery, ['NearProc in proj/near.clw', 'NewLoadProc in elsewhere/far.clw']);
+    });
+
     test('a cancelled query answers nothing and keeps nothing from being listed by the next', async () => {
         const source = new CancellationTokenSource();
         source.cancel();
