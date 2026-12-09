@@ -14,6 +14,7 @@ import { HoverProvider } from '../providers/HoverProvider';
 import { DefinitionProvider } from '../providers/DefinitionProvider';
 import { setServerInitialized } from '../serverState';
 import { ImplementationProvider } from '../providers/ImplementationProvider';
+import { createReferencesFixture, ReferencesFixture, Sources } from './support/referencesFixture';
 import {
     classifyAgreement, hoverLocations, definitionLocations, classifyImplementation, normaliseFile
 } from './support/hoverDefinitionAgreement';
@@ -209,6 +210,81 @@ suite('Go to Implementation agrees with F12 on the same word (#636)', () => {
             } else {
                 assert.ok(IMPLEMENTATION_OK.includes(verdict), detail);
             }
+        });
+    }
+});
+
+/**
+ * #952 - the same two checks for a call in a MEMBER module to a procedure the PROGRAM's MAP
+ * declares, which the one-file fixture above cannot hold. The lookup of the parent's MAP is a
+ * pipeline of its own, F12's and Ctrl+F12's, while hover reaches the parent through the MAP
+ * include walk.
+ */
+const MEMBER_SOURCES: Sources = {
+    'prog.clw': [
+        '  PROGRAM',
+        '  MAP',
+        "    MODULE('user.clw')",
+        'Zed     PROCEDURE(*LONG pValue),LONG',
+        'Zed     PROCEDURE(*STRING pText),LONG',
+        'Zed     PROCEDURE(),LONG',
+        'User    PROCEDURE',
+        '    END',
+        '  END',
+        '  CODE',
+        '  User()',
+    ],
+    'user.clw': [
+        "  MEMBER('prog.clw')",
+        'User    PROCEDURE',
+        'M      LONG',
+        '  CODE',
+        '  M = Zed(Mystery)',
+        'Zed     PROCEDURE(*LONG theValue)',
+        '  CODE',
+        'Zed     PROCEDURE(*STRING theText)',
+        '  CODE',
+        'Zed     PROCEDURE()',
+        '  CODE',
+    ],
+};
+
+/** [description, file, line, word] */
+const MEMBER_CASES: Array<[string, string, number, string]> = [
+    ['overloaded MAP procedure called from a MEMBER module, arguments leave the choice open (#952)', 'user.clw', 4, 'Zed'],
+];
+
+suite('Hover, F12 and Ctrl+F12 agree from a MEMBER module (#952)', () => {
+    let fx: ReferencesFixture;
+
+    setup(async () => {
+        setServerInitialized(true);
+        fx = await createReferencesFixture(MEMBER_SOURCES, { App: ['prog.clw', 'user.clw'] });
+    });
+    teardown(async () => {
+        await fx.dispose();
+    });
+
+    for (const [name, file, line, word] of MEMBER_CASES) {
+        const position = { line, character: MEMBER_SOURCES[file][line].indexOf(word) + 1 };
+        test(`hover and F12: ${name}`, async () => {
+            const doc = fx.open(file);
+            const hover = await new HoverProvider().provideHover(doc, position);
+            const def = await new DefinitionProvider().provideDefinition(doc, position);
+            const show = (l: { file: string; line: number }[]) => l.map(x => `${x.file.split('/').pop()}:${x.line}`).join(', ') || '-';
+            assert.strictEqual(classifyAgreement(hover, def), 'agree',
+                `${name}: hover -> ${show(hoverLocations(hover))}; F12 -> ${show(definitionLocations(def))}`);
+        });
+        test(`F12 and Ctrl+F12: ${name}`, async () => {
+            const doc = fx.open(file);
+            const def = await new DefinitionProvider().provideDefinition(doc, position);
+            const impl = await new ImplementationProvider().provideImplementation(doc, position);
+            const linesOf = (f: string) => Object.keys(MEMBER_SOURCES).find(k => f.endsWith(`/${k}`));
+            const verdict = classifyImplementation(word, def, impl, f => {
+                const key = linesOf(f);
+                return key ? MEMBER_SOURCES[key] : undefined;
+            });
+            assert.ok(IMPLEMENTATION_OK.includes(verdict), `${name}: ${verdict}`);
         });
     }
 });
