@@ -70,7 +70,9 @@ export function isAttributeNamedCall(tokens: Token[], i: number): boolean {
  * comma ends where FIRST begins.
  */
 export function tokenIndexAt(tokens: Token[], line: number, character: number): number {
-    // Tokens run in order of line, then start: find the line's first token by halving.
+    // Tokens run in order of line: find the line's first token by halving. Within a line they
+    // are not always in start order (a colour literal in COLOR(...) comes before its `(`), so
+    // the whole line is scanned.
     let lo = 0;
     let hi = tokens.length;
     while (lo < hi) {
@@ -81,9 +83,8 @@ export function tokenIndexAt(tokens: Token[], line: number, character: number): 
     let endsHere = -1;
     for (let i = lo; i < tokens.length && tokens[i].line === line; i++) {
         const t = tokens[i];
-        if (t.start > character) break;
         const end = t.start + t.value.length;
-        if (character < end) return i;
+        if (character >= t.start && character < end) return i;
         if (character === end && endsHere < 0) endsHere = i;
     }
     return endsHere;
