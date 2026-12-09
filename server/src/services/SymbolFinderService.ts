@@ -1206,6 +1206,9 @@ export class SymbolFinderService {
 
     /** Public for #656: LikeTypeResolver looks for a PRE field in one given file (no include walk). */
     findPrefixedFieldInTokens(prefixUpper: string, fieldName: string, tokens: Token[], uri: string): SymbolInfo | null {
+        // #955: `REC:Item.Total` names a member of what the field is, not a field of the
+        // structure; answering with the structure below sent Go to Definition to the GROUP.
+        if (fieldName.includes('.')) return null;
         const fieldNameUpper = fieldName.toUpperCase();
 
         // Find structure with matching structurePrefix (e.g. FILE,PRE(ACMDataSets))

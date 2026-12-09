@@ -177,14 +177,18 @@ export class ChainedPropertyResolver {
         document: TextDocument,
         paramCount?: number
     ): Promise<ChainedMemberInfo | null> {
-        const own = await this.findOwnFieldInStructure(owner, fieldName);
+        const own = await this.findOwnFieldInStructure(owner, fieldName, document);
         if (own || !owner.base) return own;
         return this.memberLocator.findMemberInClass(owner.base, fieldName, document, paramCount, owner.atLine);
     }
 
-    private async findOwnFieldInStructure(owner: StructureOwner, fieldName: string): Promise<ChainedMemberInfo | null> {
-        const filePath = decodeURIComponent(owner.file.replace(/^file:\/\/\//i, ''));
-        const loaded = await this.memberLocator.loadDocumentForPath(filePath);
+    private async findOwnFieldInStructure(owner: StructureOwner, fieldName: string, document: TextDocument): Promise<ChainedMemberInfo | null> {
+        // A structure the asking document declares is read from that document, as it stands in
+        // the editor (#955: a document that is not on disk had no fields here).
+        const sameDocument = decodeURIComponent(owner.file).toLowerCase() === decodeURIComponent(document.uri).toLowerCase();
+        const loaded = sameDocument
+            ? { doc: document, tokens: this.tokenCache.getTokens(document) }
+            : await this.memberLocator.loadDocumentForPath(decodeURIComponent(owner.file.replace(/^file:\/\/\//i, '')));
         if (!loaded) return null;
         const { doc, tokens } = loaded;
         const isStructure = (t: Token) => t.type === TokenType.Structure && INLINE_STRUCTURES.has(t.value.toUpperCase()) && t.finishesAt !== undefined;
@@ -324,12 +328,39 @@ export class ChainedPropertyResolver {
         // One declaration walk answers both: a typed GROUP / QUEUE label, else the declared type.
         const declared = await this.memberLocator.resolveVariableOrTypedStructure(
             word, tokens ?? this.tokenCache.getTokens(document), document, line);
-        if (!declared) return null;
+        if (!declared) {
+            // #955: a field named by its structure's prefix (`REC:Item`, `REC:Grp`) is no label.
+            const viaPrefix = await this.resolvePrefixedFieldOwner(word, document, line);
+            return viaPrefix ? { owner: viaPrefix, atLine: line } : null;
+        }
         if ('structure' in declared) {
             const { file, line: declLine, base } = declared.structure;
             return { owner: { kind: 'structure', file, line: declLine, className: word, base, atLine: line }, atLine: line };
         }
         return { owner: { kind: 'class', name: declared.type.typeName }, atLine: line };
+    }
+
+    /**
+     * #955 — the owner a field named by its structure's prefix leads to: `REC:Item` in
+     * `Rec GROUP,PRE(REC)` is the field `Item`, and what follows its dot is a member of the class
+     * `Item &Thing` refers to, or a field of the GROUP `Item` is. Found where a `PRE:Field` word
+     * is found (MemberLocatorService.findPrefixFieldTokenInChain: this file, the MEMBER parent,
+     * the INCLUDE chain), and read on as a chain reads a field (nextOwner). Null when the word
+     * has no colon, names no such field, or the field leads nowhere (a LONG).
+     */
+    public async resolvePrefixedFieldOwner(word: string, document: TextDocument, line: number): Promise<Owner | null> {
+        const colon = word.indexOf(':');
+        if (colon <= 0 || colon === word.length - 1) return null;
+        const found = await this.memberLocator.findPrefixFieldTokenInChain(word.substring(0, colon), word.substring(colon + 1), document);
+        if (!found) return null;
+        const declLine = found.token.line;
+        // A field's type is what follows its label on the declaration line.
+        const text = found.doc.getText({ start: { line: declLine, character: 0 }, end: { line: declLine, character: Number.MAX_VALUE } });
+        const label = text.match(/^[A-Za-z_][\w:]*/);
+        if (!label) return null;
+        const type = stripDeclarationComment(text.slice(label[0].length)).trim();
+        const outer = found.token.structureParent?.label ?? found.token.parent?.label ?? word.substring(0, colon);
+        return this.nextOwner({ type, className: outer, line: declLine, file: found.doc.uri }, line);
     }
 
     /** Extracts the class name the current scope belongs to (for SELF resolution). Public for CompletionProvider. */

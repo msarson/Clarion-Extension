@@ -17,7 +17,8 @@
  *  - #652: a receiver that names no class - a GROUP / QUEUE by its own label, or a variable of a
  *    GROUP / QUEUE / interface type.
  *
- * The colon forms (#653) return null for now and callers keep their own paths.
+ *  - #955: a field named by its structure's prefix (`REC:Item`, `REC:Grp`), as a receiver and as
+ *    a chain's root, read as the chain through the structure's label (`Rec.Item`) is.
  */
 import { Position } from 'vscode-languageserver-protocol';
 import { TextDocument } from 'vscode-languageserver-textdocument';
@@ -107,10 +108,28 @@ export class DottedAccessResolver {
                 // #652: a receiver that names no class - a GROUP / QUEUE by its own label, or a
                 // variable of a GROUP / QUEUE / interface type.
                 const s = await this.resolveStructureMember(receiver, memberName, document, line, paramCount);
-                if (!s) return null;
-                kind = s.kind;
-                className = s.className;
-                member = s.member;
+                if (s) {
+                    kind = s.kind;
+                    className = s.className;
+                    member = s.member;
+                } else {
+                    // #955: a field named by its structure's prefix - `REC:Item` refers to a class,
+                    // `REC:Grp` is a GROUP of its own - read as the chain `Rec.Item` / `Rec.Grp` is.
+                    const owner = await this.chains.resolvePrefixedFieldOwner(receiver, document, line);
+                    if (!owner) return null;
+                    if (owner.kind === 'structure') {
+                        const field = await this.chains.findMemberInOwner(owner, memberName, document, paramCount);
+                        if (!field) return null;
+                        const fromBase = owner.base !== undefined && field.className.toLowerCase() !== owner.className.toLowerCase();
+                        return fromBase
+                            ? { receiverKind: 'structure', receiverClass: owner.base!, member: field }
+                            : { receiverKind: 'structure', receiverClass: owner.className, member: field, structureField: true };
+                    }
+                    kind = 'object';
+                    className = owner.name;
+                    member = await this.memberLocator.findMemberInClass(className, memberName, document, paramCount)
+                        ?? await this.memberLocator.findMemberInInterface(className, memberName, document, paramCount);
+                }
             }
         }
 
@@ -136,8 +155,8 @@ export class DottedAccessResolver {
     /**
      * The owner of the members `prefix.` offers at `line`: a chain's final owner, walked as
      * resolve() walks it, or the owner a single receiver word names (SELF, PARENT, an object, a
-     * typed GROUP / QUEUE label, a variable, parameter or structure label of a type). Null when
-     * it names nothing; the colon forms (#653) are left to the caller.
+     * typed GROUP / QUEUE label, a variable, parameter or structure label of a type, a field named
+     * by its structure's prefix, #955). Null when it names nothing.
      */
     async resolveOwner(prefix: string, document: TextDocument, line: number): Promise<Owner | null> {
         if (CHAIN.test(prefix)) return this.chains.resolveFinalOwner(prefix, document, { line, character: 0 });

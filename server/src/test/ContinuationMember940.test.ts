@@ -339,8 +339,9 @@ suite('#940 - a member on a continuation line, through the five navigation featu
  * prefixed GROUP written with its prefix, a nested GROUP reached by a dotted name, a procedure
  * parameter. Built as it stands on Clarion 10 (10.0.12567) and the Clarion 12 beta (12.0.14204).
  * A call's result has no members in Clarion (`GetThing().Total` is refused by both, on one line
- * too), so there is no such receiver. Lines 29-31 (`Size` through `REC:Grp`) are legal and not
- * asserted: the one-line form finds nothing either.
+ * too), so there is no such receiver. Lines 29-31 reach `Size` through `REC:Grp` (#955); `Size`
+ * is also a built-in, and Find All References on such a field is #963, so the last suite asserts
+ * Go to Definition and hover there.
  */
 const KINDS = [
     '  PROGRAM',                        // 0
@@ -432,6 +433,13 @@ suite('#940 - receivers of other kinds before the continuation', () => {
         assert.deepStrictEqual(await f12At(32, 'Size'), [13], 'Go to Definition, the one-line twin');
         assert.deepStrictEqual(await f12At(34, 'Size'), [13], 'Go to Definition');
         assert.deepStrictEqual(await hoverAt(34, 'Size'), await hoverAt(32, 'Size'), 'hover');
+    });
+
+    test('a nested GROUP reached by the prefix (#955): its field goes to its declaration, on one line and on two', async () => {
+        for (const line of [29, 31]) {
+            assert.deepStrictEqual(await f12At(line, 'Size'), [13], `Go to Definition, line ${line}`);
+            assert.deepStrictEqual(await hoverAt(line, 'Size'), [13], `hover, line ${line}`);
+        }
     });
 });
 

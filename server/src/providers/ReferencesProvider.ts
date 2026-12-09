@@ -3240,6 +3240,29 @@ export class ReferencesProvider {
                 }
             }
 
+            // #955 — a chain rooted in a variable or a structure's label (`Rec.Item.Total`,
+            // `Rec.Item.Apply()`) tokenizes as StructureField("Rec.Item") + Variable / Function,
+            // with no token for the dot between them. The branches here read only a SELF / PARENT
+            // root in that shape, so such an access was no reference from any start point. Its
+            // receiver is checked as a SELF chain's is (keepChainHitsOfClassFamily, through the
+            // resolver hover and Go to Definition use), never by its text.
+            if ((token.type === TokenType.Variable || token.type === TokenType.Function) &&
+                token.value.toLowerCase() === memberLower && classLower && pendingChains) {
+                const prev = i > 0 ? tokens[i - 1] : null;
+                if (prev && prev.type === TokenType.StructureField && prev.line === token.line &&
+                    prev.start + prev.value.length + 1 === token.start &&
+                    !/^(self|parent)\b/i.test(prev.value)) {
+                    if (isCompatibleCallSite(i)) {
+                        pendingChains.push({
+                            location: Location.create(fileUri, Range.create(token.line, token.start, token.line, token.start + token.value.length)),
+                            receiver: prev.value,
+                            line: token.line,
+                        });
+                    }
+                    continue;
+                }
+            }
+
             // Phase B+ Tier 4 — SELF.field.method receiver tokenizes as
             // StructureField("SELF.X") + Function("Method"). Catch the Function-token
             // path here when no chainPrefix propagates from the cursor side. Look up

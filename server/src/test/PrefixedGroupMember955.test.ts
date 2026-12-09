@@ -196,7 +196,11 @@ suite('#955 - a member reached through a field of a prefixed GROUP', () => {
                 });
 
                 test('Go to Implementation answers as on the label form', async () => {
-                    assert.deepStrictEqual((await ask(line, m.name)).impl, (await ask(m.twin!, m.name)).impl);
+                    const impl = (await ask(line, m.name)).impl;
+                    // `REC:Qty` has no dot: Go to Implementation answers it as every PRE:Field
+                    // (nothing), which the #636 rule accepts for data (HoverDefinitionAgreement).
+                    const dotted = SOURCE[line][SOURCE[line].lastIndexOf(m.name) - 1] === '.';
+                    assert.deepStrictEqual(impl, dotted ? (await ask(m.twin!, m.name)).impl : []);
                 });
 
                 test('Find All References lists every use, this one included', async () => {
