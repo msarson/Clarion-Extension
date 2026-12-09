@@ -481,9 +481,10 @@ function isBuiltinCallOrStatement(token: Token, document: TextDocument): boolean
     if (isWrittenAsCall(line, token.start, token.value)) return true;
     const before = line.slice(0, token.start);
     const after = line.slice(token.start + token.value.length);
-    // A name the line continues after (`X = CLIP |` then `(T)` below) may be a call written
+    // A name the line continues after (`X = CLIP |` then `(T)` below; a `|` that ends the line,
+    // before any comment, not the OR operator of `Size | Y`) may be a call written
     // across the break; the built-in reading is kept.
-    if (/^\s*\|/.test(after)) return true;
+    if (/^\s*\|\s*(?:!.*)?\s*$/.test(after)) return true;
     // A whole statement: alone on its line, or after a `;` that ends the one before (`OF 1 ; YIELD`).
     return /(?:^|;)\s*$/.test(before) && /^\s*(?:[;!]|$)/.test(after);
 }
