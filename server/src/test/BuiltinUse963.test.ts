@@ -65,6 +65,16 @@ suite('#963 BuiltinUse - where the built-in may be meant', () => {
         assert.strictEqual(may(['  Grp.Size = 1'], 'Size'), false);
     });
 
+    test('a bare member is a method statement only when it is the whole statement', () => {
+        assert.strictEqual(may(['  Win.Display ! note'], 'Display'), true);
+        assert.strictEqual(may(['Lbl Win.Display'], 'Display'), true, 'after a label at column 0');
+        assert.strictEqual(may(['  x = 1; Win.Display'], 'Display'), true, 'after a `;` ending the statement before');
+        assert.strictEqual(may(['  x = Grp.Today'], 'Today'), false);
+        assert.strictEqual(may(['  RETURN Rec.Clock'], 'Clock'), false);
+        assert.strictEqual(may(['  IF Grp.Today THEN'], 'Today'), false);
+        assert.strictEqual(may(['  x = Rec.Grp.Today'], 'Today'), false, 'a longer chain');
+    });
+
     test('a prefixed name is data, the property and event equates included', () => {
         assert.strictEqual(may(['  BOX:Size = 3'], 'Size'), false);
         assert.strictEqual(may(['  ?Ok{PROP:Hide} = 1'], 'Hide'), false);

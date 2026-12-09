@@ -80,9 +80,27 @@ export function mayBeBuiltinUse(lineReader: LineReader, lineNo: number, characte
     if (member === 'prefix') return false;
     if (isWrittenAsCall(line, start, word)) return true;
     if (!builtins.canCallWithoutArguments(word)) return false;
-    // A bare member is a method only as a statement of its own (`Win.Display`), not as data
-    // in an expression or an assignment (`Grp.Display = 1`).
-    return member === 'dot' ? /^\s*(?:[!;]|$)/.test(line.slice(start + word.length)) : true;
+    return member === 'dot' ? isMethodStatement(line, start, word) : true;
+}
+
+/**
+ * True when the bare member `word` at `start`, after a dot, is the whole statement: a method
+ * called without parentheses (`Win.Display`, `Lbl Win.Display ! note`). Nothing but a comment
+ * or `;` follows it, and before its receiver chain stands only white space, a `;` ending the
+ * statement before, or a label at column 0. Read as data anywhere else (`x = Grp.Today`,
+ * `RETURN Rec.Clock`, `IF Grp.Today THEN`, `Grp.Display = 1`). A member whose dot opens a
+ * continuation line has its receiver on the line above, and is read as data.
+ */
+function isMethodStatement(line: string, start: number, word: string): boolean {
+    if (!/^\s*(?:[!;]|$)/.test(line.slice(start + word.length))) return false;
+    const dot = line.slice(0, start).trimEnd().length - 1;
+    let chainStart = dot;
+    while (chainStart > 0 && /[A-Za-z0-9_:.?]/.test(line[chainStart - 1])) chainStart--;
+    if (chainStart === dot) return false;
+    const before = line.slice(0, chainStart);
+    const statement = before.slice(before.lastIndexOf(';') + 1);
+    if (statement.trim() === '') return true;
+    return statement === before && /^[A-Za-z_][A-Za-z0-9_:]*\s+$/.test(before);
 }
 
 /** True when `word` at `character` on line `lineNo` is a call `N(` of a built-in N, not of a method. */
