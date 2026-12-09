@@ -13,6 +13,7 @@
  */
 import * as assert from 'assert';
 import * as path from 'path';
+import { TextDocument } from 'vscode-languageserver-textdocument';
 import { HoverProvider } from '../providers/HoverProvider';
 import { DefinitionProvider } from '../providers/DefinitionProvider';
 import { ImplementationProvider } from '../providers/ImplementationProvider';
@@ -440,6 +441,71 @@ suite('#967 round 3: the MEMBER-file MAP lookup is remembered per version and cr
             bumpCrossFileEpoch();
             await up.prototypesFor('Len', doc, false);
             assert.strictEqual(lookups, 2, 'looked up again after the epoch moves');
+        } finally { await fx.dispose(); }
+    });
+});
+
+/**
+ * #967 round 4: the MEMBER-file MAP lookup's memo answers from the parent (and the file it found
+ * the prototype in), which can change in an open, unsaved buffer while the cross-file epoch stays.
+ */
+suite('#967 round 4: the MEMBER-file MAP lookup memo follows the files it read', () => {
+    const edit = (doc: { uri: string; version: number }, lines: string[]) => {
+        const next = TextDocument.create(doc.uri, 'clarion', doc.version + 1, lines.join('\r\n'));
+        TokenCache.getInstance().getTokens(next);
+        return next;
+    };
+    const up = () => new UserPrototypes(new MapProcedureResolver(), new CrossFileResolver(TokenCache.getInstance()));
+
+    test('(a) an INCLUDE typed into the open parent, unsaved, is seen with no epoch bump', async () => {
+        const sources = walkOnly('clw');
+        const withoutInclude = sources['main.clw'].filter(l => !/INCLUDE\('decls/.test(l));
+        const changed = { ...sources, 'main.clw': withoutInclude };
+        // decls.clw is no project file: only the INCLUDE reaches it.
+        const fx = await createReferencesFixture(changed, { App: ['main.clw', 'modW.clw'] });
+        try {
+            const parent = fx.open('main.clw');
+            const doc = fx.open('modW.clw');
+            assert.deepStrictEqual(await up().prototypesFor('Clip', doc, false), [], 'nothing declares Clip yet');
+            assert.strictEqual(await up().builtinByArgumentCount('Clip', '  T = CLIP(T)', 6, doc), false);
+            edit(parent, sources['main.clw']);
+            const protos = await up().prototypesFor('Clip', doc, false);
+            assert.ok(protos.some(p => /pText/.test(p)), JSON.stringify(protos));
+            assert.strictEqual(await up().builtinByArgumentCount('Clip', '  T = CLIP(T)', 6, doc), true);
+        } finally { await fx.dispose(); }
+    });
+
+    test('(b) lines inserted above the prototype, unsaved, still give that prototype', async () => {
+        const sources = walkOnly('clw');
+        const fx = await createReferencesFixture(sources, { App: Object.keys(sources) });
+        try {
+            const decls = fx.open('decls.clw');
+            const doc = fx.open('modW.clw');
+            assert.ok((await up().prototypesFor('Clip', doc, false)).some(p => /pText/.test(p)));
+            const lines = [...sources['decls.clw']];
+            lines.splice(2, 0, 'Other PROCEDURE(LONG pOther)', 'Another PROCEDURE(LONG pAnother)');
+            edit(decls, lines);
+            const protos = await up().prototypesFor('Clip', doc, false);
+            assert.ok(protos.length > 0 && protos.every(p => /^Clip\b/.test(p)), JSON.stringify(protos));
+        } finally { await fx.dispose(); }
+    });
+
+    test('(c) a new version of the module asks the lookup again', async () => {
+        const fx = await createReferencesFixture(MODULES);
+        try {
+            const doc = fx.open('modB.clw');
+            bumpCrossFileEpoch();
+            const resolver = new CrossFileResolver(TokenCache.getInstance());
+            let lookups = 0;
+            const original = resolver.findMapDeclarationInMemberFile.bind(resolver);
+            resolver.findMapDeclarationInMemberFile = async (...args: Parameters<typeof resolver.findMapDeclarationInMemberFile>) => { lookups++; return original(...args); };
+            const prototypes = new UserPrototypes(new MapProcedureResolver(), resolver);
+            await prototypes.prototypesFor('Len', doc, false);
+            await prototypes.prototypesFor('Len', doc, false);
+            assert.strictEqual(lookups, 1, 'remembered for one version');
+            const next = edit(doc, [...MODULES['modB.clw'], '  X = 2']);
+            await prototypes.prototypesFor('Len', next, false);
+            assert.strictEqual(lookups, 2, 'asked again for the new version');
         } finally { await fx.dispose(); }
     });
 });
