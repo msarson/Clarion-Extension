@@ -457,24 +457,40 @@ suite('#967 round 4: the MEMBER-file MAP lookup memo follows the files it read',
     };
     const up = () => new UserPrototypes(new MapProcedureResolver(), new CrossFileResolver(TokenCache.getInstance()));
 
-    test('(a) an INCLUDE typed into the open parent, unsaved, is seen with no epoch bump', async () => {
+    test('(a) Clip(STRING,LONG) typed into an open file the parent INCLUDEs, unsaved, is seen with no epoch bump', async () => {
         const sources = walkOnly('clw');
-        const withoutInclude = sources['main.clw'].filter(l => !/INCLUDE\('decls/.test(l));
-        const changed = { ...sources, 'main.clw': withoutInclude };
-        // decls.clw is no project file: only the INCLUDE reaches it.
-        const fx = await createReferencesFixture(changed, { App: ['main.clw', 'modW.clw'] });
+        const withoutClip = sources['decls.clw'].filter(l => !/^Clip /.test(l));
+        const changed = { ...sources, 'decls.clw': withoutClip };
+        const fx = await createReferencesFixture(changed, { App: Object.keys(changed) });
         try {
-            const parent = fx.open('main.clw');
+            const decls = fx.open('decls.clw');
             const doc = fx.open('modW.clw');
             assert.deepStrictEqual(await up().prototypesFor('Clip', doc, false), [], 'nothing declares Clip yet');
             assert.strictEqual(await up().builtinByArgumentCount('Clip', '  T = CLIP(T)', 6, doc), false);
-            edit(parent, sources['main.clw']);
+            edit(decls, sources['decls.clw']);
             const protos = await up().prototypesFor('Clip', doc, false);
             assert.ok(protos.some(p => /pText/.test(p)), JSON.stringify(protos));
             assert.strictEqual(await up().builtinByArgumentCount('Clip', '  T = CLIP(T)', 6, doc), true);
         } finally { await fx.dispose(); }
     });
 
+    test('(a2) Clip(STRING,LONG) typed into the open parent\'s MAP, unsaved, is seen with no epoch bump', async () => {
+        const sources = walkOnly('clw');
+        const withoutInclude = sources['main.clw'].filter(l => !/INCLUDE\('decls/.test(l));
+        const changed = { ...sources, 'main.clw': withoutInclude };
+        const fx = await createReferencesFixture(changed, { App: ['main.clw', 'modW.clw'] });
+        try {
+            const parent = fx.open('main.clw');
+            const doc = fx.open('modW.clw');
+            assert.deepStrictEqual(await up().prototypesFor('Clip', doc, false), [], 'nothing declares Clip yet');
+            const lines = [...withoutInclude];
+            lines.splice(lines.findIndex(l => /CallerW PROCEDURE/.test(l)), 0, 'Clip PROCEDURE(STRING pText, LONG pWidth),STRING');
+            edit(parent, lines);
+            const protos = await up().prototypesFor('Clip', doc, false);
+            assert.ok(protos.some(p => /pText/.test(p)), JSON.stringify(protos));
+            assert.strictEqual(await up().builtinByArgumentCount('Clip', '  T = CLIP(T)', 6, doc), true);
+        } finally { await fx.dispose(); }
+    });
     test('(b) lines inserted above the prototype, unsaved, still give that prototype', async () => {
         const sources = walkOnly('clw');
         const fx = await createReferencesFixture(sources, { App: Object.keys(sources) });
