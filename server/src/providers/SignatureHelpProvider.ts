@@ -95,8 +95,12 @@ export class SignatureHelpProvider {
                 const declarationSig = this.getFileDeclarationSignature(line, methodName);
                 // Check if it's a built-in function with signatures
                 const builtinSigs = declarationSig ? [] : this.getBuiltinSignatures(methodName);
+                // #963 — a procedure the program declares under a built-in's name is what it calls.
+                const declaredSigs = builtinSigs.length > 0 ? this.findUserProcedures(methodName, tokens, document) : [];
                 if (declarationSig) {
                     signatures = [declarationSig];
+                } else if (declaredSigs.length > 0) {
+                    signatures = declaredSigs;
                 } else if (builtinSigs.length > 0) {
                     signatures = builtinSigs;
                 } else {
@@ -494,6 +498,11 @@ export class SignatureHelpProvider {
         }
         
         // Otherwise, find procedure declarations in MAP (current file first)
+        return this.findUserProcedures(methodName, tokens, document);
+    }
+
+    /** The MAP prototypes of a procedure: the current file's MAP, else the program file's. */
+    private findUserProcedures(methodName: string, tokens: Token[], document: TextDocument): SignatureInformation[] {
         let procedures = this.findProcedureInMap(methodName, tokens, document);
 
         // If not found locally, search the program file's MAP via the FileRelationshipGraph

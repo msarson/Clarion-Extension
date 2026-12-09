@@ -15,6 +15,7 @@ import { resolveMemberHeaderTokenForUri } from '../../utils/MemberHeaderResolver
 import { choosePrototype, CallSite, OverloadChoice } from '../../utils/MapPrototypePick';
 import { readSourceText } from '../../utils/SourceText'; // #879
 import { findBodyOnlyProcedure } from '../../utils/BodyOnlyProcedure';
+import { pathToCanonicalUri } from '../../utils/UriUtils'; // #963
 
 const logger = LoggerManager.getLogger("ProcedureHoverResolver");
 logger.setLevel("error");
@@ -199,6 +200,28 @@ export class ProcedureHoverResolver {
         return null;
         } finally {
             emit();
+        }
+    }
+
+    /**
+     * #963 — whether the MAP of this MEMBER file's parent declares a procedure of the name.
+     * A built-in's name the program declares as a procedure is that procedure, called from
+     * any module of the program; HoverProvider's MEMBER-parent tier then gives its card.
+     */
+    async memberParentMapDeclares(word: string, document: TextDocument, line: string): Promise<boolean> {
+        const tokens = this.tokenCache.getTokens(document);
+        const memberToken = resolveMemberHeaderTokenForUri(tokens, document.uri);
+        if (!memberToken?.referencedFile) return false;
+        const parentPath = await this.crossFileResolver.resolveFile(memberToken.referencedFile, document.uri);
+        if (!parentPath) return false;
+        try {
+            const parentUri = pathToCanonicalUri(parentPath);
+            const parentDoc = this.tokenCache.closedFileDocumentFor(parentUri)
+                ?? this.tokenCache.closedFileDocument(parentUri, readSourceText(parentPath));
+            const parentTokens = this.tokenCache.getTokens(parentDoc);
+            return !!this.mapResolver.findMapDeclaration(word, parentTokens, parentDoc, line, getLocalMapScope(document.uri)?.containingProcedure);
+        } catch {
+            return false;
         }
     }
 

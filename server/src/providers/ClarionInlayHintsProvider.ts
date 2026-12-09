@@ -59,7 +59,10 @@ export class ClarionInlayHintsProvider {
 
         // 2. Built-in function — pick a signature by arity (only if it's unambiguous).
         if (this.builtinService.isBuiltin(name)) {
-            const sigs = this.builtinService.getSignatures(name).filter(s => (s.parameters?.length ?? 0) > 0);
+            // #963 — a signature that cannot take this many arguments is not the one called (a
+            // two-argument `Clip('a', 2)` is a procedure of the program's, not CLIP).
+            const sigs = this.builtinService.getSignatures(name)
+                .filter(s => (s.parameters?.length ?? 0) > 0 && argCount <= (s.parameters?.length ?? 0));
             const candidates = sigs.length === 1
                 ? sigs
                 : sigs.filter(s => (s.parameters?.length ?? 0) === argCount);

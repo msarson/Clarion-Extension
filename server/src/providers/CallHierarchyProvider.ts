@@ -175,7 +175,9 @@ export class CallHierarchyProvider {
             // #960: a call that arrived as an Attribute token is a procedure named like an
             // attribute; some of those words are built-ins too (NAME, TYPE), and the one the
             // program declares wins. A genuine built-in resolves to nothing below.
-            if (t.type !== TokenType.Attribute && (keywords.isKeyword(name) || builtins.isBuiltin(name) || directives.isDirective(name))) continue;
+            // #963: so does any built-in's name (CLIP, NEXT): a procedure the program declares
+            // under it is the callee; a genuine built-in call resolves to nothing, once per name.
+            if (t.type !== TokenType.Attribute && !builtins.isBuiltin(name) && (keywords.isKeyword(name) || directives.isDirective(name))) continue;
             if (name.toUpperCase() === 'DO') continue;
             const receiver = tokens[i - 1]?.line === t.line && (tokens[i - 1].type === TokenType.StructureField || tokens[i - 1].value === '.')
                 ? tokens[i - 1].value : '';

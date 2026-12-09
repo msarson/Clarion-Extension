@@ -41,7 +41,7 @@ import { FileRelationshipGraph } from '../FileRelationshipGraph';
 import { getLocalMapScope, LocalMapScope } from '../utils/LocalMapScopeHelper';
 import { CrossFileResolver } from '../utils/CrossFileResolver';
 import { MapProcedureResolver } from '../utils/MapProcedureResolver';
-import { BuiltinFunctionService } from '../utils/BuiltinFunctionService';
+import { isBuiltinCallAt, mayBeBuiltinUse } from '../utils/BuiltinUse'; // #963
 import { resolveFileInNoSolutionMode } from '../solution/findFileNoSolution';
 import { buildIncDirsToScan } from './incDirsScope';
 import { cooperativeCheckpoint } from '../utils/cooperativeScan';
@@ -613,12 +613,19 @@ export class ReferencesProvider {
         }
 
         // Plain symbol path
-        const foundSymbol = await this.procedureWhereUsedAsOne(
+        let foundSymbol = await this.procedureWhereUsedAsOne(
             await this.symbolFinder.findSymbol(word, document, position), word, document, tokens, position, token)
             ?? await this.findMapPrototype(word, document, tokens, token);
+        // #963: `N(...)` with no procedure N is the built-in, whatever data of that name is in
+        // scope (the compiler's reading: `S = CLIP(S)` beside `Clip LONG`).
+        const cursorLine = document.getText({ start: { line: position.line, character: 0 }, end: { line: position.line + 1, character: 0 } }).replace(/\r?\n$/, '');
+        if (foundSymbol && foundSymbol.type !== 'PROCEDURE' && foundSymbol.type !== 'FUNCTION' &&
+            isBuiltinCallAt(cursorLine, position.character, word)) {
+            foundSymbol = null;
+        }
         if (!foundSymbol) {
             if (token?.isCancellationRequested) return null;
-            if (this.isUndeclaredBuiltin(word, document, tokens)) {
+            if (this.isUndeclaredBuiltin(word, document, tokens, cursorLine, position.character)) {
                 this.trace({ route: 'builtin', word });
                 return null;
             }
@@ -3498,9 +3505,11 @@ export class ReferencesProvider {
      * #924 — a built-in that no lookup placed has no declaration to list, so the project-wide
      * hunt for one is not run. It still runs where it answers for a procedure of that name:
      * in the module of a procedure's local MAP, and in a document that itself declares one.
+     * #963: and only where the built-in may be meant (a call, or a bare YIELD), not at a label,
+     * `Grp.Size` or `Clip = 1`, which name a declaration of the program.
      */
-    private isUndeclaredBuiltin(word: string, document: TextDocument, tokens: Token[]): boolean {
-        if (!BuiltinFunctionService.getInstance().isBuiltin(word)) return false;
+    private isUndeclaredBuiltin(word: string, document: TextDocument, tokens: Token[], line: string, character: number): boolean {
+        if (!mayBeBuiltinUse(line, character, word)) return false;
         if (getLocalMapScope(document.uri)?.containingProcedure) return false;
         return this.findProcedureLabelLine(word.toLowerCase(), tokens, ReferencesProvider.PROCEDURE_SUBTYPES) === null;
     }

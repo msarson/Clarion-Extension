@@ -253,16 +253,26 @@ suite('#955 - a member reached through a field of a prefixed GROUP', () => {
         assert.deepStrictEqual((await ask(33, 'Grp')).f12, [14], 'Rec.Grp');
     });
 
-    // The issue's own shape names the nested field `Size`, which is also a built-in. Hover and Go to
-    // Definition are asserted; Find All References and Rename on such a field answer nothing from
-    // its declaration or a dotted use whatever its GROUP (#963), so they are not asserted here.
-    test('a nested field named like a built-in: Go to Definition and hover through the prefix (references: #963)', async () => {
+    // The issue's own shape names the nested field `Size`, which is also a built-in (#963).
+    test('a nested field named like a built-in: Go to Definition and hover through the prefix', async () => {
         for (const line of [38, 39]) {
             const here = await ask(line, 'Size');
             assert.deepStrictEqual(here.f12, [20], `Go to Definition, line ${line}`);
             assert.deepStrictEqual(here.hover, [20], `hover, line ${line}`);
         }
         assert.deepStrictEqual((await ask(40, 'Size')).f12, [20], 'Go to Definition, BOX:Size');
+    });
+
+    // #963: the name being a built-in's no longer hides the field. `BOX:Size` (line 40) is not
+    // asserted: that outer-prefix use is missed under any name here, which is not a built-in matter.
+    test('#963 a nested field named like a built-in: Find All References and Rename list the declaration and each dotted use', async () => {
+        const uses = ['20:0', '38:10', '39:10'];
+        for (const line of [20, 38, 39]) {
+            const here = await ask(line, 'Size');
+            assert.deepStrictEqual(here.refs.filter(u => u !== '40:6'), uses, `Find All References, line ${line}`);
+            const edits = Array.isArray(here.rename) ? here.rename.filter(e => !e.startsWith('40:')) : here.rename;
+            assert.deepStrictEqual(edits, renamed(uses, 'Size'), `Rename, line ${line}`);
+        }
     });
 });
 

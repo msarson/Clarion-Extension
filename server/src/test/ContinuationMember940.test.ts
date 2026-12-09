@@ -340,8 +340,7 @@ suite('#940 - a member on a continuation line, through the five navigation featu
  * parameter. Built as it stands on Clarion 10 (10.0.12567) and the Clarion 12 beta (12.0.14204).
  * A call's result has no members in Clarion (`GetThing().Total` is refused by both, on one line
  * too), so there is no such receiver. Lines 29-31 reach `Size` through `REC:Grp` (#955); `Size`
- * is also a built-in, and Find All References on such a field is #963, so the last suite asserts
- * Go to Definition and hover there.
+ * is also a built-in, and its references are asserted last (#963).
  */
 const KINDS = [
     '  PROGRAM',                        // 0
@@ -439,6 +438,13 @@ suite('#940 - receivers of other kinds before the continuation', () => {
         for (const line of [29, 31]) {
             assert.deepStrictEqual(await f12At(line, 'Size'), [13], `Go to Definition, line ${line}`);
             assert.deepStrictEqual(await hoverAt(line, 'Size'), [13], `hover, line ${line}`);
+        }
+    });
+
+    test('#963 the field named like a built-in lists every use, from its declaration and from each form', async () => {
+        const uses = ['13:0', '29:10', '31:5', '32:10', '34:5'];
+        for (const line of [13, 29, 31, 32, 34]) {
+            assert.deepStrictEqual(await refsAt(line, 'Size'), uses, `Find All References, line ${line}`);
         }
     });
 });

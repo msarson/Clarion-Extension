@@ -1439,6 +1439,25 @@ export class HoverRouter {
     }
 
     /**
+     * #963 — the card of a built-in written bare that cannot be called bare (NULL in
+     * `a &= NULL`): the last resort of hover, once nothing the program declares answers.
+     */
+    builtinConstantHover(word: string, line: string, wordStart: number): Hover | null {
+        if (!this.builtinService.isBuiltin(word) || HANDLED_BY_SPECIAL_KEYWORDS.has(word.toUpperCase())) return null;
+        if (this.builtinService.canCallWithoutArguments(word)) return null;
+        if (line.slice(0, wordStart).trimEnd().endsWith('.') || isDotBase(line, wordStart, word.length)) return null;
+        if (/^\s*\(/.test(line.slice(wordStart + word.length))) return null;
+        const doc = this.builtinService.getSignatures(word)[0]?.documentation;
+        const description = typeof doc === 'string' ? doc : (doc?.value ?? '');
+        return this.formatter.formatKeyword({
+            name: word.toUpperCase(),
+            category: 'Built-in constant',
+            description,
+            syntax: word.toUpperCase()
+        });
+    }
+
+    /**
      * Handle built-in functions
      */
     private async handleBuiltin(
@@ -1505,6 +1524,11 @@ export class HoverRouter {
             }
         }
 
+        // #963 — a procedure of this name in the MEMBER parent's MAP is what the program calls.
+        if (await this.procedureResolver.memberParentMapDeclares(word, document, line)) {
+            return null;
+        }
+
         const signatures = this.builtinService.getSignatures(word);
 
         // Some built-ins (NULL is the prototypical case) are legitimately BOTH a function
@@ -1522,15 +1546,10 @@ export class HoverRouter {
             return this.formatter.formatBuiltin(word, signatures, 0, undefined, undefined, kind);
         }
         if (!isActualCall) {
-            logger.info(`Word ${word} matches a built-in but isn't called (no '(' follows) - showing constant hover`);
-            const doc = signatures[0]?.documentation;
-            const description = typeof doc === 'string' ? doc : (doc?.value ?? '');
-            return this.formatter.formatKeyword({
-                name: word.toUpperCase(),
-                category: 'Built-in constant',
-                description,
-                syntax: word.toUpperCase()
-            });
+            // #963 — not a call, and the built-in cannot be called bare: a variable or field
+            // the program declares under this name is what is meant, so the variable tiers
+            // answer first. builtinConstantHover gives NULL its card if nothing declares it.
+            return null;
         }
 
         logger.info(`Found built-in function: ${word}`);

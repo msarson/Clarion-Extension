@@ -18,6 +18,7 @@ import { controlsOf, resolveFieldEquate } from '../utils/FieldEquateResolver';
 import { TokenHelper } from '../utils/TokenHelper';
 import { resolveEnclosingClassName } from '../utils/EnclosingClassResolver';
 import { BuiltinFunctionService } from '../utils/BuiltinFunctionService'; // #374
+import { isBuiltinCallAt } from '../utils/BuiltinUse'; // #963
 import { pathToCanonicalUri } from '../utils/UriUtils';
 import { labelLocation, labelRange } from '../utils/ProcedureNameRange'; // #690, #697
 import { findSectionLocation } from '../utils/SectionLocator';
@@ -230,7 +231,11 @@ export class DefinitionProvider {
             // has its receiver on the line above.
             const lineReader = documentLines(document);
             const continuedDot = dotBeforeIndex >= 0 && isContinuedMemberDot(lineReader, position.line, dotBeforeIndex);
-            if ((dotBeforeIndex > 0 || continuedDot) && !lineIsMethodImpl) {
+            // #963: the dot must be the word's own (inside it, or just before it): the dot of
+            // `Grp.Size` earlier on the line does not make the call in `= SIZE(Grp)` a member.
+            const dotIsTheWords = dotBeforeIndex >= wordRange.start.character
+                || /^\s*$/.test(line.slice(dotBeforeIndex + 1, wordRange.start.character));
+            if ((dotBeforeIndex > 0 || continuedDot) && dotIsTheWords && !lineIsMethodImpl) {
                 const rawBeforeDot = textBeforeDot(lineReader, position.line, dotBeforeIndex).trim();
                 const beforeDot = ChainedPropertyResolver.extractChain(rawBeforeDot);
                 const afterDot = line.substring(dotBeforeIndex + 1).trim();
@@ -384,6 +389,20 @@ export class DefinitionProvider {
                 word, document, position, line, tokens, wordRange, false);
             if (strongProcedureCall) {
                 return strongProcedureCall.location;
+            }
+
+            // #963: `N(...)` with no procedure N found above is the built-in, whatever data of that
+            // name is in scope (the compiler's reading: `S = CLIP(S)` beside `Clip LONG`). Only a
+            // procedure the symbol lookup knows (the procedure index) may still answer.
+            if (isBuiltinCallAt(line, position.character, word)) {
+                const procedure = await this.symbolFinder.findSymbol(word, document, position);
+                if (procedure && (procedure.type === 'PROCEDURE' || procedure.type === 'FUNCTION')) {
+                    return Location.create(procedure.location.uri, {
+                        start: { line: procedure.location.line, character: procedure.location.character },
+                        end: { line: procedure.location.line, character: procedure.location.character + procedure.token.value.length }
+                    });
+                }
+                return null;
             }
 
             // Check if this is a method implementation line (e.g., "StringTheory.Construct PROCEDURE")

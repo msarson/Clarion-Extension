@@ -34,7 +34,6 @@ import { cooperativeCheckpoint, makeTimeSlicer } from '../utils/cooperativeScan'
 import { ReferenceCountIndex } from './ReferenceCountIndex';
 import { pathToCanonicalUri } from '../utils/UriUtils';
 import { resolveViaProjectRedirection as resolveViaProjectRedirection328 } from '../utils/RedirectionResolution';
-import { BuiltinFunctionService } from '../utils/BuiltinFunctionService'; // #374
 import { CompilerFlagService } from '../utils/CompilerFlagService'; // #420
 import LoggerManager from '../logger';
 import * as fs from 'fs';
@@ -44,6 +43,7 @@ import { loadIncludeIndex, saveIncludeIndex, includeIndexFresh } from './Include
 import { findLabelQualifiedMember } from '../utils/LabelQualifiedMember';
 import { resolveMemberHeaderToken } from '../utils/MemberHeaderResolver';
 import { readSourceText, readSourceTextAsync } from '../utils/SourceText'; // #879
+import { mayBeBuiltinUse } from '../utils/BuiltinUse'; // #963
 
 const logger = LoggerManager.getLogger("SymbolFinderService");
 const perfLogger = LoggerManager.getLogger("SymbolFinderService.Perf", "perf");
@@ -1863,7 +1863,11 @@ export class SymbolFinderService {
         scopeToken?: Token
     ): Promise<SymbolInfo | null> {
         const tokens = this.tokenCache.getTokens(document);
-        
+        // #963: the #374 built-in gates below hold only where the built-in may be meant.
+        const builtinMeant = () => mayBeBuiltinUse(
+            document.getText({ start: { line: position.line, character: 0 }, end: { line: position.line + 1, character: 0 } }).replace(/\r?\n$/, ''),
+            position.character, word);
+
         logger.info(`🔍 Finding symbol: "${word}" at line ${position.line}`);
         
         // Get scope if not provided
@@ -1893,7 +1897,9 @@ export class SymbolFinderService {
             // name resolves via the proc index — so bail before the expense.
             // Same precedent as #345's candidate filter ("'OPEN' alone triggered
             // the full include-chain cold build").
-            if (BuiltinFunctionService.getInstance().isBuiltin(word)) {
+            // #963: only where the built-in may be meant (a call, or a bare YIELD); a label,
+            // `Grp.Size` or `Clip = 1` names a declaration of the program, looked for below.
+            if (builtinMeant()) {
                 logger.info(`⏭️ [#374] "${word}" is a built-in — skipping cross-file tiers (no-scope)`);
                 return null;
             }
@@ -1992,7 +1998,8 @@ export class SymbolFinderService {
         // index (3b) — so bail before the expense. Same precedent as #345's
         // candidate filter ("'OPEN' alone triggered the full include-chain cold
         // build").
-        if (BuiltinFunctionService.getInstance().isBuiltin(word)) {
+        // #963: as above, only where the built-in may be meant.
+        if (builtinMeant()) {
             logger.info(`⏭️ [#374] "${word}" is a built-in — skipping cross-file tiers`);
             return null;
         }

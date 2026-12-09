@@ -517,6 +517,10 @@ export class HoverProvider {
             const builtinVarHover = this.builtinVariableHover(word);
             if (builtinVarHover) return builtinVarHover;
 
+            // #963 — a bare built-in that needs arguments (NULL) and that nothing declares.
+            const builtinConstant = this.router.builtinConstantHover(word, line, wordRange.start.character);
+            if (builtinConstant) return builtinConstant;
+
             logger.info(`❌ HOVER-RETURN: No hover information found for ${word}`);
             return null;
         } catch (error) {
