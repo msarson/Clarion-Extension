@@ -122,4 +122,85 @@ suite('SymbolFinderService #374 — built-in gate before the cross-file tiers', 
         assert.strictEqual(result!.location.line, 4, 'resolves to the local declaration line');
         assert.strictEqual(counts.global + counts.sibling, 0, 'local hit — expensive tiers untouched');
     });
+
+    // #963 — the gate holds where the word may be the built-in: a call `N(` or a bare word the
+    // built-in answers without arguments (YIELD). Anywhere else the built-in cannot be meant
+    // (`Clip = 1`, `Grp.Size`, the declaration's own label), so the declaration is looked for.
+    test('#963: a genuine built-in call beside nothing declared still skips the cross-file tiers', async () => {
+        const doc = makeDoc([
+            "  MEMBER('prog374.clw')",
+            '  MAP',
+            '  END',
+            'MyProc PROCEDURE()',
+            'x        STRING(20)',
+            '  CODE',
+            '  x = CLIP(x)',
+        ]);
+        const finder = newFinder();
+        const counts = gateInstrument(finder);
+        assert.strictEqual(await finder.findSymbol('CLIP', doc, { line: 6, character: 7 }), null);
+        assert.strictEqual(counts.global + counts.sibling, 0, `global=${counts.global}, sibling=${counts.sibling}`);
+    });
+
+    test('#963: a bare built-in that needs no arguments (YIELD) still skips the cross-file tiers', async () => {
+        const doc = makeDoc([
+            "  MEMBER('prog374.clw')",
+            '  MAP',
+            '  END',
+            'MyProc PROCEDURE()',
+            '  CODE',
+            '  YIELD',
+        ]);
+        const finder = newFinder();
+        const counts = gateInstrument(finder);
+        assert.strictEqual(await finder.findSymbol('YIELD', doc, { line: 5, character: 3 }), null);
+        assert.strictEqual(counts.global + counts.sibling, 0, `global=${counts.global}, sibling=${counts.sibling}`);
+    });
+
+    test('#963: a bare use of a name whose built-in needs arguments (`Clip = 1`) looks for its declaration', async () => {
+        const doc = makeDoc([
+            "  MEMBER('prog374.clw')",
+            '  MAP',
+            '  END',
+            'MyProc PROCEDURE()',
+            '  CODE',
+            '  Clip = 1',
+        ]);
+        const finder = newFinder();
+        const counts = gateInstrument(finder);
+        await finder.findSymbol('Clip', doc, { line: 5, character: 3 });
+        assert.ok(counts.global + counts.sibling > 0, 'a variable Clip declared in the parent must be looked for');
+    });
+
+    test('#963: a field reached through its GROUP (`Grp.Size`) looks for its declaration', async () => {
+        const doc = makeDoc([
+            "  MEMBER('prog374.clw')",
+            '  MAP',
+            '  END',
+            'MyProc PROCEDURE()',
+            '  CODE',
+            '  Grp.Size = 1',
+        ]);
+        const finder = newFinder();
+        const counts = gateInstrument(finder);
+        await finder.findSymbol('Size', doc, { line: 5, character: 7 });
+        assert.ok(counts.global + counts.sibling > 0, 'a field Size of a GROUP in the parent must be looked for');
+    });
+
+    test('#963: on the declaration of a GROUP field named Size, the field is found', async () => {
+        const doc = makeDoc([
+            '  PROGRAM',
+            '  MAP',
+            '  END',
+            'Grp      GROUP',
+            'Size       LONG',
+            '         END',
+            '  CODE',
+        ]);
+        const finder = newFinder();
+        gateInstrument(finder);
+        const result = await finder.findSymbol('Size', doc, { line: 4, character: 1 });
+        assert.ok(result, 'the field is its own declaration');
+        assert.strictEqual(result!.location.line, 4);
+    });
 });
