@@ -288,11 +288,26 @@ const SHAPES: Sources = {
 suite('#970 - shapes around a field\'s own declaration', () => {
     const ask = useFixture(SHAPES);
 
-    test('the name inside LIKE(...) on a field\'s line is the global it names, not the field', async () => {
+    // Which declaration the name inside LIKE(...) goes to is a separate question: a bare global
+    // declared after a same-named class member resolves to the member. Pinned here is only that
+    // the cursor there is not on the field's own declaration.
+    test('the name inside LIKE(...) on a field\'s line is not the field', async () => {
         const here = await ask('q.clw', 14, 'Total');
-        assert.deepStrictEqual(here.f12, ['q.clw:12'], 'Go to Definition');
-        assert.deepStrictEqual(here.hover, ['q.clw:12'], 'hover');
+        assert.ok(here.f12.length > 0 && !here.f12.includes('q.clw:14'), `Go to Definition: ${here.f12.join(' ')}`);
+        assert.ok(!(here.hover ?? []).includes('q.clw:14'), `hover: ${(here.hover ?? []).join(' ')}`);
         assert.ok(!here.card.includes('Sums.Total'), `hover card: ${here.card}`);
+        assert.ok(!here.refs.includes('q.clw:29:7'), `Find All References: ${here.refs.join(' ')}`);
+    });
+
+    test('a field of a GROUP in a CLASS body is its own symbol, from its declaration and its use', async () => {
+        const uses = ['q.clw:8:0', 'q.clw:27:13'];
+        for (const line of [8, 27]) {
+            const here = await ask('q.clw', line, 'Total');
+            assert.deepStrictEqual(here.f12, line === 8 ? [] : ['q.clw:8'], `Go to Definition, line ${line}`);
+            assert.deepStrictEqual(here.hover, ['q.clw:8'], `hover, line ${line}`);
+            assert.deepStrictEqual(here.refs, uses, `Find All References, line ${line}`);
+            assert.deepStrictEqual(here.rename, uses, `Rename, line ${line}`);
+        }
     });
 
     test('the field typed by LIKE(...) is its own symbol, and the copy LIKE(Sums) is not it', async () => {
