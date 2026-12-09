@@ -353,3 +353,63 @@ suite('#970 - shapes around a field\'s own declaration', () => {
         assert.ok(!here.refs.includes('q.clw:29:7'), `Find All References: ${here.refs.join(' ')}`);
     });
 });
+
+/**
+ * Uses whose receiver is not a bare label before the dot: an element of a DIM'd GROUP
+ * (`Sums[2].Total`), a field of a DIM'd GROUP nested in a GROUP (`Outer.Inner[1].Total`) and a
+ * space before the dot (`Plain .Total`), and a field of a TYPE structure. Every line builds on
+ * Clarion 10 (10.0.12567) and the Clarion 12 beta (12.0.14204).
+ */
+const RECEIVERS: Sources = {
+    'r.clw': [
+        '  PROGRAM',                   // 0
+        '  MAP',                       // 1
+        '  END',                       // 2
+        'Thing    CLASS,TYPE',         // 3
+        'Total      LONG',             // 4  the class member
+        '         END',                // 5
+        'Obj      Thing',              // 6
+        'Sums     GROUP,DIM(3)',       // 7
+        'Total      LONG',             // 8
+        '         END',                // 9
+        'Outer    GROUP',              // 10
+        'Inner      GROUP,DIM(2)',     // 11
+        'Total        LONG',           // 12
+        '           END',              // 13
+        '         END',                // 14
+        'T        GROUP,TYPE',         // 15
+        'Total      LONG',             // 16 a field of a TYPE structure
+        '         END',                // 17
+        'Tv       LIKE(T)',            // 18
+        'Plain    GROUP',              // 19
+        'Total      LONG',             // 20
+        '         END',                // 21
+        '  CODE',                      // 22
+        '  Obj.Total = 1',             // 23
+        '  Sums[2].Total = 2',         // 24
+        '  Outer.Inner[1].Total = 3',  // 25
+        '  Tv.Total = 4',              // 26
+        '  Plain .Total = 5',          // 27
+    ],
+};
+
+suite('#970 - a field reached through a subscript or a spaced dot, and a TYPE structure\'s field', () => {
+    const ask = useFixture(RECEIVERS);
+
+    const FIELDS: Array<[string, number, string[]]> = [
+        ['an element of a DIM\'d GROUP: Sums[2].Total', 8, ['r.clw:8:0', 'r.clw:24:10']],
+        ['a field of a DIM\'d GROUP in a GROUP: Outer.Inner[1].Total', 12, ['r.clw:12:0', 'r.clw:25:17']],
+        ['a space before the dot: Plain .Total', 20, ['r.clw:20:0', 'r.clw:27:9']],
+    ];
+    for (const [what, declaration, uses] of FIELDS) {
+        test(`${what} - References and Rename from the declaration list the use`, async () => {
+            const here = await ask('r.clw', declaration, 'Total');
+            assert.deepStrictEqual(here.refs, uses, 'Find All References');
+            assert.deepStrictEqual(here.rename, uses, 'Rename');
+        });
+    }
+
+    test('hover on the declaration of a TYPE structure\'s field shows the field, not the class member', async () => {
+        assert.deepStrictEqual((await ask('r.clw', 16, 'Total')).hover, ['r.clw:16']);
+    });
+});
