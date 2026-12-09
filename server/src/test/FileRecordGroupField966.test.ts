@@ -33,6 +33,9 @@ import { RenameProvider } from '../providers/RenameProvider';
 import { setServerInitialized } from '../serverState';
 import { definitionLocations, hoverLocations } from './support/hoverDefinitionAgreement';
 import { createReferencesFixture, ReferencesFixture } from './support/referencesFixture';
+import { SymbolDefinitionResolver } from '../utils/SymbolDefinitionResolver';
+import { TokenCache } from '../TokenCache';
+import { Token } from '../tokenizer/TokenTypes';
 
 const SOURCE = [
     '  PROGRAM',                                           // 0
@@ -67,14 +70,18 @@ interface Answers { f12: number[]; hover: number[] | null; refs: string[]; renam
 
 const byPlace = (a: string, b: string) => parseInt(a, 10) - parseInt(b, 10) || a.localeCompare(b);
 
-suite('#966 - a field of a GROUP inside a FILE record, and a class member of the same name', () => {
+/**
+ * One fixture file, opened for the length of the enclosing suite, and `ask(line, word)`: the
+ * answers with the cursor one character into the last `word` on `line`, memoised.
+ */
+function useFixture(source: string[]): (line: number, word: string) => Promise<Answers> {
     let fx: ReferencesFixture;
     let doc: TextDocument;
     const memo = new Map<string, Promise<Answers>>();
 
     suiteSetup(async () => {
         setServerInitialized(true);
-        fx = await createReferencesFixture({ 'p.clw': SOURCE });
+        fx = await createReferencesFixture({ 'p.clw': source });
         doc = fx.open('p.clw');
     });
     suiteTeardown(async () => {
@@ -85,13 +92,12 @@ suite('#966 - a field of a GROUP inside a FILE record, and a class member of the
         }
     });
 
-    /** The answers with the cursor one character into the last `word` on `line`. */
-    function ask(line: number, word: string): Promise<Answers> {
+    return (line: number, word: string) => {
         const key = `${line}|${word}`;
         let pending = memo.get(key);
         if (!pending) {
             pending = (async () => {
-                const at = SOURCE[line].lastIndexOf(word);
+                const at = source[line].lastIndexOf(word);
                 assert.ok(at >= 0, `no "${word}" on line ${line}`);
                 const position = { line, character: at + 1 };
                 const def = await new DefinitionProvider().provideDefinition(doc, position);
@@ -118,7 +124,11 @@ suite('#966 - a field of a GROUP inside a FILE record, and a class member of the
             memo.set(key, pending);
         }
         return pending;
-    }
+    };
+}
+
+suite('#966 - a field of a GROUP inside a FILE record, and a class member of the same name', () => {
+    const ask = useFixture(SOURCE);
 
     interface Field { name: string; declaration: number; uses: string[]; forms: Array<[string, number]> }
 
@@ -165,9 +175,8 @@ suite('#966 - a field of a GROUP inside a FILE record, and a class member of the
         }
 
         suite(`${f.name} from its declaration (line ${f.declaration})`, () => {
-            test('Go to Definition goes nowhere else', async () => {
-                const f12 = (await ask(f.declaration, f.name)).f12;
-                assert.ok(f12.every(l => l === f.declaration), `Go to Definition: ${f12}`);
+            test('Go to Definition goes nowhere', async () => {
+                assert.deepStrictEqual((await ask(f.declaration, f.name)).f12, []);
             });
             test('hover shows the card of the field', async () => {
                 assert.deepStrictEqual((await ask(f.declaration, f.name)).hover, [f.declaration]);
@@ -195,5 +204,141 @@ suite('#966 - a field of a GROUP inside a FILE record, and a class member of the
         assert.deepStrictEqual((await ask(18, 'Record')).f12, [8], 'Pers.Record');
         assert.deepStrictEqual((await ask(22, 'Record')).f12, [8], 'Pers.Record');
         assert.deepStrictEqual((await ask(17, 'Addr')).f12, [10], 'Pers.Addr');
+    });
+});
+
+/**
+ * The declaration of a field of any PRE'd structure, not only a FILE's: a QUEUE's and a GROUP's
+ * fields, a GROUP nested in a PRE'd GROUP and in a RECORD, and a GROUP in the RECORD with a PRE of
+ * its own. Every line builds on Clarion 10 (10.0.12567) and the Clarion 12 beta (12.0.14204).
+ *
+ * The prefix of a nested structure names nothing: its fields take the outermost prefix
+ * (`PER:Width`), and `BOX:Width` is `Unknown identifier` on both compilers, as is the inner
+ * prefix of a GROUP nested in a GROUP. CLASS takes no PRE (the CLASS page lists no such
+ * attribute), so no method prototype carries a prefix.
+ */
+const SHAPES = [
+    '  PROGRAM',                                           // 0
+    '  MAP',                                               // 1
+    '  END',                                               // 2
+    'Que      QUEUE,PRE(Q)',                               // 3
+    'Name       STRING(20)',                               // 4
+    '         END',                                        // 5
+    'Grp      GROUP,PRE(G)',                               // 6
+    'Size       LONG',                                     // 7
+    'Inner      GROUP',                                    // 8  a GROUP nested in a PRE'd GROUP
+    'Deep         LONG',                                   // 9
+    '           END',                                      // 10
+    '         END',                                        // 11
+    "Pers     FILE,DRIVER('TOPSPEED'),PRE(PER),CREATE",    // 12
+    'Record     RECORD',                                   // 13
+    'Id           LONG',                                   // 14
+    'Box          GROUP,PRE(BOX)',                         // 15 a GROUP in the RECORD with its own PRE
+    'Width          LONG',                                 // 16
+    '             END',                                    // 17
+    'Part         GROUP',                                  // 18 a GROUP nested in the RECORD
+    'Mark           LONG',                                 // 19
+    '             END',                                    // 20
+    '           END',                                      // 21
+    '         END',                                        // 22
+    '  CODE',                                              // 23
+    "  Q:Name = 'a'",                                      // 24
+    "  Que.Name = 'b'",                                    // 25
+    '  G:Size = 1',                                        // 26
+    '  Grp.Size = 2',                                      // 27
+    '  G:Deep = 3',                                        // 28
+    '  Grp.Inner.Deep = 4',                                // 29
+    '  G:Inner = 5',                                       // 30
+    '  PER:Id = 6',                                        // 31
+    '  PER:Width = 7',                                     // 32
+    '  PER:Box = 8',                                       // 33
+    '  PER:Part = 9',                                      // 34
+    '  PER:Mark = 10',                                     // 35
+    '  Pers.Part.Mark = 11',                               // 36
+];
+
+suite('#966 - the label candidates of a colon word (SymbolDefinitionResolver)', () => {
+    const URI = 'test://colon966.clw';
+    const COLON = [
+        '  PROGRAM',                                           // 0
+        '  MAP',                                               // 1
+        '  END',                                               // 2
+        'Thing    CLASS,TYPE',                                 // 3
+        'Street     STRING(20)',                               // 4  a class member named like the field
+        'Red        LONG',                                     // 5  and one named like the equate's tail
+        '         END',                                        // 6
+        'Rec      GROUP,PRE(REC)',                             // 7
+        'Street     STRING(20)',                               // 8  the field
+        '         END',                                        // 9
+        'Color:Red  EQUATE(1)',                                // 10 a label spelled as the whole colon word
+        '  CODE',                                              // 11
+    ];
+    let doc: TextDocument;
+    let tokens: Token[];
+
+    suiteSetup(() => {
+        setServerInitialized(true);
+        doc = TextDocument.create(URI, 'clarion', 1, COLON.join('\n'));
+        tokens = TokenCache.getInstance().getTokens(doc);
+    });
+    suiteTeardown(() => {
+        try {
+            TokenCache.getInstance().clearTokens(URI);
+        } finally {
+            setServerInitialized(false);
+        }
+    });
+
+    const candidateLines = (word: string) =>
+        new SymbolDefinitionResolver().findAllLabelCandidates(word, doc, tokens).map(l => l.range.start.line);
+
+    test('PRE:Field names the field of the structure with that prefix, not the class member', () => {
+        assert.deepStrictEqual(candidateLines('REC:Street'), [8]);
+    });
+    test('a colon word spelled as a whole label names that label, not a class member named like its tail', () => {
+        assert.deepStrictEqual(candidateLines('Color:Red'), [10]);
+    });
+});
+
+suite('#966 - the declaration of a field of any PRE\'d structure', () => {
+    const ask = useFixture(SHAPES);
+
+    const DECLARATIONS: Array<{ what: string; name: string; line: number; uses: string[] }> = [
+        { what: "a QUEUE's field", name: 'Name', line: 4, uses: ['4:0', '24:4', '25:6'] },
+        { what: "a GROUP's field", name: 'Size', line: 7, uses: ['7:0', '26:4', '27:6'] },
+        { what: "a GROUP nested in a PRE'd GROUP", name: 'Inner', line: 8, uses: ['8:0', '29:6', '30:4'] },
+        { what: "a field of a GROUP nested in a PRE'd GROUP", name: 'Deep', line: 9, uses: ['9:0', '28:4', '29:12'] },
+        { what: "a RECORD's field", name: 'Id', line: 14, uses: ['14:0', '31:6'] },
+        { what: 'a field of a GROUP with its own PRE, named by the outer prefix', name: 'Width', line: 16, uses: ['16:0', '32:6'] },
+        { what: 'a GROUP nested in the RECORD', name: 'Part', line: 18, uses: ['18:0', '34:6', '36:7'] },
+        { what: 'a field of a GROUP nested in the RECORD', name: 'Mark', line: 19, uses: ['19:0', '35:6', '36:12'] },
+    ];
+
+    for (const d of DECLARATIONS) {
+        suite(`${d.name}, ${d.what} (line ${d.line})`, () => {
+            test('Go to Definition goes nowhere', async () => {
+                assert.deepStrictEqual((await ask(d.line, d.name)).f12, []);
+            });
+            test('hover shows the card of the field', async () => {
+                assert.deepStrictEqual((await ask(d.line, d.name)).hover, [d.line]);
+            });
+            test('Find All References lists every use of the field', async () => {
+                assert.deepStrictEqual((await ask(d.line, d.name)).refs, d.uses);
+            });
+            test('Rename rewrites the field at every use, and nothing else', async () => {
+                assert.deepStrictEqual((await ask(d.line, d.name)).rename, d.uses);
+            });
+        });
+    }
+
+    // The GROUP with its own PRE: its references also list the `BOX` of `PRE(BOX)` (15:23), and
+    // hover on `PER:Width` shows nothing. Both were so before #966; reported separately.
+    test('Box, a GROUP in the RECORD with its own PRE: Go to Definition goes nowhere, hover shows it', async () => {
+        assert.deepStrictEqual((await ask(15, 'Box')).f12, []);
+        assert.deepStrictEqual((await ask(15, 'Box')).hover, [15]);
+    });
+    test('PER:Width goes to the field and lists its uses', async () => {
+        assert.deepStrictEqual((await ask(32, 'Width')).f12, [16]);
+        assert.deepStrictEqual((await ask(32, 'Width')).refs, ['16:0', '32:6']);
     });
 });
