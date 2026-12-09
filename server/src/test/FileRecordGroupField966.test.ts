@@ -331,14 +331,16 @@ suite('#966 - the declaration of a field of any PRE\'d structure', () => {
         });
     }
 
-    // The GROUP with its own PRE: its references also list the `BOX` of `PRE(BOX)` (15:23), and
-    // hover on `PER:Width` shows nothing. Both were so before #966; reported separately.
+    // The GROUP with its own PRE: its references also list the `BOX` of `PRE(BOX)` (15:23), as they
+    // did before #966; reported separately.
     test('Box, a GROUP in the RECORD with its own PRE: Go to Definition goes nowhere, hover shows it', async () => {
         assert.deepStrictEqual((await ask(15, 'Box')).f12, []);
         assert.deepStrictEqual((await ask(15, 'Box')).hover, [15]);
     });
-    test('PER:Width goes to the field and lists its uses', async () => {
-        assert.deepStrictEqual((await ask(32, 'Width')).f12, [16]);
-        assert.deepStrictEqual((await ask(32, 'Width')).refs, ['16:0', '32:6']);
+    test('PER:Width, the outer prefix, names the field of the GROUP with its own PRE', async () => {
+        const at = await ask(32, 'Width');
+        assert.deepStrictEqual(at.f12, [16], 'Go to Definition');
+        assert.deepStrictEqual(at.hover, [16], 'hover');
+        assert.deepStrictEqual(at.refs, ['16:0', '32:6'], 'Find All References');
     });
 });
