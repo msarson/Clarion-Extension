@@ -233,7 +233,14 @@ export class HoverProvider {
                 return null; // No word or in OMIT block
             }
 
-            const { word, wordRange, line, tokens, currentScope } = context;
+            const { wordRange, line, tokens, currentScope } = context;
+            let word = context.word;
+            // #966: the declaration of a field of a PRE'd structure is read as `PRE:Field`, the name
+            // the field is reached by. Its bare label is no name of it: a search for the bare word
+            // found a same-named label elsewhere (a class member).
+            const ownPrefixedLabel = tokens.find(t => t.type === TokenType.Label && t.start === 0 &&
+                t.line === position.line && !!t.structurePrefix && t.value.toLowerCase() === word.toLowerCase());
+            if (ownPrefixedLabel) word = `${ownPrefixedLabel.structurePrefix}:${word}`;
             trace.word = word;
 
             // ⚡ FAST PATH: if the cursor is on a type argument — CLASS(Type), QUEUE(Type),

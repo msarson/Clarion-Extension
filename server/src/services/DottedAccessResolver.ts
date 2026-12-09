@@ -107,9 +107,13 @@ export class DottedAccessResolver {
                     className = s.className;
                     member = s.member;
                 } else {
+                    // #966: a FILE by its label (`Pers.Code`, `Pers.Record`) - its members are its
+                    // RECORD and the RECORD's fields, read as a chain reads them.
                     // #955: a field named by its structure's prefix - `REC:Item` refers to a class,
                     // `REC:Grp` is a GROUP of its own - read as the chain `Rec.Item` / `Rec.Grp` is.
-                    const owner = await this.chains.resolvePrefixedFieldOwner(receiver, document, line);
+                    const root = await this.chains.resolveRootOwner(receiver, document, line);
+                    const owner = root?.kind === 'structure' ? root
+                        : await this.chains.resolvePrefixedFieldOwner(receiver, document, line);
                     if (!owner) return null;
                     if (owner.kind === 'structure') {
                         const field = await this.chains.findMemberInOwner(owner, memberName, document, paramCount);

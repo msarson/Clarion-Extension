@@ -193,6 +193,19 @@ export class ChainedPropertyResolver {
             : await this.memberLocator.loadDocumentForPath(toFsPath(owner.file));
         if (!loaded) return null;
         const { doc, tokens } = loaded;
+        // #966 — a FILE's members are its RECORD, by the RECORD's label (`Pers.Record`), and the
+        // RECORD's fields, named through the FILE's label alone (`Pers.Code`, `Pers.Addr`).
+        const file = tokens.find(t => t.line === owner.line && t.type === TokenType.Structure &&
+            t.value.toUpperCase() === 'FILE' && t.finishesAt !== undefined);
+        if (file) {
+            const record = tokens.find(t => t.type === TokenType.Structure && t.value.toUpperCase() === 'RECORD' &&
+                t.line > file.line && t.line < file.finishesAt!);
+            if (!record) return null;
+            if (record.label && record.label.toUpperCase() === fieldName.toUpperCase()) {
+                return { type: 'RECORD', className: owner.className, line: record.line, file: owner.file };
+            }
+            return this.findOwnFieldInStructure({ ...owner, line: record.line, base: undefined }, fieldName, document);
+        }
         const isStructure = (t: Token) => t.type === TokenType.Structure && INLINE_STRUCTURES.has(t.value.toUpperCase()) && t.finishesAt !== undefined;
         const structure = tokens.find(t => t.line === owner.line && isStructure(t));
         if (!structure) return null;
@@ -327,7 +340,7 @@ export class ChainedPropertyResolver {
         if (receiver) return { owner: { kind: 'class', name: receiver.className }, atLine: receiver.atLine };
         if (/^(self|parent)$/i.test(word)) return null;
 
-        // One declaration walk answers both: a typed GROUP / QUEUE label, else the declared type.
+        // One declaration walk answers both: a typed GROUP / QUEUE label or a FILE, else the declared type.
         const declared = await this.memberLocator.resolveVariableOrTypedStructure(
             word, tokens ?? this.tokenCache.getTokens(document), document, line);
         if (!declared) {

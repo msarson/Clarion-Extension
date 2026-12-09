@@ -366,6 +366,13 @@ export class ReferencesProvider {
             return null;
         }
 
+        // #966 — the declaration of a field of a PRE'd structure is searched as `PRE:Field`, the
+        // name the field is reached by. Its bare label is no name of it, and a search for the bare
+        // word found a same-named label elsewhere (a class member) as the declaration.
+        const ownPrefixedLabel = tokens.find(t => t.type === TokenType.Label && t.start === 0 &&
+            t.line === position.line && !!t.structurePrefix && t.value.toLowerCase() === word.toLowerCase());
+        if (ownPrefixedLabel) word = `${ownPrefixedLabel.structurePrefix}:${word}`;
+
         // Attribute keywords (ONCE, PRIVATE, VIRTUAL, DERIVED, etc.) are not symbols - where they
         // stand as one. #960: a procedure may share the word (First, Name, Type ...); its label,
         // its prototype and its calls are searched like any other name.

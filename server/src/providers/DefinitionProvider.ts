@@ -181,6 +181,14 @@ export class DefinitionProvider {
             const word = document.getText(wordRange);
             trace.symbol = word;
 
+            // #966: the declaration of a field of a PRE'd structure declares the field and goes
+            // nowhere. Its bare label names no other symbol: the later paths word-searched it and
+            // landed on a same-named label elsewhere (a class member).
+            if (tokens.some(t => t.type === TokenType.Label && t.start === 0 && t.line === position.line &&
+                !!t.structurePrefix && t.value.toLowerCase() === word.toLowerCase())) {
+                return null;
+            }
+
             // Get the line to check context
             const line = document.getText({
                 start: { line: position.line, character: 0 },

@@ -114,6 +114,11 @@ export class SymbolDefinitionResolver {
                     logger.info(`❌ DOT-ONLY-REJECT (#350): "${token.value}" is a field of PRE-less structure "${structureLabel}" — Structure.Field required`);
                     continue;
                 }
+            } else if (colonIndex > 0 && token.value.toLowerCase() !== word.toLowerCase()) {
+                // #966: `PRE:Field` names a field of a structure with that prefix, or a label spelled
+                // as the whole word; a label of neither (a class member named `Field`) is not it.
+                logger.info(`❌ PREFIX-REJECT (token): "${token.value}" has no prefix, so "${word}" does not name it`);
+                continue;
             }
 
             // Check if this is a structure field that requires a prefix

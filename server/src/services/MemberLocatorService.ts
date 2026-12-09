@@ -276,7 +276,8 @@ export class MemberLocatorService {
      * resolveVariableType for a receiver word that may also be a GROUP or QUEUE label declared
      * with a type argument (`Totals QUEUE(TotalType)` followed by fields of its own), from one
      * declaration walk. Such a structure's fields are the type's AND its own, so reading it as a
-     * variable of the type loses the own ones: it answers with the declaration instead.
+     * variable of the type loses the own ones: it answers with the declaration instead. So does a
+     * FILE's label (#966), with no type argument.
      */
     public async resolveVariableOrTypedStructure(
         varName: string,
@@ -284,7 +285,7 @@ export class MemberLocatorService {
         document: TextDocument,
         scopeLine?: number
     ): Promise<
-        | { structure: { file: string; line: number; base: string } }
+        | { structure: { file: string; line: number; base?: string } }
         | { type: { typeName: string; isClass: boolean; isReference: boolean } }
         | null
     > {
@@ -294,6 +295,10 @@ export class MemberLocatorService {
             return parameter ? { type: parameter } : null;
         }
         const line = found.token.line;
+        // #966: a FILE's label is the FILE itself, whose members are its RECORD and the RECORD's fields.
+        if (found.tokens.some(t => t.line === line && t.type === TokenType.Structure && t.value.toUpperCase() === 'FILE')) {
+            return { structure: { file: found.doc.uri, line } };
+        }
         const isTypedStructure = found.tokens.some(t =>
             t.line === line && t.type === TokenType.Structure && ['GROUP', 'QUEUE'].includes(t.value.toUpperCase()));
         const base = isTypedStructure ? extractParentName(lineText(found.doc, line), ['GROUP', 'QUEUE']) : null;
