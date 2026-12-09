@@ -263,3 +263,85 @@ suite('#955 - a member reached through a field of a prefixed GROUP', () => {
         assert.deepStrictEqual((await ask(40, 'Size')).f12, [20], 'Go to Definition, BOX:Size');
     });
 });
+
+/**
+ * The same shapes through a FILE: `PER:Record.Code` and `PER:Addr.Street` name fields of its
+ * RECORD, and `Pers.Addr.Street` is a field of the FILE that the reference search cannot read
+ * through its receiver. Every line builds on Clarion 10 (10.0.12567) and the Clarion 12 beta
+ * (12.0.14204) with the TOPSPEED driver; `REC:Nope = 1` added is refused by both.
+ */
+const FILES = [
+    '  PROGRAM',                                           // 0
+    '  MAP',                                               // 1
+    '  END',                                               // 2
+    'Thing    CLASS,TYPE',                                 // 3
+    'Street     STRING(20)',                               // 4
+    '         END',                                        // 5
+    'Obj      Thing',                                      // 6
+    "Pers     FILE,DRIVER('TOPSPEED'),PRE(PER),CREATE",    // 7
+    'Record     RECORD',                                   // 8
+    'Code         LONG',                                   // 9
+    'Addr         GROUP',                                  // 10
+    'Street         STRING(20)',                           // 11
+    '             END',                                    // 12
+    '           END',                                      // 13
+    '         END',                                        // 14
+    '  CODE',                                              // 15
+    "  Obj.Street = 'a'",                                  // 16
+    "  Pers.Addr.Street = 'b'",                            // 17
+    "  PER:Addr.Street = 'c'",                             // 18
+    '  PER:Record.Code = 1',                               // 19
+    '  Pers.Record.Code = 2',                              // 20
+    '  Pers.Code = 3',                                     // 21
+];
+
+suite('#955 - fields of a FILE reached through its prefix, and a class member of the same name', () => {
+    let fx: ReferencesFixture;
+    let doc: TextDocument;
+
+    suiteSetup(async () => {
+        setServerInitialized(true);
+        fx = await createReferencesFixture({ 'files.clw': FILES });
+        doc = fx.open('files.clw');
+    });
+    suiteTeardown(async () => {
+        await fx.dispose();
+        setServerInitialized(false);
+    });
+
+    const at = (line: number, word: string) => ({ line, character: FILES[line].lastIndexOf(word) + 1 });
+    const f12At = async (line: number, word: string) =>
+        definitionLocations(await new DefinitionProvider().provideDefinition(doc, at(line, word))).map(l => l.line);
+    const hoverAt = async (line: number, word: string) => {
+        const hover = await new HoverProvider().provideHover(doc, at(line, word));
+        return hover ? hoverLocations(hover).map(l => l.line) : null;
+    };
+    const refsAt = async (line: number, word: string) =>
+        ((await new ReferencesProvider().provideReferences(doc, at(line, word), { includeDeclaration: true })) ?? [])
+            .map(l => `${l.range.start.line}:${l.range.start.character}`).sort(byPlace);
+    const renameAt = async (line: number, word: string) => {
+        const edit = await new RenameProvider().provideRename(doc, at(line, word), 'Renamed');
+        return Object.values(edit?.changes ?? {}).flat()
+            .map(e => `${e.range.start.line}:${e.range.start.character}`).sort(byPlace);
+    };
+
+    // A field access the search cannot read through its receiver (`Pers.Addr`, a FILE's field
+    // without its RECORD) is no use of a class member: Rename would rewrite a FILE's field.
+    test('the class member lists its own uses only, from its declaration and from a use', async () => {
+        for (const line of [4, 16]) {
+            assert.deepStrictEqual(await refsAt(line, 'Street'), ['4:0', '16:6'], `Find All References, line ${line}`);
+            assert.deepStrictEqual(await renameAt(line, 'Street'), ['4:0', '16:6'], `Rename, line ${line}`);
+        }
+    });
+
+    test('PER:Record.Code: Go to Definition and hover name the RECORD field, and every use is listed', async () => {
+        assert.deepStrictEqual(await f12At(19, 'Code'), [9], 'Go to Definition');
+        assert.deepStrictEqual(await hoverAt(19, 'Code'), [9], 'hover');
+        assert.deepStrictEqual(await refsAt(19, 'Code'), ['9:0', '19:13', '20:14', '21:7'], 'Find All References');
+    });
+
+    test('PER:Addr.Street: Go to Definition and hover name the field of the GROUP in the RECORD', async () => {
+        assert.deepStrictEqual(await f12At(18, 'Street'), [11], 'Go to Definition');
+        assert.deepStrictEqual(await hoverAt(18, 'Street'), [11], 'hover');
+    });
+});
