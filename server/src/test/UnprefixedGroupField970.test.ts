@@ -1,0 +1,231 @@
+/**
+ * #970 - a field of a GROUP without PRE, and a class member of the same name.
+ *
+ *     Thing    CLASS,TYPE
+ *     Total      LONG
+ *              END
+ *     Obj      Thing
+ *     Sums     GROUP
+ *     Total      LONG
+ *              END
+ *
+ * A field of a structure without PRE is reached only through its structure (`Sums.Total`,
+ * `Outer.Inner.Total`): a bare `Total` is `Unknown identifier` on Clarion 10 (10.0.12567) and on
+ * the Clarion 12 beta (12.0.14204), for a global GROUP and a local one, with the class beside it
+ * or without. Both files of SOURCES build on both compilers.
+ *
+ * The field is its own symbol: hover, Go to Definition, Find All References and Rename answer for
+ * its declaration from the declaration and from every qualified use, and never for `Thing.Total`,
+ * which keeps its own uses.
+ */
+import * as assert from 'assert';
+import * as path from 'path';
+import { TextDocument } from 'vscode-languageserver-textdocument';
+import { HoverProvider } from '../providers/HoverProvider';
+import { DefinitionProvider } from '../providers/DefinitionProvider';
+import { ReferencesProvider } from '../providers/ReferencesProvider';
+import { RenameProvider } from '../providers/RenameProvider';
+import { setServerInitialized } from '../serverState';
+import { definitionLocations, hoverLocations } from './support/hoverDefinitionAgreement';
+import { createReferencesFixture, ReferencesFixture, Sources } from './support/referencesFixture';
+
+const SOURCES: Sources = {
+    'p.clw': [
+        '  PROGRAM',                       // 0
+        '  MAP',                           // 1
+        '    Proc()',                      // 2
+        "    MODULE('m.clw')",             // 3
+        '      Other()',                   // 4
+        '    END',                         // 5
+        '  END',                           // 6
+        'Thing    CLASS,TYPE',             // 7
+        'Total      LONG',                 // 8  the class member
+        '         END',                    // 9
+        'Obj      Thing',                  // 10
+        'Sums     GROUP',                  // 11
+        'Total      LONG',                 // 12 a field of a global GROUP
+        '         END',                    // 13
+        'Outer    GROUP',                  // 14
+        'Inner      GROUP',                // 15
+        'Total        LONG',               // 16 a field of a GROUP nested in a GROUP
+        '           END',                  // 17
+        '         END',                    // 18
+        'Que      QUEUE',                  // 19
+        'Total      LONG',                 // 20 a field of a QUEUE
+        '         END',                    // 21
+        '  CODE',                          // 22
+        '  Obj.Total = 1',                 // 23
+        '  Sums.Total = 2',                // 24
+        '  Outer.Inner.Total = 3',         // 25
+        '  Que.Total = 4',                 // 26
+        '  Proc()',                        // 27
+        '  Other()',                       // 28
+        'Proc     PROCEDURE',              // 29
+        'Loc      GROUP',                  // 30
+        'Total      LONG',                 // 31 a field of a local GROUP
+        '         END',                    // 32
+        '  CODE',                          // 33
+        '  Loc.Total = 5',                 // 34
+        '  Sums.Total = 6',                // 35
+    ],
+    'm.clw': [
+        "  MEMBER('p.clw')",               // 0
+        '  MAP',                           // 1
+        '  END',                           // 2
+        'Other    PROCEDURE',              // 3
+        '  CODE',                          // 4
+        '  Sums.Total = 7',                // 5
+        '  Obj.Total = 8',                 // 6
+    ],
+};
+
+interface Answers { f12: string[]; hover: string[] | null; refs: string[]; rename: string[] | string }
+
+const where = (uri: string, line: number, character?: number) =>
+    `${path.basename(decodeURIComponent(uri)).toLowerCase()}:${line}${character === undefined ? '' : `:${character}`}`;
+
+const byPlace = (a: string, b: string) => {
+    const [fa, la, ca] = a.split(':');
+    const [fb, lb, cb] = b.split(':');
+    return fa.localeCompare(fb) || parseInt(la, 10) - parseInt(lb, 10) || parseInt(ca ?? '0', 10) - parseInt(cb ?? '0', 10);
+};
+
+/** The four answers with the cursor one character into the last `word` on `line` of `file`, memoised. */
+function useFixture(sources: Sources): (file: string, line: number, word: string) => Promise<Answers> {
+    let fx: ReferencesFixture;
+    const docs = new Map<string, TextDocument>();
+    const memo = new Map<string, Promise<Answers>>();
+
+    suiteSetup(async () => {
+        setServerInitialized(true);
+        fx = await createReferencesFixture(sources, { App: Object.keys(sources) });
+        for (const file of Object.keys(sources)) docs.set(file, fx.open(file));
+    });
+    suiteTeardown(async () => {
+        try {
+            await fx.dispose();
+        } finally {
+            setServerInitialized(false);
+        }
+    });
+
+    return (file: string, line: number, word: string) => {
+        const key = `${file}|${line}|${word}`;
+        let pending = memo.get(key);
+        if (!pending) {
+            pending = (async () => {
+                const doc = docs.get(file)!;
+                const at = sources[file][line].lastIndexOf(word);
+                assert.ok(at >= 0, `no "${word}" on ${file} line ${line}`);
+                const position = { line, character: at + 1 };
+                const def = await new DefinitionProvider().provideDefinition(doc, position);
+                const hover = await new HoverProvider().provideHover(doc, position);
+                const refs = await new ReferencesProvider().provideReferences(doc, position, { includeDeclaration: true });
+                let rename: Answers['rename'];
+                try {
+                    const edit = await new RenameProvider().provideRename(doc, position, 'Renamed');
+                    const edits: string[] = [];
+                    for (const [uri, list] of Object.entries(edit?.changes ?? {})) {
+                        for (const e of list) edits.push(where(uri, e.range.start.line, e.range.start.character));
+                    }
+                    for (const c of (edit?.documentChanges ?? []) as any[]) {
+                        for (const e of c.edits ?? []) edits.push(where(c.textDocument.uri, e.range.start.line, e.range.start.character));
+                    }
+                    rename = edits.sort(byPlace);
+                } catch (e) {
+                    rename = `refused: ${(e as Error).message}`;
+                }
+                return {
+                    f12: definitionLocations(def).map(l => where(l.file, l.line)),
+                    hover: hover ? hoverLocations(hover).map(l => where(l.file, l.line)) : null,
+                    refs: (refs ?? []).map(l => where(l.uri, l.range.start.line, l.range.start.character)).sort(byPlace),
+                    rename,
+                };
+            })();
+            memo.set(key, pending);
+        }
+        return pending;
+    };
+}
+
+suite('#970 - a field of a GROUP without PRE, and a class member of the same name', () => {
+    const ask = useFixture(SOURCES);
+
+    interface Field { what: string; declaration: number; uses: string[]; forms: Array<[string, string, number]> }
+
+    const FIELDS: Field[] = [
+        {
+            what: 'a field of a global GROUP', declaration: 12,
+            uses: ['m.clw:5:7', 'p.clw:12:0', 'p.clw:24:7', 'p.clw:35:7'],
+            forms: [
+                ['Sums.Total in PROGRAM code', 'p.clw', 24],
+                ['Sums.Total in a procedure', 'p.clw', 35],
+                ['Sums.Total in a MEMBER module', 'm.clw', 5],
+            ],
+        },
+        {
+            what: 'a field of a GROUP nested in a GROUP', declaration: 16,
+            uses: ['p.clw:16:0', 'p.clw:25:14'],
+            forms: [['Outer.Inner.Total', 'p.clw', 25]],
+        },
+        {
+            what: 'a field of a QUEUE', declaration: 20,
+            uses: ['p.clw:20:0', 'p.clw:26:6'],
+            forms: [['Que.Total', 'p.clw', 26]],
+        },
+        {
+            what: 'a field of a local GROUP', declaration: 31,
+            uses: ['p.clw:31:0', 'p.clw:34:6'],
+            forms: [['Loc.Total', 'p.clw', 34]],
+        },
+    ];
+
+    for (const f of FIELDS) {
+        const declared = [`p.clw:${f.declaration}`];
+
+        suite(`${f.what}, from its declaration (line ${f.declaration})`, () => {
+            test('Go to Definition goes nowhere', async () => {
+                assert.deepStrictEqual((await ask('p.clw', f.declaration, 'Total')).f12, []);
+            });
+            test('hover shows the card of the field', async () => {
+                assert.deepStrictEqual((await ask('p.clw', f.declaration, 'Total')).hover, declared);
+            });
+            test('Find All References lists every use of the field', async () => {
+                assert.deepStrictEqual((await ask('p.clw', f.declaration, 'Total')).refs, f.uses);
+            });
+            test('Rename rewrites the field at every use, and nothing else', async () => {
+                assert.deepStrictEqual((await ask('p.clw', f.declaration, 'Total')).rename, f.uses);
+            });
+        });
+
+        for (const [form, file, line] of f.forms) {
+            suite(`${f.what}, through ${form} (${file} line ${line})`, () => {
+                test('Go to Definition goes to the field', async () => {
+                    assert.deepStrictEqual((await ask(file, line, 'Total')).f12, declared);
+                });
+                test('hover shows the card of the field', async () => {
+                    assert.deepStrictEqual((await ask(file, line, 'Total')).hover, declared);
+                });
+                test('Find All References lists every use of the field', async () => {
+                    assert.deepStrictEqual((await ask(file, line, 'Total')).refs, f.uses);
+                });
+                test('Rename rewrites the field at every use, and nothing else', async () => {
+                    assert.deepStrictEqual((await ask(file, line, 'Total')).rename, f.uses);
+                });
+            });
+        }
+    }
+
+    suite('the class member keeps its own answers', () => {
+        const uses = ['m.clw:6:6', 'p.clw:8:0', 'p.clw:23:6'];
+        for (const [file, line] of [['p.clw', 8], ['p.clw', 23], ['m.clw', 6]] as Array<[string, number]>) {
+            test(`from ${file} line ${line}`, async () => {
+                const here = await ask(file, line, 'Total');
+                assert.deepStrictEqual(here.hover, ['p.clw:8'], 'hover');
+                assert.deepStrictEqual(here.refs, uses, 'Find All References');
+                assert.deepStrictEqual(here.rename, uses, 'Rename');
+                if (line !== 8) assert.deepStrictEqual(here.f12, ['p.clw:8'], 'Go to Definition');
+            });
+        }
+    });
+});
