@@ -36,7 +36,7 @@ import { CallSiteArgumentClassifier, ClassifierContext } from '../utils/CallSite
 import { StructureDeclarationIndexer } from '../utils/StructureDeclarationIndexer';
 import { serverSettings } from '../serverSettings'; // #559
 import { isAttributeKeyword } from '../utils/AttributeKeywords';
-import { isAttributeInAttributePositionAt, isInAttributePosition, tokenIndexAt } from '../utils/AttributePosition';
+import { isAttributeUseAt, isInAttributePosition, tokenIndexAt } from '../utils/AttributePosition';
 import { FileRelationshipGraph } from '../FileRelationshipGraph';
 import { getLocalMapScope, LocalMapScope } from '../utils/LocalMapScopeHelper';
 import { CrossFileResolver } from '../utils/CrossFileResolver';
@@ -318,7 +318,7 @@ export class ReferencesProvider {
                 tokens = loc.uri === document.uri ? this.tokenCache.getTokens(document) : this.getTokensForUri(loc.uri);
                 tokensOf.set(loc.uri, tokens);
             }
-            return !isAttributeInAttributePositionAt(tokens, loc.range.start.line, loc.range.start.character);
+            return !isAttributeUseAt(tokens, loc.range.start.line, loc.range.start.character);
         });
     }
 

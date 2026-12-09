@@ -1,6 +1,7 @@
 import { TextDocument, Position, Range } from 'vscode-languageserver';
 import { TokenCache } from '../../TokenCache';
-import { isAttributeInAttributePositionAt } from '../../utils/AttributePosition';
+import type { TextDocument as CachedDocument } from 'vscode-languageserver-textdocument';
+import { isAttributeUseAt } from '../../utils/AttributePosition';
 
 /**
  * Utility class for detecting procedure calls and references in code.
@@ -27,8 +28,8 @@ export class ProcedureCallDetector {
         }
         // #960: an attribute where an attribute stands (`,NAME('x')`, `,USE(?a)`) is no call,
         // though a procedure may share its word.
-        const tokens = TokenCache.getInstance().getTokens(document as unknown as Parameters<TokenCache['getTokens']>[0]);
-        if (isAttributeInAttributePositionAt(tokens, wordRange.start.line, wordRange.start.character)) {
+        const tokens = TokenCache.getInstance().getTokens(document as CachedDocument);
+        if (isAttributeUseAt(tokens, wordRange.start.line, wordRange.start.character)) {
             return { isProcedure: false, isStartCall: false, isArgumentReference: false };
         }
 

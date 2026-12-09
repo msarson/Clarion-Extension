@@ -13,7 +13,7 @@ import { Token, TokenType } from '../tokenizer/TokenTypes';
 
 /**
  * True when tokens[i] stands where an attribute stands: right after a comma of its
- * statement, outside any parentheses. The statement is followed back over `|`
+ * statement, outside any parentheses or brackets. The statement is followed back over `|`
  * continuations.
  */
 export function isInAttributePosition(tokens: Token[], i: number): boolean {
@@ -31,9 +31,9 @@ export function isInAttributePosition(tokens: Token[], i: number): boolean {
         }
         if (t.type === TokenType.LineContinuation || t.type === TokenType.Comment) continue;
         if (!previous) previous = t;
-        if (t.value === ')') depth++;
-        else if (t.value === '(') {
-            if (depth === 0) return false; // inside a call's arguments
+        if (t.value === ')' || t.value === ']') depth++;
+        else if (t.value === '(' || t.value === '[') {
+            if (depth === 0) return false; // inside a call's arguments or an index
             depth--;
         }
     }
@@ -70,12 +70,27 @@ export function isAttributeNamedCall(tokens: Token[], i: number): boolean {
  * comma ends where FIRST begins.
  */
 export function tokenIndexAt(tokens: Token[], line: number, character: number): number {
-    const inside = tokens.findIndex(t => t.line === line && character >= t.start && character < t.start + t.value.length);
-    return inside >= 0 ? inside : tokens.findIndex(t => t.line === line && character === t.start + t.value.length);
+    // Tokens run in order of line, then start: find the line's first token by halving.
+    let lo = 0;
+    let hi = tokens.length;
+    while (lo < hi) {
+        const mid = (lo + hi) >>> 1;
+        if (tokens[mid].line < line) lo = mid + 1;
+        else hi = mid;
+    }
+    let endsHere = -1;
+    for (let i = lo; i < tokens.length && tokens[i].line === line; i++) {
+        const t = tokens[i];
+        if (t.start > character) break;
+        const end = t.start + t.value.length;
+        if (character < end) return i;
+        if (character === end && endsHere < 0) endsHere = i;
+    }
+    return endsHere;
 }
 
 /** True when the token covering (line, character) is an Attribute standing in attribute position. */
-export function isAttributeInAttributePositionAt(tokens: Token[], line: number, character: number): boolean {
+export function isAttributeUseAt(tokens: Token[], line: number, character: number): boolean {
     const i = tokenIndexAt(tokens, line, character);
     return i >= 0 && tokens[i].type === TokenType.Attribute && isInAttributePosition(tokens, i);
 }

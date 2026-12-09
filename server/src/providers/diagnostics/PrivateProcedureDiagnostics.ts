@@ -8,6 +8,7 @@ import { moduleTargetMatchesFile } from '../../utils/ClarionSourceNaming';
 import { pathToCanonicalUri } from '../../utils/UriUtils';
 import * as nodePath from 'path';
 import { resolveMemberHeaderTokenForUri } from '../../utils/MemberHeaderResolver';
+import { isAttributeNamedCall } from '../../utils/AttributePosition';
 
 /**
  * Every prototype of one name in one MAP, as seen from the file being validated.
@@ -76,7 +77,8 @@ export async function validatePrivateProcedureCalls(
     const diagnostics: Diagnostic[] = [];
     for (let i = 0; i < tokens.length; i++) {
         const t = tokens[i];
-        if (t.type !== TokenType.Function && t.type !== TokenType.Variable) continue;
+        // #960: a procedure named First, Name or Type has its calls tokenized as Attribute.
+        if (t.type !== TokenType.Function && t.type !== TokenType.Variable && t.type !== TokenType.Attribute) continue;
 
         const name = t.value.toUpperCase();
         const proto = scopes.find(s => s.prototypes.has(name) && (!s.lines || (t.line >= s.lines.start && t.line <= s.lines.end)))
@@ -192,6 +194,7 @@ function collectMapScopes(fileTokens: Token[], fileLines: string[], inCurrentFil
 function isCall(tokens: Token[], i: number): boolean {
     const t = tokens[i];
     if (t.type === TokenType.Function) return true;
+    if (t.type === TokenType.Attribute) return isAttributeNamedCall(tokens, i); // #960
     if (t.type !== TokenType.Variable) return false;
 
     const prev = tokens[i - 1];
