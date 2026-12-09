@@ -79,7 +79,7 @@ const SOURCES: Sources = {
     ],
 };
 
-interface Answers { f12: string[]; hover: string[] | null; refs: string[]; rename: string[] | string }
+interface Answers { f12: string[]; hover: string[] | null; card: string; refs: string[]; rename: string[] | string }
 
 const where = (uri: string, line: number, character?: number) =>
     `${path.basename(decodeURIComponent(uri)).toLowerCase()}:${line}${character === undefined ? '' : `:${character}`}`;
@@ -138,6 +138,7 @@ function useFixture(sources: Sources): (file: string, line: number, word: string
                 return {
                     f12: definitionLocations(def).map(l => where(l.file, l.line)),
                     hover: hover ? hoverLocations(hover).map(l => where(l.file, l.line)) : null,
+                    card: hover ? JSON.stringify(hover.contents) : '',
                     refs: (refs ?? []).map(l => where(l.uri, l.range.start.line, l.range.start.character)).sort(byPlace),
                     rename,
                 };
@@ -227,5 +228,113 @@ suite('#970 - a field of a GROUP without PRE, and a class member of the same nam
                 if (line !== 8) assert.deepStrictEqual(here.f12, ['p.clw:8'], 'Go to Definition');
             });
         }
+    });
+});
+
+/**
+ * Shapes around the field's own declaration. Every line builds on Clarion 10 (10.0.12567) and the
+ * Clarion 12 beta (12.0.14204). A bare `Total` names the global here: `Total LIKE(Total)` types
+ * the field of `Sums` from it. `Sums2 LIKE(Sums)` is a copy with fields of its own.
+ */
+const SHAPES: Sources = {
+    'q.clw': [
+        '  PROGRAM',                                   // 0
+        "  PRAGMA('link(ClaTPS.lib)')",                // 1
+        '  MAP',                                       // 2
+        '    Proc()',                                  // 3
+        '  END',                                       // 4
+        'Thing    CLASS,TYPE',                         // 5
+        'Total      LONG',                             // 6  the class member
+        'Totals     GROUP',                            // 7  a GROUP in a CLASS body
+        'Total        LONG',                           // 8
+        '           END',                              // 9
+        '         END',                                // 10
+        'Obj      Thing',                              // 11
+        'Total    LONG',                               // 12 a global
+        'Sums     GROUP',                              // 13
+        'Total      LIKE(Total)',                      // 14 a field typed from the global
+        '         END',                                // 15
+        'Sums2    LIKE(Sums)',                         // 16
+        'Pg       GROUP,PRE(PG)',                      // 17
+        'Total      LONG',                             // 18 a field of a PRE'd GROUP
+        '         END',                                // 19
+        "Fil      FILE,DRIVER('TOPSPEED'),PRE(FI),CREATE", // 20
+        'Record     RECORD',                           // 21
+        'Total        LONG',                           // 22 a field of a FILE's record
+        '           END',                              // 23
+        '         END',                                // 24
+        '  CODE',                                      // 25
+        '  Obj.Total = 1',                             // 26
+        '  Obj.Totals.Total = 2',                      // 27
+        '  Total = 3',                                 // 28
+        '  Sums.Total = 4',                            // 29
+        '  Sums2.Total = 5',                           // 30
+        '  PG:Total = 6',                              // 31
+        '  Pg.Total = 7',                              // 32
+        '  FI:Total = 8',                              // 33
+        '  Fil.Total = 9',                             // 34
+        '  Fil.Record.Total = 10',                     // 35
+        '  Proc()',                                    // 36
+        'Proc     PROCEDURE',                          // 37
+        "Win      WINDOW('t'),AT(,,100,50)",           // 38
+        "Total      STRING('x'),AT(1,1)",              // 39 a window control's label
+        '         END',                                // 40
+        '  CODE',                                      // 41
+        '  OPEN(Win)',                                 // 42
+        '  CLOSE(Win)',                                // 43
+    ],
+};
+
+suite('#970 - shapes around a field\'s own declaration', () => {
+    const ask = useFixture(SHAPES);
+
+    test('the name inside LIKE(...) on a field\'s line is the global it names, not the field', async () => {
+        const here = await ask('q.clw', 14, 'Total');
+        assert.deepStrictEqual(here.f12, ['q.clw:12'], 'Go to Definition');
+        assert.deepStrictEqual(here.hover, ['q.clw:12'], 'hover');
+        assert.ok(!here.card.includes('Sums.Total'), `hover card: ${here.card}`);
+    });
+
+    test('the field typed by LIKE(...) is its own symbol, and the copy LIKE(Sums) is not it', async () => {
+        const uses = ['q.clw:14:0', 'q.clw:29:7'];
+        for (const line of [14, 29]) {
+            const here = await ask('q.clw', line, line === 14 ? 'Total ' : 'Total');
+            assert.deepStrictEqual(here.refs, uses, `Find All References, line ${line}`);
+            assert.deepStrictEqual(here.rename, uses, `Rename, line ${line}`);
+        }
+        assert.deepStrictEqual((await ask('q.clw', 14, 'Total ')).f12, [], 'Go to Definition on the declaration');
+        assert.deepStrictEqual((await ask('q.clw', 14, 'Total ')).hover, ['q.clw:14'], 'hover on the declaration');
+    });
+
+    interface Field { what: string; declaration: number; uses: string[]; forms: number[] }
+    const FIELDS: Field[] = [
+        { what: 'a field of a PRE\'d GROUP', declaration: 18, uses: ['q.clw:18:0', 'q.clw:31:5', 'q.clw:32:5'], forms: [31, 32] },
+        { what: 'a field of a FILE\'s record', declaration: 22, uses: ['q.clw:22:0', 'q.clw:33:5', 'q.clw:34:6', 'q.clw:35:13'], forms: [33, 34, 35] },
+    ];
+    for (const f of FIELDS) {
+        test(`${f.what}, beside the class member, from its declaration and every use`, async () => {
+            const declared = [`q.clw:${f.declaration}`];
+            for (const line of [f.declaration, ...f.forms]) {
+                const here = await ask('q.clw', line, 'Total');
+                assert.deepStrictEqual(here.f12, line === f.declaration ? [] : declared, `Go to Definition, line ${line}`);
+                assert.deepStrictEqual(here.hover, declared, `hover, line ${line}`);
+                assert.deepStrictEqual(here.refs, f.uses, `Find All References, line ${line}`);
+                assert.deepStrictEqual(here.rename, f.uses, `Rename, line ${line}`);
+            }
+        });
+    }
+
+    test('the class member keeps its own uses', async () => {
+        for (const line of [6, 26]) {
+            const here = await ask('q.clw', line, 'Total');
+            assert.deepStrictEqual(here.refs, ['q.clw:6:0', 'q.clw:26:6'], `Find All References, line ${line}`);
+            assert.deepStrictEqual(here.hover, ['q.clw:6'], `hover, line ${line}`);
+        }
+    });
+
+    test('a window control\'s label is not taken for a field of its WINDOW', async () => {
+        const here = await ask('q.clw', 39, 'Total');
+        assert.ok(!here.card.includes('Win.Total'), `hover card: ${here.card}`);
+        assert.ok(!here.refs.includes('q.clw:29:7'), `Find All References: ${here.refs.join(' ')}`);
     });
 });
