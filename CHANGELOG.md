@@ -64,6 +64,10 @@ All notable changes to the Clarion Extension are documented here.
 - **The VIEW field check skips an INCLUDE that does not compile in an open, edited program file too.** Just after an edit in the open program file, a FILE declared in an INCLUDE inside an OMIT or COMPILE block that is left out could again be used to judge a VIEW's fields. [#945](https://github.com/msarson/Clarion-Extension/issues/945)
 - **The discarded return value warning appears at once in a module outside the solution, and with no solution loaded.** A call to a procedure of the program's MAP was warned there only after the file's first edit. A call to a procedure declared in a file that is included both inside a MAP and outside it is now warned too, and directive lines such as `SECTION` in a file a MAP includes are no longer recorded as procedures. When the check reaches its limit of files to read, an information line at the top of the file says so. [#944](https://github.com/msarson/Clarion-Extension/issues/944)
 
+#### Syntax
+
+- **A blank line after a `|` continuation ends the statement.** As the compiler has it, a line that is empty or holds only spaces or tabs after a continuation ends the statement, and the next line starts a new one; a line holding only the `|` still carries the statement on. A `MODULE` or a parenthesis on the far side of such a line was read as part of the statement before it. [#954](https://github.com/msarson/Clarion-Extension/issues/954)
+
 #### Editing
 
 - **Introduce EQUATE sees a `|` continuation that is followed by a comment.** On a continuation line of a data declaration, the EQUATE went between the declaration's lines instead of before its first line when the line above ended `| ! note`. [#905](https://github.com/msarson/Clarion-Extension/issues/905)

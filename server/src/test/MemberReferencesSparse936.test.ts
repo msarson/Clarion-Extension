@@ -208,7 +208,7 @@ suite('#936 - a member search reads a closed module sparsely: the answer is the 
                 '  CODE',                                      // 5
                 '  x# = 1',                                    // 6
                 '  x# = CHOOSE(x# = 1, |',                     // 7
-                '',                                            // 8  a blank line does not end the statement
+                '      |',                                     // 8  a line holding only `|` carries it on (#954: a blank line would end it)
                 '    SELF.Hits, 0)',                           // 9  the hit
                 '  y# = 2',                                    // 10
             ),

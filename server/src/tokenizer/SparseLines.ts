@@ -97,9 +97,13 @@ export function planSparseLines(lines: string[], name: string): SparsePlan {
         const line = ClarionTokenizer.blankDirectiveTerminators(raw, openTerminators);
         const directive = DIRECTIVE.test(raw);
         if (directive) ClarionTokenizer.collectDirectiveTerminators(raw, openTerminators);
-        // A blank line does not end a continued statement. One that is blank only once a
-        // terminator is taken off it lies in a block, whose lines are all read.
-        if (line.trim() === '') continue;
+        // A blank line ends a continued statement, as it does in the tokenizer (#954). One that
+        // is blank only once a terminator is taken off it ends nothing, and lies in a block,
+        // whose lines are all read.
+        if (line.trim() === '') {
+            if (ClarionTokenizer.isBlankLine(raw)) previousLineContinues = false;
+            continue;
+        }
         if (!previousLineContinues) {
             closeStatement(false);
             first = i;

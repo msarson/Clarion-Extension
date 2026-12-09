@@ -243,6 +243,16 @@ export class ClarionTokenizer {
         return last === '|';
     }
 
+    /**
+     * #954 — a line of nothing but spaces or tabs. After a `|` continuation it ends the
+     * statement (compiled on Clarion 10 and 12); a line holding only the `|` carries it on.
+     * Tested on the raw line: one that is blank only once an OMIT/COMPILE terminator is taken
+     * off it ends nothing.
+     */
+    static isBlankLine(line: string): boolean {
+        return line.trim() === '';
+    }
+
     static blankDirectiveTerminators(line: string, open: string[]): string {
         if (open.length === 0) return line;
         const withoutStrings = line.replace(/'([^']|'')*'/g, m => ' '.repeat(m.length));
@@ -421,7 +431,11 @@ export class ClarionTokenizer {
             if (keep !== undefined && keep[lineNumber] === 0) continue;
             const line = ClarionTokenizer.blankDirectiveTerminators(lines[lineNumber], openTerminators);
             ClarionTokenizer.collectDirectiveTerminators(lines[lineNumber], openTerminators);
-            if (line.trim() === "") continue; // ✅ Skip blank lines
+            if (line.trim() === "") {
+                // #954: a blank line ends a continued statement (and the groups it left open).
+                if (ClarionTokenizer.isBlankLine(lines[lineNumber])) previousLineContinues = false;
+                continue;
+            }
             const continuesStatement = previousLineContinues;
             previousLineContinues = ClarionTokenizer.endsWithContinuation(line);
             // #821: '(' and '<' groups left open by the earlier lines of this statement.
