@@ -232,6 +232,22 @@ suite('SymbolFinderService #374 — built-in gate before the cross-file tiers', 
         assert.ok(await tiersEntered(['  Grp.Display = 1'], 'Display') > 0);
     });
 
+    // A member is a method statement only when it is the whole statement: a GROUP field named
+    // like a built-in that needs no arguments, read at the end of a line, is data.
+    for (const [line, word] of [
+        ['  x = Grp.Today', 'Today'],
+        ['  RETURN Rec.Clock', 'Clock'],
+        ['  IF Grp.Today THEN', 'Today'],
+    ] as Array<[string, string]>) {
+        test(`#963 re-review: \`${line.trim()}\` reads a field and looks for its declaration`, async () => {
+            assert.ok(await tiersEntered([line], word) > 0);
+        });
+    }
+
+    test('#963 re-review: a labelled method statement (`Lbl Win.Display`) keeps the early exit', async () => {
+        assert.strictEqual(await tiersEntered(['Lbl Win.Display'], 'Display'), 0);
+    });
+
     test('#963 review: a built-in call that opens a continuation line at column 0 still skips the tiers', async () => {
         assert.strictEqual(await tiersEntered(['  x = |', 'CLIP(x)'], 'CLIP'), 0);
     });
