@@ -1470,9 +1470,6 @@ export class HoverRouter {
     }
 
     /**
-     * Handle built-in functions
-     */
-    /**
      * #967 — whether the call of `word` at the cursor means the built-in by its argument count:
      * the built-in takes that many arguments and no prototype of the program's procedure does.
      * Only a built-in name written as a call that the built-in can take is looked up further.
@@ -1481,6 +1478,9 @@ export class HoverRouter {
         return this.procedureResolver.userPrototypes.builtinByArgumentCount(word, line, wordRange.start.character, document);
     }
 
+    /**
+     * Handle built-in functions
+     */
     private async handleBuiltin(
         word: string,
         line: string,

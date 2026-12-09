@@ -11,15 +11,21 @@ import { CrossFileResolver } from './CrossFileResolver';
 import { resolveMemberHeaderTokenForUri } from './MemberHeaderResolver';
 import { getLocalMapScope } from './LocalMapScopeHelper';
 import { readSourceText } from './SourceText';
-import { pathToCanonicalUri } from './UriUtils';
+import { pathToCanonicalUri, toFsPath } from './UriUtils';
+import { StructureDeclarationIndexer } from './StructureDeclarationIndexer';
 import { BuiltinFunctionService } from './BuiltinFunctionService';
 import { builtinArities, acceptsArgCount, builtinFitsInstead, callArgumentCount } from './BuiltinArity';
 
+/** How many MEMBER modules' parent paths are remembered; the oldest goes first (#963). */
+const MEMBER_PARENTS_KEPT = 64;
+/**
+ * A MEMBER module's parent path, by the module's uri, for the version it was read at (#963).
+ * Module-level, so hover, Go to Definition, Go to Implementation, call hierarchy and signature
+ * help share one memo whichever instance asks.
+ */
+const memberParents = new Map<string, { version: number; path: string }>();
+
 export class UserPrototypes {
-    /** How many MEMBER modules' parent paths are remembered; the oldest goes first (#963). */
-    private static readonly MEMBER_PARENTS_KEPT = 64;
-    /** A MEMBER module's parent path, by the module's uri, for the version it was read at (#963). */
-    private memberParents = new Map<string, { version: number; path: string }>();
     private tokenCache = TokenCache.getInstance();
 
     constructor(private mapResolver: MapProcedureResolver, private crossFileResolver: CrossFileResolver) {}
@@ -30,18 +36,18 @@ export class UserPrototypes {
      * come from TokenCache, which tokenizes it once per change (#963).
      */
     async memberParentDocument(document: TextDocument): Promise<{ doc: TextDocument; tokens: Token[] } | null> {
-        const remembered = this.memberParents.get(document.uri);
+        const remembered = memberParents.get(document.uri);
         let parentPath = remembered?.version === document.version ? remembered.path : null;
         if (!parentPath) {
             const memberToken = resolveMemberHeaderTokenForUri(this.tokenCache.getTokens(document), document.uri);
             if (!memberToken?.referencedFile) return null;
             parentPath = await this.crossFileResolver.resolveFile(memberToken.referencedFile, document.uri);
             if (!parentPath) return null;
-            this.memberParents.delete(document.uri);
-            if (this.memberParents.size >= UserPrototypes.MEMBER_PARENTS_KEPT) {
-                this.memberParents.delete(this.memberParents.keys().next().value!);
+            memberParents.delete(document.uri);
+            if (memberParents.size >= MEMBER_PARENTS_KEPT) {
+                memberParents.delete(memberParents.keys().next().value!);
             }
-            this.memberParents.set(document.uri, { version: document.version, path: parentPath });
+            memberParents.set(document.uri, { version: document.version, path: parentPath });
         }
         try {
             const parentUri = pathToCanonicalUri(parentPath);
@@ -54,10 +60,11 @@ export class UserPrototypes {
     }
 
     /**
-     * The prototypes of procedure `word` a call in `document` reaches: this file's MAP, the
-     * MEMBER parent's, else a MAP's INCLUDE. Empty when the program declares no such procedure.
+     * The prototypes of procedure `word` a call in `document` reaches: this file's MAP (with its
+     * INCLUDEs), the MEMBER parent's, else a MAP's INCLUDE found by the include walk. Empty when
+     * the program declares no such procedure. `walkIncludes` false skips that last walk.
      */
-    async prototypesFor(word: string, document: TextDocument): Promise<string[]> {
+    async prototypesFor(word: string, document: TextDocument, walkIncludes = true): Promise<string[]> {
         const tokens = this.tokenCache.getTokens(document);
         const sources: Array<{ doc: TextDocument; tokens: Token[] }> = [{ doc: document, tokens }];
         const parent = await this.memberParentDocument(document);
@@ -70,9 +77,12 @@ export class UserPrototypes {
         };
         for (const source of sources) {
             const decl = this.mapResolver.findMapDeclaration(word, source.tokens, source.doc, undefined, containing);
-            if (decl) collect(source.doc, source.tokens, decl.range.start.line);
+            if (!decl) continue;
+            // A prototype in a file the MAP INCLUDEs is read from that file.
+            const declSource = decl.uri === source.doc.uri ? source : this.documentAt(decl.uri);
+            if (declSource) collect(declSource.doc, declSource.tokens, decl.range.start.line);
         }
-        if (prototypes.length === 0) {
+        if (prototypes.length === 0 && walkIncludes) {
             const hit = await this.mapResolver.findDeclarationInMapIncludes(word, document, tokens, true);
             if (hit) collect(hit.doc, hit.tokens, hit.declLine);
         }
@@ -87,9 +97,27 @@ export class UserPrototypes {
      */
     async builtinByArgumentCount(word: string, line: string, character: number, document: TextDocument): Promise<boolean> {
         if (!BuiltinFunctionService.getInstance().isBuiltin(word)) return false;
+        // A member call (`SELF.Open(W)`, `Obj.Clip(T)`, `PRE:Clip(T)`) is the member: neither the
+        // built-in nor the program's procedure.
+        const before = line.slice(0, character);
+        if (before.endsWith(':') || before.trimEnd().endsWith('.')) return false;
         const count = callArgumentCount(word, line, character);
         if (count === null || !builtinArities(word).some(a => acceptsArgCount(a, count))) return false;
-        const prototypes = await this.prototypesFor(word, document);
+        // #837/#649: a built-in call must not start the MAP include walk to prove a certain miss.
+        // The walk runs only when the procedure index knows a procedure of this name.
+        const indexed = StructureDeclarationIndexer.getInstance().findProcedure(word).length > 0;
+        const prototypes = await this.prototypesFor(word, document, indexed);
         return prototypes.length > 0 && builtinFitsInstead(word, count, prototypes);
+    }
+
+    /** The document and tokens of a file a MAP INCLUDEs, or null when it cannot be read. */
+    private documentAt(uri: string): { doc: TextDocument; tokens: Token[] } | null {
+        try {
+            const doc = this.tokenCache.closedFileDocumentFor(uri)
+                ?? this.tokenCache.closedFileDocument(uri, readSourceText(toFsPath(uri)));
+            return { doc, tokens: this.tokenCache.getTokens(doc) };
+        } catch {
+            return null;
+        }
     }
 }

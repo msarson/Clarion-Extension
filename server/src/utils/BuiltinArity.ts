@@ -36,7 +36,7 @@ export function prototypeArity(declText: string): Arity {
 export const acceptsArgCount = (arity: Arity, count: number): boolean =>
     count >= arity.minArgs && count <= arity.maxArgs;
 
-/** The argument counts of each of the built-in's signatures; `[x]` and `<x>` are optional. */
+/** The argument counts of each of the built-in's signatures; `[x]` and `<x>` are optional, `x...` repeats. */
 export function builtinArities(word: string): Arity[] {
     return BuiltinFunctionService.getInstance().getSignatures(word).map(sig => {
         const label = sig.label;
@@ -47,10 +47,12 @@ export function builtinArities(word: string): Arity[] {
         if (inner.trim() === '') return { minArgs: 0, maxArgs: 0 };
         // Split at the commas outside parentheses; a piece is optional when it opens inside
         // brackets or starts with one (`[step]`, `x [,caption]`, `<LONG n>`).
+        // A piece written with `...` (`[value...]`, `[,fileLabel2, ...]`) repeats: no upper bound.
         let depth = 0, optionalDepth = 0, min = 0, max = 0;
         let piece = '', pieceOptional = false;
         const finish = () => {
-            if (piece.replace(/[\[\]<>]/g, '').trim() !== '') {
+            if (piece.includes('...')) max = Infinity;
+            if (piece.replace(/[\[\]<>]|\.\.\./g, '').trim() !== '') {
                 max++;
                 if (!pieceOptional && !/^\s*[\[<]/.test(piece)) min++;
             }
