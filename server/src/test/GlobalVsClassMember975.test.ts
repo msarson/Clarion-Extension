@@ -397,7 +397,7 @@ const BODIES: Sources = {
         "Ext      CLASS,TYPE,MODULE('ext.clw'),LINK('ext.clw')", // 6
         'Rate       LONG',                                       // 7  in a class with MODULE and LINK
         '         END',                                          // 8
-        'Box      CLASS',                                        // 9
+        'Crate    CLASS',                                        // 9
         'Dims       GROUP',                                      // 10 a GROUP in a class body
         'Wide         LONG',                                     // 11 its field
         '           END',                                        // 12
@@ -412,7 +412,7 @@ const BODIES: Sources = {
         '  Amount = 2',                                          // 21
         '  ExtObj.Rate = 3',                                     // 22
         '  Rate = 4',                                            // 23
-        '  Box.Dims.Wide = 5',                                   // 24
+        '  Crate.Dims.Wide = 5',                                 // 24
         '  Wide = 6',                                            // 25
         '  Dims = 7',                                            // 26
     ],
@@ -430,8 +430,8 @@ suite('#975 - a class closed by a period, a class with MODULE and LINK, a GROUP 
     const PAIRS: Array<[string, string, number, number, number, string[], string[]]> = [
         ['a class closed by a period', 'Amount', 4, 14, 21, ['p.clw:4:0', 'p.clw:20:6'], ['p.clw:14:0', 'p.clw:21:2']],
         ['a class with MODULE and LINK', 'Rate', 7, 15, 23, ['p.clw:7:0', 'p.clw:22:9'], ['p.clw:15:0', 'p.clw:23:2']],
-        ['a GROUP in a class body', 'Dims', 10, 17, 26, ['p.clw:10:0', 'p.clw:24:6'], ['p.clw:17:0', 'p.clw:26:2']],
-        ['a field of a GROUP in a class body', 'Wide', 11, 16, 25, ['p.clw:11:0', 'p.clw:24:11'], ['p.clw:16:0', 'p.clw:25:2']],
+        ['a GROUP in a class body', 'Dims', 10, 17, 26, ['p.clw:10:0', 'p.clw:24:8'], ['p.clw:17:0', 'p.clw:26:2']],
+        ['a field of a GROUP in a class body', 'Wide', 11, 16, 25, ['p.clw:11:0', 'p.clw:24:13'], ['p.clw:16:0', 'p.clw:25:2']],
     ];
     for (const [what, word, member, global, use, memberUses, globalUses] of PAIRS) {
         test(`${what}: a bare ${word} is the global`, async () => {
