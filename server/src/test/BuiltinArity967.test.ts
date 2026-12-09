@@ -21,6 +21,13 @@ import { CallHierarchyProvider } from '../providers/CallHierarchyProvider';
 import { setServerInitialized } from '../serverState';
 import { definitionLocations, hoverLocations } from './support/hoverDefinitionAgreement';
 import { createReferencesFixture, ReferencesFixture, Sources } from './support/referencesFixture';
+import { acceptsArgCount, builtinArities, callArgumentCount } from '../utils/BuiltinArity';
+import { UserPrototypes } from '../utils/UserPrototypes';
+import { MapProcedureResolver } from '../utils/MapProcedureResolver';
+import { CrossFileResolver } from '../utils/CrossFileResolver';
+import { TokenCache } from '../TokenCache';
+
+const userPrototypesFor = () => new UserPrototypes(new MapProcedureResolver(), new CrossFileResolver(TokenCache.getInstance()));
 
 const MODULES: Sources = {
     'main.clw': [
@@ -154,3 +161,164 @@ for (const withSolution of [false, true]) {
         });
     });
 }
+
+/** #967 review: a member call (`SELF.Open()`, `Obj.Clip(T)`) is the method, never the built-in or the user procedure. */
+const MEMBERS: Sources = {
+    'main.clw': [
+        '  PROGRAM',                                            // 0
+        '  MAP',                                                // 1
+        "    MODULE('ext.clw')",                                // 2  declared, implemented elsewhere
+        'Clip PROCEDURE(STRING pText, LONG pWidth),STRING',     // 3
+        'Open PROCEDURE(LONG pA, LONG pB, LONG pC)',            // 4
+        '    END',                                              // 5
+        "    MODULE('modC.clw')",                               // 6
+        'CallerC PROCEDURE()',                                  // 7
+        '    END',                                              // 8
+        '  END',                                                // 9
+        'Win      CLASS,TYPE',                                  // 10
+        'Open       PROCEDURE(<LONG pW>),BYTE,PROC',            // 11
+        'Clip       PROCEDURE(STRING s),STRING',                // 12
+        'Run        PROCEDURE()',                               // 13
+        '         END',                                         // 14
+        'Obj      Win',                                         // 15
+        '  CODE',                                               // 16
+        '  CallerC()',                                          // 17
+    ],
+    'modC.clw': [
+        "  MEMBER('main.clw')",                                 // 0
+        'Win.Open PROCEDURE(<LONG pW>)',                        // 1
+        '  CODE',                                               // 2
+        '  RETURN 1',                                           // 3
+        'Win.Clip PROCEDURE(STRING s)',                         // 4
+        '  CODE',                                               // 5
+        '  RETURN s',                                           // 6
+        'Win.Run PROCEDURE()',                                  // 7
+        'T        STRING(20)',                                  // 8
+        '  CODE',                                               // 9
+        '  SELF.Open()',                                        // 10
+        '  SELF.Open(1)',                                       // 11
+        '  T = SELF.Clip(T)',                                   // 12
+        'CallerC PROCEDURE',                                    // 13
+        'T        STRING(20)',                                  // 14
+        '  CODE',                                               // 15
+        '  T = Obj.Clip(T)',                                    // 16
+        '  Obj.Open(1)',                                        // 17
+    ],
+};
+
+for (const withSolution of [false, true]) {
+    const label = withSolution ? 'with a solution' : 'without a solution';
+
+    suite(`#967 a member call named like a built-in is the method, ${label}`, () => {
+        let fx: ReferencesFixture;
+        suiteSetup(async () => {
+            setServerInitialized(true);
+            fx = await createReferencesFixture(MEMBERS, withSolution ? { App: Object.keys(MEMBERS) } : undefined);
+        });
+        suiteTeardown(async () => { await fx.dispose(); setServerInitialized(false); });
+
+        const pos = (line: number, word: string) => {
+            const text = MEMBERS['modC.clw'][line];
+            const col = text.indexOf(`.${word}`) + 1;
+            assert.ok(col > 0, `no .${word} on line ${line}`);
+            return { line, character: col + 1 };
+        };
+        const show = (l: { file: string; line: number }) => `${path.basename(l.file).toLowerCase()}:${l.line}`;
+
+        for (const [what, line, word, decl, body] of [
+            ['SELF.Open()', 10, 'Open', 'main.clw:11', 'modc.clw:1'],
+            ['SELF.Open(1)', 11, 'Open', 'main.clw:11', 'modc.clw:1'],
+            ['SELF.Clip(T)', 12, 'Clip', 'main.clw:12', 'modc.clw:4'],
+            ['Obj.Clip(T)', 16, 'Clip', 'main.clw:12', 'modc.clw:4'],
+            ['Obj.Open(1)', 17, 'Open', 'main.clw:11', 'modc.clw:1'],
+        ] as Array<[string, number, string, string, string]>) {
+            test(`hover on ${what} is the method's card`, async () => {
+                const h = await new HoverProvider().provideHover(fx.open('modC.clw'), pos(line, word));
+                const text = hoverText(h);
+                assert.ok(!/Built-in/.test(text), text);
+                const locations = h ? hoverLocations(h).map(show) : [];
+                assert.ok(locations.includes(decl) || locations.includes(body), `${JSON.stringify(locations)}\n${text}`);
+            });
+            test(`Go to Definition on ${what} opens the method's declaration`, async () => {
+                const got = definitionLocations(await new DefinitionProvider().provideDefinition(fx.open('modC.clw'), pos(line, word))).map(show);
+                assert.deepStrictEqual(got, [decl]);
+            });
+            test(`Go to Implementation on ${what} opens the method's body`, async () => {
+                const got = definitionLocations(await new ImplementationProvider().provideImplementation(fx.open('modC.clw'), pos(line, word))).map(show);
+                assert.deepStrictEqual(got, [body]);
+            });
+        }
+
+        test('signature help on Obj.Clip( lists neither the user procedure nor the built-in', async () => {
+            const text = MEMBERS['modC.clw'][16];
+            const help = await new SignatureHelpProvider().provideSignatureHelp(fx.open('modC.clw'), { line: 16, character: text.indexOf('Clip(') + 5 });
+            const labels = (help?.signatures ?? []).map(s => s.label);
+            assert.ok(!labels.some(l => /pText|STRING string/i.test(l)), JSON.stringify(labels));
+        });
+
+        test('outgoing calls of CallerC name the methods, not the user procedures', async () => {
+            const ch = new CallHierarchyProvider();
+            const [item] = (await ch.prepare(fx.open('modC.clw'), { line: 13, character: 2 })) ?? [];
+            assert.ok(item, 'CallerC is an item');
+            const out = (await ch.outgoingCalls(item))
+                .map(o => `${path.basename(decodeURIComponent(o.to.uri)).toLowerCase()}:${o.to.range.start.line} from ${o.fromRanges.map(r => r.start.line).sort().join(',')}`)
+                .sort();
+            assert.ok(!out.some(o => /^main\.clw:[34] /.test(o)), JSON.stringify(out));
+        });
+    });
+}
+
+/** #967 review: what the argument count rests on. */
+suite('#967 argument counts and the program prototypes they are compared with', () => {
+    test('a variadic built-in takes any number past its fixed arguments (CHOOSE with 6)', () => {
+        assert.ok(builtinArities('CHOOSE').some(a => acceptsArgCount(a, 6)), JSON.stringify(builtinArities('CHOOSE')));
+    });
+    test('an omitted argument still counts (`F(a,,c)` has 3)', () => {
+        assert.strictEqual(callArgumentCount('F', '  X = F(a,,c)', 6), 3);
+    });
+    test("a comma inside a string is not a separator (`F('a,b', c)` has 2)", () => {
+        assert.strictEqual(callArgumentCount('F', "  X = F('a,b', c)", 6), 2);
+    });
+
+    for (const withSolution of [false, true]) {
+        const label = withSolution ? 'with a solution' : 'without a solution';
+        test(`prototypesFor finds a prototype in the MEMBER parent's MAP, ${label}`, async () => {
+            const fx = await createReferencesFixture(MODULES, withSolution ? { App: Object.keys(MODULES) } : undefined);
+            try {
+                const protos = await userPrototypesFor().prototypesFor('Clip', fx.open('modB.clw'));
+                assert.ok(protos.some(p => /pText/.test(p)), JSON.stringify(protos));
+            } finally { await fx.dispose(); }
+        });
+    }
+
+    test('prototypesFor finds a prototype through a MAP INCLUDE', async () => {
+        const sources: Sources = {
+            'protos.inc': ["  MODULE('modI.clw')", 'Clip PROCEDURE(STRING pText, LONG pWidth),STRING', '  END'],
+            'modI.clw': [
+                '  MEMBER()',
+                '  MAP',
+                "    INCLUDE('protos.inc')",
+                '  END',
+                'Clip PROCEDURE(STRING pText, LONG pWidth)',
+                '  CODE',
+                "  RETURN 'x'",
+            ],
+        };
+        const fx = await createReferencesFixture(sources);
+        try {
+            const protos = await userPrototypesFor().prototypesFor('Clip', fx.open('modI.clw'));
+            assert.ok(protos.some(p => /pText/.test(p)), JSON.stringify(protos));
+        } finally { await fx.dispose(); }
+    });
+
+    test('a member call is never the built-in by its argument count (`Obj.Clip(T)`, `PRE:Clip(T)`)', async () => {
+        const fx = await createReferencesFixture(MODULES);
+        try {
+            const doc = fx.open('modB.clw');
+            const up = userPrototypesFor();
+            assert.strictEqual(await up.builtinByArgumentCount('Clip', '  T = CLIP(T)', 6, doc), true, 'the control case');
+            assert.strictEqual(await up.builtinByArgumentCount('Clip', '  T = Obj.Clip(T)', 10, doc), false);
+            assert.strictEqual(await up.builtinByArgumentCount('Clip', '  T = PRE:Clip(T)', 10, doc), false);
+        } finally { await fx.dispose(); }
+    });
+});

@@ -70,6 +70,37 @@ suite('#967 guards: a built-in call, a whole-statement built-in and a declared n
         });
     }
 
+    test('a built-in call continued after its name (`T = CLIP |` then `(T)`) is not flagged', () => {
+        assert.deepStrictEqual(flagged(run(procedure([], ['  T = CLIP |', '      (T)']))), []);
+    });
+
+    test('a whole-statement built-in after `;` (`OF 1 ; YIELD`) is not flagged', () => {
+        assert.deepStrictEqual(flagged(run(procedure([], ['  CASE X', '  OF 1 ; YIELD', '  END']))), []);
+    });
+
+    test('a parameter named like a built-in (`LONG Clip`) is declared', () => {
+        const code = ['Work PROCEDURE(LONG Clip)', 'X        LONG', '  CODE', '  X = Clip', '  Clip = 2', '  RETURN'].join('\n');
+        assert.deepStrictEqual(flagged(run(code)), []);
+    });
+
+    test('an equate named like a built-in (`Today EQUATE(5)`) is declared', () => {
+        assert.deepStrictEqual(flagged(run(procedure(['Today    EQUATE(5)'], ['  X = Today']))), []);
+    });
+
+    test('a ROUTINE named like a built-in (`DO Clip`) is not flagged', () => {
+        const code = ['Work PROCEDURE()', '  CODE', '  DO Clip', '  RETURN', 'Clip ROUTINE', '  EXIT'].join('\n');
+        assert.deepStrictEqual(flagged(run(code)), []);
+    });
+
+    test('a procedure label named like a built-in (`Today PROCEDURE`) is not flagged', () => {
+        const code = ['Today PROCEDURE()', 'X        LONG', '  CODE', '  X = 1', '  RETURN'].join('\n');
+        assert.deepStrictEqual(flagged(run(code)), []);
+    });
+
+    test('an implicit variable named like a built-in (`Clip# = 1`) is not flagged', () => {
+        assert.deepStrictEqual(flagged(run(procedure([], ['  Clip# = 1', '  X = Clip#']))), []);
+    });
+
     test('a parameter named like a Property word (`LONG Width`) is declared', () => {
         const code = ['Work PROCEDURE(LONG Width, STRING Text)', '  CODE', '  Width = 1', '  Text = Width', '  RETURN'].join('\n');
         assert.deepStrictEqual(flagged(run(code)), []);
