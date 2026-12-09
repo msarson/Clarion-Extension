@@ -260,6 +260,81 @@ const MEMBER_SOURCES: Sources = {
     ],
 };
 
+/**
+ * #966 - a field of a FILE's RECORD and of a GROUP inside it, named every way the language allows,
+ * beside a class member of the same name. Hover and F12 read a FILE's members through different
+ * code (the chain resolver had no members for a FILE, and the label search took the class member).
+ */
+const FILE_LINES = [
+    '  PROGRAM',                                           // 0
+    '  MAP',                                               // 1
+    '  END',                                               // 2
+    'Thing    CLASS,TYPE',                                 // 3
+    'Street     STRING(20)',                               // 4
+    '         END',                                        // 5
+    'Obj      Thing',                                      // 6
+    "Pers     FILE,DRIVER('TOPSPEED'),PRE(PER),CREATE",    // 7
+    'Record     RECORD',                                   // 8
+    'Code         LONG',                                   // 9
+    'Addr         GROUP',                                  // 10
+    'Street         STRING(20)',                           // 11
+    '             END',                                    // 12
+    '           END',                                      // 13
+    '         END',                                        // 14
+    '  CODE',                                              // 15
+    "  Obj.Street = 'a'",                                  // 16
+    "  Pers.Addr.Street = 'b'",                            // 17
+    "  Pers.Record.Addr.Street = 'c'",                     // 18
+    "  PER:Record.Addr.Street = 'd'",                      // 19
+    "  PER:Addr.Street = 'e'",                             // 20
+    "  PER:Street = 'f'",                                  // 21
+    '  Pers.Record.Code = 1',                              // 22
+    '  Pers.Code = 2',                                     // 23
+    '  PER:Code = 3',                                      // 24
+    '  PER:Record.Code = 4',                               // 25
+];
+
+/** [description, line, word] - the cursor on the last `word` of the line */
+const FILE_CASES: Array<[string, number, string]> = [
+    ['class member beside a same-named FILE field (#966)', 16, 'Street'],
+    ['field of a GROUP in a FILE record, through the FILE label (#966)', 17, 'Street'],
+    ['field of a GROUP in a FILE record, through the FILE and RECORD labels (#966)', 18, 'Street'],
+    ['field of a GROUP in a FILE record, through the prefix and the RECORD label (#966)', 19, 'Street'],
+    ['field of a GROUP in a FILE record, through the prefix (#966)', 20, 'Street'],
+    ['field of a GROUP in a FILE record, by the prefix alone (#966)', 21, 'Street'],
+    ['field of a FILE record, through the FILE and RECORD labels (#966)', 22, 'Code'],
+    ['field of a FILE record, through the FILE label (#966)', 23, 'Code'],
+    ['field of a FILE record, by the prefix (#966)', 24, 'Code'],
+    ['field of a FILE record, through the prefix and the RECORD label (#966)', 25, 'Code'],
+];
+
+suite('Hover, F12 and Ctrl+F12 agree on the fields of a FILE (#966)', () => {
+    let doc: TextDocument;
+
+    setup(() => {
+        setServerInitialized(true);
+        TokenCache.getInstance().clearAllTokens();
+        doc = TextDocument.create('file:///c:/test609/AgreeFile.clw', 'clarion', 1, FILE_LINES.join('\r\n'));
+    });
+
+    for (const [name, line, word] of FILE_CASES) {
+        const position = { line, character: FILE_LINES[line].lastIndexOf(word) + 1 };
+        test(`hover and F12: ${name}`, async () => {
+            const hover = await new HoverProvider().provideHover(doc, position);
+            const def = await new DefinitionProvider().provideDefinition(doc, position);
+            const show = (l: { file: string; line: number }[]) => l.map(x => `${x.file.split('/').pop()}:${x.line}`).join(', ') || '-';
+            assert.strictEqual(classifyAgreement(hover, def), 'agree',
+                `${name}: hover -> ${show(hoverLocations(hover))}; F12 -> ${show(definitionLocations(def))}`);
+        });
+        test(`F12 and Ctrl+F12: ${name}`, async () => {
+            const def = await new DefinitionProvider().provideDefinition(doc, position);
+            const impl = await new ImplementationProvider().provideImplementation(doc, position);
+            const verdict = classifyImplementation(word, def, impl, file => file === normaliseFile(doc.uri) ? FILE_LINES : undefined);
+            assert.ok(IMPLEMENTATION_OK.includes(verdict), `${name}: ${verdict}`);
+        });
+    }
+});
+
 /** [description, file, line, word] */
 const MEMBER_CASES: Array<[string, string, number, string]> = [
     ['overloaded MAP procedure called from a MEMBER module, arguments leave the choice open (#952)', 'user.clw', 4, 'Zed'],
