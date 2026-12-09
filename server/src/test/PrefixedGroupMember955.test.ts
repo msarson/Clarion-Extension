@@ -23,6 +23,7 @@
  * through its receiver, answers wrongly.
  */
 import * as assert from 'assert';
+import * as fs from 'fs';
 import { TextDocument } from 'vscode-languageserver-textdocument';
 import { HoverProvider } from '../providers/HoverProvider';
 import { DefinitionProvider } from '../providers/DefinitionProvider';
@@ -30,6 +31,7 @@ import { ImplementationProvider } from '../providers/ImplementationProvider';
 import { ReferencesProvider } from '../providers/ReferencesProvider';
 import { RenameProvider } from '../providers/RenameProvider';
 import { setServerInitialized } from '../serverState';
+import { TokenCache } from '../TokenCache';
 import { definitionLocations, hoverLocations } from './support/hoverDefinitionAgreement';
 import { createReferencesFixture, ReferencesFixture } from './support/referencesFixture';
 
@@ -346,5 +348,188 @@ suite('#955 - fields of a FILE reached through its prefix, and a class member of
     test('PER:Addr.Street: Go to Definition and hover name the field of the GROUP in the RECORD', async () => {
         assert.deepStrictEqual(await f12At(18, 'Street'), [11], 'Go to Definition');
         assert.deepStrictEqual(await hoverAt(18, 'Street'), [11], 'hover');
+    });
+});
+
+/**
+ * A `PRE:Field` word that names nothing yet, in a MEMBER module, and the field then declared in
+ * the PROGRAM file the module belongs to. Nothing about the module changed, so an answer kept
+ * for the module's text alone would still be the old one.
+ */
+const PARENT = [
+    '  PROGRAM',                             // 0
+    '  MAP',                                 // 1
+    "    MODULE('work.clw')",                // 2
+    'Work       PROCEDURE',                  // 3
+    '    END',                               // 4
+    '  END',                                 // 5
+    'Thing    CLASS,TYPE',                   // 6
+    'Total      LONG',                       // 7
+    '         END',                          // 8
+    'Obj      Thing',                        // 9
+    'Rec      GROUP,PRE(REC)',               // 10
+    'Hits       LONG',                       // 11
+    '         END',                          // 12
+    '  CODE',                                // 13
+    '  Work',                                // 14
+];
+const PARENT_WITH_ITEM = [...PARENT.slice(0, 11), 'Item       &Thing', ...PARENT.slice(11)]; // Total stays on 7
+const MODULE = [
+    "  MEMBER('prog.clw')",                  // 0
+    'Work     PROCEDURE',                    // 1
+    '  CODE',                                // 2
+    '  REC:Item.Total = 1',                  // 3
+];
+
+suite('#955 - a prefixed field declared in the MEMBER parent after a request missed it', () => {
+    let fx: ReferencesFixture;
+    const freshMs = TokenCache.closedFileFreshMs;
+
+    setup(async () => {
+        setServerInitialized(true);
+        // The closed parent is looked at again on the next ask, as it is a moment later.
+        TokenCache.closedFileFreshMs = 0;
+        fx = await createReferencesFixture({ 'prog.clw': PARENT, 'work.clw': MODULE });
+    });
+    teardown(async () => {
+        await fx.dispose();
+        TokenCache.closedFileFreshMs = freshMs;
+        setServerInitialized(false);
+    });
+
+    test('the same request on the unchanged module answers once the parent declares the field', async () => {
+        const work = fx.open('work.clw');
+        const position = { line: 3, character: MODULE[3].lastIndexOf('Total') + 1 };
+        const where = (l: { file: string; line: number }) => `${l.file.split(/[\\/]/).pop()!.toLowerCase()}:${l.line}`;
+        const f12 = async () => definitionLocations(await new DefinitionProvider().provideDefinition(work, position)).map(where);
+        const hover = async () => {
+            const h = await new HoverProvider().provideHover(work, position);
+            return h ? hoverLocations(h).map(where) : null;
+        };
+        assert.deepStrictEqual(await f12(), [], 'Go to Definition before: REC:Item names nothing');
+        const before = await hover();
+        assert.ok(!before?.includes('prog.clw:7'), `hover before: ${before}`);
+
+        const parentPath = decodeURIComponent(work.uri.replace(/^file:\/\/\//i, '')).replace(/work\.clw$/i, 'prog.clw');
+        fs.writeFileSync(parentPath, PARENT_WITH_ITEM.join('\r\n'));
+        const later = new Date(Date.now() + 5000);
+        fs.utimesSync(parentPath, later, later);
+
+        assert.deepStrictEqual(await f12(), ['prog.clw:7'], 'Go to Definition after');
+        const after = await hover();
+        assert.ok(after?.includes('prog.clw:7'), `hover after links Thing.Total: ${after}`);
+    });
+});
+
+/**
+ * Receivers the reference search checks strictly (#955): a chain rooted in a structure's label,
+ * in a file the cursor is not in; a label that only begins like SELF; and a chain whose receiver
+ * no resolver reads, met twice with the same receiver text, once in the shape checked with the
+ * bias (kept when unread) and once in the shape checked strictly.
+ */
+const CLASSES = [
+    '  PROGRAM',                                           // 0
+    '  MAP',                                               // 1
+    "    MODULE('uses.clw')",                              // 2
+    'Work       PROCEDURE',                                // 3
+    '    END',                                             // 4
+    '  END',                                               // 5
+    'Thing    CLASS,TYPE',                                 // 6
+    'Total      LONG',                                     // 7
+    'Run        PROCEDURE',                                // 8
+    'Loc        GROUP',                                    // 9
+    'Zip          LONG',                                   // 10
+    '           END',                                      // 11
+    '         END',                                        // 12
+    'Other    CLASS,TYPE',                                 // 13
+    'Total      LONG',                                     // 14
+    '         END',                                        // 15
+    'Rec      GROUP,PRE(REC)',                             // 16
+    'Item       &Thing',                                   // 17
+    '         END',                                        // 18
+    'Selfish  GROUP,PRE(SFH)',                             // 19
+    'Item       &Thing',                                   // 20
+    '         END',                                        // 21
+    'Parental GROUP,PRE(PTL)',                             // 22
+    'Item       &Other',                                   // 23
+    '         END',                                        // 24
+    "Pers     FILE,DRIVER('TOPSPEED'),PRE(PER),CREATE",    // 25
+    'Record     RECORD',                                   // 26
+    'Addr         GROUP',                                  // 27
+    'Loc            GROUP',                                // 28
+    'Zip              LONG',                               // 29
+    '               END',                                  // 30
+    '             END',                                    // 31
+    '           END',                                      // 32
+    '         END',                                        // 33
+    '  CODE',                                              // 34
+    '  Work',                                              // 35
+];
+const USES = [
+    "  MEMBER('prog.clw')",                                // 0
+    'Work     PROCEDURE',                                  // 1
+    '  CODE',                                              // 2
+    '  Rec.Item.Total = 1',                                // 3
+    '  Selfish.Item.Total = 2',                            // 4
+    '  Parental.Item.Total = 3',                           // 5
+    '',                                                    // 6
+    'Thing.Run PROCEDURE',                                 // 7
+    '  CODE',                                              // 8
+    '  Pers.Addr.Loc.Zip = 4',                             // 9
+    '  Pers.Addr.Loc = 5',                                 // 10
+];
+
+suite('#955 - receivers checked strictly by the reference search', () => {
+    let fx: ReferencesFixture;
+    let prog: TextDocument;
+
+    suiteSetup(async () => {
+        setServerInitialized(true);
+        fx = await createReferencesFixture({ 'prog.clw': CLASSES, 'uses.clw': USES }, { App: ['prog.clw', 'uses.clw'] });
+        prog = fx.open('prog.clw');
+    });
+    suiteTeardown(async () => {
+        await fx.dispose();
+        setServerInitialized(false);
+    });
+
+    type Place = { uri: string; range: { start: { line: number; character: number } } };
+    const at = (line: number, word: string) => ({ line, character: CLASSES[line].lastIndexOf(word) + 1 });
+    const show = (l: Place) => `${decodeURIComponent(l.uri).split('/').pop()!.toLowerCase()}:${l.range.start.line}:${l.range.start.character}`;
+    const refsAt = async (line: number, word: string) =>
+        ((await new ReferencesProvider().provideReferences(prog, at(line, word), { includeDeclaration: true })) ?? []).map(show).sort();
+    const renameAt = async (line: number, word: string) => {
+        const edit = await new RenameProvider().provideRename(prog, at(line, word), 'Renamed');
+        const out: string[] = [];
+        for (const [uri, list] of Object.entries(edit?.changes ?? {})) for (const e of list) out.push(show({ uri, range: e.range }));
+        for (const c of (edit?.documentChanges ?? []) as any[]) for (const e of c.edits ?? []) out.push(show({ uri: c.textDocument.uri, range: e.range }));
+        return out.sort();
+    };
+
+    test('a chain through a GROUP label, in a file not open, is a use of the member its field refers to', async () => {
+        const refs = await refsAt(7, 'Total');
+        assert.ok(refs.includes('uses.clw:3:11'), `Find All References: ${refs}`);
+        const edits = await renameAt(7, 'Total');
+        assert.ok(edits.includes('uses.clw:3:11'), `Rename: ${edits}`);
+    });
+
+    test('a label that begins like SELF is a label: its chain is checked by what its field refers to', async () => {
+        const thing = await refsAt(7, 'Total');
+        assert.ok(thing.includes('uses.clw:4:15'), `Selfish.Item.Total is a use of Thing.Total: ${thing}`);
+        assert.ok(!thing.includes('uses.clw:5:16'), `Parental.Item.Total is not: ${thing}`);
+        const other = await refsAt(14, 'Total');
+        assert.ok(other.includes('uses.clw:5:16'), `Parental.Item.Total is a use of Other.Total: ${other}`);
+        assert.ok(!other.includes('uses.clw:4:15'), `Selfish.Item.Total is not: ${other}`);
+    });
+
+    // `Pers.Addr` is a FILE's field without its RECORD, which no resolver reads. In a method of
+    // Thing, `Pers.Addr.Loc.Zip` reaches `Loc` in the shape whose unread receiver is kept (#846, the
+    // bias of the search), and comes first; `Pers.Addr.Loc` in the shape checked strictly, so it is
+    // dropped whatever the first one's verdict was, though the receiver and the method are the same.
+    test('a strict hit is not decided by the verdict of a biased hit with the same receiver text', async () => {
+        const refs = await refsAt(9, 'Loc');
+        assert.ok(!refs.includes('uses.clw:10:12'), `Pers.Addr.Loc is no use of Thing.Loc: ${refs}`);
+        const edits = await renameAt(9, 'Loc');
+        assert.ok(!edits.includes('uses.clw:10:12'), `Rename leaves the FILE field alone: ${edits}`);
     });
 });
