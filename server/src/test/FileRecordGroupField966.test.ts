@@ -66,7 +66,7 @@ const SOURCE = [
     '  PER:Record.Code = 4',                               // 25
 ];
 
-interface Answers { f12: number[]; hover: number[] | null; refs: string[]; rename: string[] | string }
+interface Answers { f12: number[]; hover: number[] | null; card: string; refs: string[]; rename: string[] | string }
 
 const byPlace = (a: string, b: string) => parseInt(a, 10) - parseInt(b, 10) || a.localeCompare(b);
 
@@ -117,6 +117,7 @@ function useFixture(source: string[]): (line: number, word: string) => Promise<A
                 return {
                     f12: definitionLocations(def).map(l => l.line),
                     hover: hover ? hoverLocations(hover).map(l => l.line) : null,
+                    card: hover ? JSON.stringify(hover.contents) : '',
                     refs: (refs ?? []).map(l => `${l.range.start.line}:${l.range.start.character}`).sort(byPlace),
                     rename,
                 };
@@ -209,8 +210,8 @@ suite('#966 - a field of a GROUP inside a FILE record, and a class member of the
 
 /**
  * The declaration of a field of any PRE'd structure, not only a FILE's: a QUEUE's and a GROUP's
- * fields, a GROUP nested in a PRE'd GROUP and in a RECORD, and a GROUP in the RECORD with a PRE of
- * its own. Every line builds on Clarion 10 (10.0.12567) and the Clarion 12 beta (12.0.14204).
+ * fields, a GROUP nested in a PRE'd GROUP and in a RECORD, and a GROUP with a PRE of its own in the
+ * RECORD and in a PRE'd QUEUE. Every line builds on Clarion 10 (10.0.12567) and the Clarion 12 beta (12.0.14204).
  *
  * The prefix of a nested structure names nothing: its fields take the outermost prefix
  * (`PER:Width`), and `BOX:Width` is `Unknown identifier` on both compilers, as is the inner
@@ -241,20 +242,27 @@ const SHAPES = [
     '             END',                                    // 20
     '           END',                                      // 21
     '         END',                                        // 22
-    '  CODE',                                              // 23
-    "  Q:Name = 'a'",                                      // 24
-    "  Que.Name = 'b'",                                    // 25
-    '  G:Size = 1',                                        // 26
-    '  Grp.Size = 2',                                      // 27
-    '  G:Deep = 3',                                        // 28
-    '  Grp.Inner.Deep = 4',                                // 29
-    '  G:Inner = 5',                                       // 30
-    '  PER:Id = 6',                                        // 31
-    '  PER:Width = 7',                                     // 32
-    '  PER:Box = 8',                                       // 33
-    '  PER:Part = 9',                                      // 34
-    '  PER:Mark = 10',                                     // 35
-    '  Pers.Part.Mark = 11',                               // 36
+    'Lq       QUEUE,PRE(LQ)',                              // 23
+    'Pair       GROUP,PRE(PR)',                            // 24 a GROUP with its own PRE in a PRE'd QUEUE
+    'Lo           LONG',                                   // 25
+    '           END',                                      // 26
+    '         END',                                        // 27
+    '  CODE',                                              // 28
+    "  Q:Name = 'a'",                                      // 29
+    "  Que.Name = 'b'",                                    // 30
+    '  G:Size = 1',                                        // 31
+    '  Grp.Size = 2',                                      // 32
+    '  G:Deep = 3',                                        // 33
+    '  Grp.Inner.Deep = 4',                                // 34
+    '  G:Inner = 5',                                       // 35
+    '  PER:Id = 6',                                        // 36
+    '  PER:Width = 7',                                     // 37
+    '  PER:Box = 8',                                       // 38
+    '  PER:Part = 9',                                      // 39
+    '  PER:Mark = 10',                                     // 40
+    '  Pers.Part.Mark = 11',                               // 41
+    '  LQ:Lo = 12',                                        // 42
+    '  Lq.Pair.Lo = 13',                                   // 43
 ];
 
 suite('#966 - the label candidates of a colon word (SymbolDefinitionResolver)', () => {
@@ -300,18 +308,44 @@ suite('#966 - the label candidates of a colon word (SymbolDefinitionResolver)', 
     });
 });
 
+suite('#966 - the tokens of a field of a GROUP with its own PRE inside a PRE\'d structure', () => {
+    const URI = 'test://shapes966.clw';
+    let tokens: Token[];
+
+    suiteSetup(() => {
+        setServerInitialized(true);
+        tokens = TokenCache.getInstance().getTokens(TextDocument.create(URI, 'clarion', 1, SHAPES.join('\n')));
+    });
+    suiteTeardown(() => {
+        try {
+            TokenCache.getInstance().clearTokens(URI);
+        } finally {
+            setServerInitialized(false);
+        }
+    });
+
+    test('the field takes the outer prefix, and its structure is still the GROUP it sits in', () => {
+        const width = tokens.find(t => t.line === 16 && t.start === 0 && t.value === 'Width');
+        assert.ok(width, 'no Width label on line 16');
+        assert.strictEqual(width!.structurePrefix, 'PER', 'prefix');
+        assert.strictEqual(width!.isStructureField, true, 'a structure field');
+        assert.strictEqual(width!.structureParent?.line, 15, 'its structure: Box GROUP,PRE(BOX) on line 15');
+    });
+});
+
 suite('#966 - the declaration of a field of any PRE\'d structure', () => {
     const ask = useFixture(SHAPES);
 
     const DECLARATIONS: Array<{ what: string; name: string; line: number; uses: string[] }> = [
-        { what: "a QUEUE's field", name: 'Name', line: 4, uses: ['4:0', '24:4', '25:6'] },
-        { what: "a GROUP's field", name: 'Size', line: 7, uses: ['7:0', '26:4', '27:6'] },
-        { what: "a GROUP nested in a PRE'd GROUP", name: 'Inner', line: 8, uses: ['8:0', '29:6', '30:4'] },
-        { what: "a field of a GROUP nested in a PRE'd GROUP", name: 'Deep', line: 9, uses: ['9:0', '28:4', '29:12'] },
-        { what: "a RECORD's field", name: 'Id', line: 14, uses: ['14:0', '31:6'] },
-        { what: 'a field of a GROUP with its own PRE, named by the outer prefix', name: 'Width', line: 16, uses: ['16:0', '32:6'] },
-        { what: 'a GROUP nested in the RECORD', name: 'Part', line: 18, uses: ['18:0', '34:6', '36:7'] },
-        { what: 'a field of a GROUP nested in the RECORD', name: 'Mark', line: 19, uses: ['19:0', '35:6', '36:12'] },
+        { what: "a QUEUE's field", name: 'Name', line: 4, uses: ['4:0', '29:4', '30:6'] },
+        { what: "a GROUP's field", name: 'Size', line: 7, uses: ['7:0', '31:4', '32:6'] },
+        { what: "a GROUP nested in a PRE'd GROUP", name: 'Inner', line: 8, uses: ['8:0', '34:6', '35:4'] },
+        { what: "a field of a GROUP nested in a PRE'd GROUP", name: 'Deep', line: 9, uses: ['9:0', '33:4', '34:12'] },
+        { what: "a RECORD's field", name: 'Id', line: 14, uses: ['14:0', '36:6'] },
+        { what: 'a field of a GROUP with its own PRE, named by the outer prefix', name: 'Width', line: 16, uses: ['16:0', '37:6'] },
+        { what: 'a GROUP nested in the RECORD', name: 'Part', line: 18, uses: ['18:0', '39:6', '41:7'] },
+        { what: 'a field of a GROUP nested in the RECORD', name: 'Mark', line: 19, uses: ['19:0', '40:6', '41:12'] },
+        { what: "a field of a GROUP with its own PRE in a PRE'd QUEUE", name: 'Lo', line: 25, uses: ['25:0', '42:5', '43:10'] },
     ];
 
     for (const d of DECLARATIONS) {
@@ -338,9 +372,14 @@ suite('#966 - the declaration of a field of any PRE\'d structure', () => {
         assert.deepStrictEqual((await ask(15, 'Box')).hover, [15]);
     });
     test('PER:Width, the outer prefix, names the field of the GROUP with its own PRE', async () => {
-        const at = await ask(32, 'Width');
+        const at = await ask(37, 'Width');
         assert.deepStrictEqual(at.f12, [16], 'Go to Definition');
         assert.deepStrictEqual(at.hover, [16], 'hover');
-        assert.deepStrictEqual(at.refs, ['16:0', '32:6'], 'Find All References');
+        assert.deepStrictEqual(at.refs, ['16:0', '37:6'], 'Find All References');
+    });
+    test('the card of PER:Width names the GROUP the field sits in, not the FILE', async () => {
+        const card = (await ask(37, 'Width')).card;
+        assert.ok(card.includes('`Box`'), `card: ${card}`);
+        assert.ok(!card.includes('`Pers`'), `card: ${card}`);
     });
 });
