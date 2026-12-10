@@ -378,8 +378,8 @@ export class ReferencesProvider {
         // continuation line. Only with a name before the space on this line: a line that opens
         // with the dot and continues nothing has no receiver (#940).
         let memberStart = wordRange.start.character;
-        const lineBeforeWord = document.getText({ start: { line: position.line, character: 0 }, end: wordRange.start });
-        if (word.startsWith('.') && /[A-Za-z0-9_][ \t]+$/.test(lineBeforeWord)) {
+        if (word.startsWith('.') &&
+            /[A-Za-z0-9_][ \t]+$/.test(document.getText({ start: { line: position.line, character: 0 }, end: wordRange.start }))) {
             word = word.substring(1);
             memberStart++;
             if (!word) return null;
