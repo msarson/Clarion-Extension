@@ -343,6 +343,40 @@ suite('#1008 two classes implementing the interface', () => {
     });
 });
 
+suite('#1008 SELF.IFace.Method in a class that implements IFace (#779) runs that class\'s own body', () => {
+    // `SELF.IFace.F()` always dispatches to the class's own `Cls.IFace.F`, whichever other classes
+    // implement IFace. A member of the interface type (`SELF.I`) may hold any implementer's object.
+    const CODE = [
+        '  PROGRAM',                                    // 0
+        'IFace        INTERFACE',                       // 1
+        'F              PROCEDURE()',                   // 2
+        '             END',                             // 3
+        'Cls          CLASS,TYPE,IMPLEMENTS(IFace)',    // 4
+        'I              &IFace',                        // 5
+        'Run            PROCEDURE()',                   // 6
+        '             END',                             // 7
+        'Other        CLASS,TYPE,IMPLEMENTS(IFace)',    // 8
+        '             END',                             // 9
+        '  CODE',                                       // 10
+        'Cls.Run      PROCEDURE()',                     // 11
+        '  CODE',                                       // 12
+        '  SELF.IFace.F()',                             // 13
+        '  SELF.I.F()',                                 // 14
+        'Cls.IFace.F  PROCEDURE()',                     // 15
+        '  CODE',                                       // 16
+        'Other.IFace.F PROCEDURE()',                    // 17
+        '  CODE',                                       // 18
+    ];
+    const fx = useSolution({ 'app.clw': CODE });
+
+    test('Go to Implementation from SELF.IFace.F() opens the class\'s own body only', async () => {
+        assert.deepStrictEqual(await fx.implemented('app.clw', 13, CODE[13].lastIndexOf('F')), ['app.clw:15']);
+    });
+    test('Go to Implementation from SELF.I.F(), through a member of the interface type, offers each class\'s body', async () => {
+        assert.deepStrictEqual((await fx.implemented('app.clw', 14, CODE[14].lastIndexOf('F'))).sort(), ['app.clw:15', 'app.clw:17']);
+    });
+});
+
 suite('#1008 a call through a class member of interface type (SELF.I.Method), implementers in their own MEMBER modules', () => {
     // The interface in its own .inc; the calling class keeps the reference as a member; the
     // implementing class is declared in an .inc with MODULE and written in its own MEMBER module.
