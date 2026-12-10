@@ -4,6 +4,7 @@ import { CallHierarchyItem, CallHierarchyOutgoingCall } from 'vscode-languageser
 import { TokenCache } from '../TokenCache';
 import { setServerInitialized } from '../serverState';
 import { CallHierarchyProvider } from '../providers/CallHierarchyProvider';
+import { createDiskSolution, DiskSolution } from './support/diskSolutionFixture';
 
 /**
  * #977 - the call hierarchy's outgoing calls list member calls (`SELF.x`, `PARENT.x`, `Obj.x`,
@@ -119,6 +120,17 @@ suite('Call hierarchy: outgoing calls list member calls (#977)', () => {
         assert.deepStrictEqual(shape(calls), ['ObjType.Reset@41: 40:7']);
     });
 
+    test('a bare member call after THEN is a call; a member value after THEN is not', async () => {
+        const edited = [...SRC];
+        edited[33] = '  IF x THEN SELF.Reset.';
+        edited[34] = '  IF x THEN x = SELF.Count.';
+        doc = TextDocument.update(doc, [{ text: edited.join('\r\n') }], 2);
+        TokenCache.getInstance().getTokens(doc);
+        const calls = await provider.outgoingCalls(await itemAt(25, 1));
+        assert.deepStrictEqual(shape(calls).filter(s => s.startsWith('ObjType.Reset')), ['ObjType.Reset@41: 32:7 33:17 36:7']);
+        assert.ok(!shape(calls).some(s => / 34:/.test(s)), shape(calls).join('; '));
+    });
+
     test('an edit is seen: SELF.Open(1) changed to SELF.Calc(1) moves the call', async () => {
         await provider.outgoingCalls(await itemAt(25, 1));
         const edited = [...SRC];
@@ -134,5 +146,64 @@ suite('Call hierarchy: outgoing calls list member calls (#977)', () => {
             'Open@48: 37:2',
             'Tidy@39: 38:2',
         ]);
+    });
+});
+
+suite('Call hierarchy: a member call whose class is in another file (#977)', () => {
+    // The class is declared in an include and implemented in its MODULE; the caller's MAP
+    // prototypes a procedure Open implemented in another module. Only the caller is open.
+    const FILES: Record<string, string[]> = {
+        'worker.inc': [
+            "Worker      CLASS,TYPE,MODULE('worker.clw')",
+            'Open          PROCEDURE(LONG)',
+            '            END',
+        ],
+        'worker.clw': [
+            '  MEMBER()',
+            "  INCLUDE('worker.inc'),ONCE",
+            '  MAP',
+            '  END',
+            'Worker.Open PROCEDURE(LONG n)',           // 4
+            '  CODE',
+        ],
+        'procs.clw': [
+            '  MEMBER()',
+            '  MAP',
+            '  END',
+            'Open        PROCEDURE(LONG n)',           // 3
+            '  CODE',
+        ],
+        'caller.clw': [
+            '  MEMBER()',
+            "  INCLUDE('worker.inc'),ONCE",
+            '  MAP',
+            "    MODULE('procs.clw')",
+            '      Open(LONG)',
+            '    END',
+            '  END',
+            'Run         PROCEDURE',                   // 7
+            'W             Worker',
+            '  CODE',
+            '  W.Open(1)',                             // 10
+            '  Open(1)',                               // 11
+        ],
+    };
+    let fx: DiskSolution;
+
+    suiteSetup(() => {
+        setServerInitialized(true);
+        fx = createDiskSolution(FILES);
+    });
+    suiteTeardown(() => fx.dispose());
+
+    test('W.Open(1) goes to the method body in worker.clw, Open(1) to the procedure in procs.clw', async () => {
+        TokenCache.getInstance().clearAllTokens();
+        const doc = fx.open('caller.clw');
+        const provider = new CallHierarchyProvider();
+        const items = await provider.prepare(doc, { line: 7, character: 1 });
+        assert.ok(items?.length, 'the Run item');
+        const calls = await provider.outgoingCalls(items![0]);
+        const got = calls.map(c => `${c.to.name} in ${c.to.uri.split('/').pop()}@${c.to.range.start.line}: ${c.fromRanges.map(r => `${r.start.line}:${r.start.character}`).join(' ')}`).sort();
+        assert.deepStrictEqual(got, ['Open in procs.clw@3: 11:2', 'Worker.Open in worker.clw@4: 10:4']);
     });
 });
