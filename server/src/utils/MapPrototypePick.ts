@@ -1,6 +1,6 @@
 import { Location, Position } from 'vscode-languageserver-protocol';
 import { TextDocument } from 'vscode-languageserver-textdocument';
-import { Token, TokenType } from '../ClarionTokenizer';
+import { ClarionTokenizer, Token, TokenType } from '../ClarionTokenizer';
 import { toFsPath } from './UriUtils';
 import { TokenCache } from '../TokenCache';
 import { ArgumentTypeResolver } from './ArgumentTypeResolver';
@@ -8,6 +8,7 @@ import { CallSiteArgumentClassifier } from './CallSiteArgumentClassifier';
 import { MapProcedureResolver } from './MapProcedureResolver';
 import { MethodOverloadResolver } from './MethodOverloadResolver';
 import { readSourceText } from './SourceText';
+import { logicalLineOf } from './ClassMemberScan';
 
 /**
  * #948 — the one pick of a MAP procedure's prototype for a call, shared by hover, Go to
@@ -27,7 +28,7 @@ export interface CallSite {
     document: TextDocument;
     tokens: Token[];
     position: Position;
-    /** The text of the call's line. */
+    /** The text of the call's line (its continuation lines are read from `document`). */
     line: string;
 }
 
@@ -48,7 +49,7 @@ export async function choosePrototype(
     if (!namedOnTwoLines(declTokens, word)) return null;
     const protos = mapResolver.overloadedPrototypes(word, declTokens, declDoc, declLine);
     if (protos.length < 2) return null;
-    const texts = MapProcedureResolver.callArgumentTexts(word, call.line, call.position.character);
+    const texts = MapProcedureResolver.callArgumentTexts(word, wholeCall(call), call.position.character);
     if (!texts) return { kind: 'open', list: protos, noCall: true };
 
     const classifier = new CallSiteArgumentClassifier();
@@ -64,6 +65,16 @@ export async function choosePrototype(
     const compatible = overloads.filterOverloadsByArgClassifications(args, signatures);
     if (compatible.length === 1) return { kind: 'picked', prototype: protos[compatible[0]] };
     return { kind: 'open', list: compatible.length > 1 ? compatible.map(i => protos[i]) : protos, noCall: false };
+}
+
+/**
+ * #1001 — the call's line with its `|` continuation lines joined in, so `Calc(|` / `1, 2)` has
+ * its arguments to read. The joined text drops the first line's indent; it is put back so the
+ * cursor's column still falls on the same name.
+ */
+function wholeCall(call: CallSite): string {
+    if (!ClarionTokenizer.endsWithContinuation(call.line)) return call.line;
+    return /^\s*/.exec(call.line)![0] + logicalLineOf(call.document, call.position.line);
 }
 
 /**

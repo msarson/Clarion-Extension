@@ -31,7 +31,7 @@ import LoggerManager from '../logger';
 import { ProcedureCallDetector } from './utils/ProcedureCallDetector';
 import { findBodyOnlyProcedure } from '../utils/BodyOnlyProcedure';
 import { CrossFileCache } from './hover/CrossFileCache';
-import { countCallArgumentsAt, logicalLineOf } from '../utils/ClassMemberScan';
+import { countCallArgumentsAt, logicalLine, logicalLineOf } from '../utils/ClassMemberScan';
 import { ChainedPropertyResolver } from '../utils/ChainedPropertyResolver';
 import { documentLines, isContinuedMemberDot, textBeforeDot } from '../utils/ContinuedReceiver';
 import { getLocalMapScope } from '../utils/LocalMapScopeHelper';
@@ -653,9 +653,11 @@ export class ImplementationProvider {
                     logger.info(`Class references MODULE: ${moduleFile}`);
                 }
                 
-                // Count parameters in the declaration line for overload matching
-                const paramCount = this.countParametersInLine(line);
-                
+                // Count parameters in the declaration for overload matching, read whole (#1001:
+                // a prototype continued with `|`)
+                const prototype = logicalLineOf(document, position.line);
+                const paramCount = this.countParametersInLine(prototype);
+
                 // Search for implementation cross-file
                 const implementation = await this.findMethodImplementationCrossFile(
                     className,
@@ -663,7 +665,7 @@ export class ImplementationProvider {
                     document,
                     paramCount,
                     moduleFile,
-                    line,
+                    prototype,
                     undefined,
                     token
                 );
@@ -734,7 +736,7 @@ export class ImplementationProvider {
             if (implMatch && implMatch[2].toUpperCase() === methodName.toUpperCase()) {
                 // If caller specified a class name, only match that class
                 if (className && implMatch[1].toUpperCase() !== className.toUpperCase()) continue;
-                candidates.push({ lineNum: i, signature: line.trim() });
+                candidates.push({ lineNum: i, signature: logicalLine(lines, i).trim() }); // #1001: a continued header whole
             }
         }
 
@@ -1063,7 +1065,7 @@ export class ImplementationProvider {
                 if (implMatch &&
                     implMatch[1].toUpperCase() === className.toUpperCase() &&
                     implMatch[2].toUpperCase() === methodName.toUpperCase()) {
-                    candidates.push({ lineNum: i, signature: line.trim() });
+                    candidates.push({ lineNum: i, signature: logicalLine(lines, i).trim() }); // #1001: a continued header whole
                 }
             }
 

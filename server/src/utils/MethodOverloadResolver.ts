@@ -14,7 +14,7 @@ import { onDiskSpelling, pathToCanonicalUri } from './UriUtils';
 import LoggerManager from '../logger';
 import { readSourceText } from './SourceText'; // #879
 import { TokenCache } from '../TokenCache';
-import { classBodyNesting } from './ClassMemberScan';
+import { classBodyNesting, logicalLine } from './ClassMemberScan';
 
 const logger = LoggerManager.getLogger("MethodOverloadResolver");
 logger.setLevel("error");
@@ -351,7 +351,7 @@ export class MethodOverloadResolver {
                 if (nestDepth > 0) continue;
 
                 if (prototype.test(methodLine)) {
-                    const signature = methodLine.trim();
+                    const signature = logicalLine(lines, k).trim(); // #1001: a continued prototype whole
                     fileUri ??= uriOf();
                     candidates.push({ signature, file: fileUri, line: k, paramCount: ClarionPatterns.countParameters(signature) });
                 }
@@ -383,7 +383,7 @@ export class MethodOverloadResolver {
                     childToken.subType === TokenType.MethodDeclaration &&
                     childToken.label?.toLowerCase() === methodName.toLowerCase()) {
 
-                    const signature = lines[childToken.line]?.trim() ?? '';
+                    const signature = logicalLine(lines, childToken.line).trim(); // #1001
                     const declParamCount = ClarionPatterns.countParameters(signature);
 
                     candidates.push({
@@ -421,7 +421,7 @@ export class MethodOverloadResolver {
             if (token.subType === TokenType.InterfaceMethod &&
                 token.label?.toLowerCase() === methodName.toLowerCase() &&
                 token.parent?.label?.toLowerCase() === interfaceName.toLowerCase()) {
-                const signature = lines[token.line]?.trim() ?? '';
+                const signature = logicalLine(lines, token.line).trim(); // #1001
                 const declParamCount = ClarionPatterns.countParameters(signature);
                 candidates.push({ signature, file: document.uri, line: token.line, paramCount: declParamCount });
                 logger.info(`Found interface method candidate at line ${token.line}`);

@@ -16,6 +16,7 @@ import { choosePrototype, CallSite, OverloadChoice } from '../../utils/MapProtot
 import { readSourceText } from '../../utils/SourceText'; // #879
 import { findBodyOnlyProcedure } from '../../utils/BodyOnlyProcedure';
 import { UserPrototypes } from '../../utils/UserPrototypes'; // #963, #967
+import { logicalLineOf } from '../../utils/ClassMemberScan'; // #962
 
 const logger = LoggerManager.getLogger("ProcedureHoverResolver");
 logger.setLevel("error");
@@ -283,7 +284,9 @@ export class ProcedureHoverResolver {
                              firstNonCommentToken.value.toUpperCase().startsWith('MEMBER('));
         
         // Find the MAP declaration for this procedure using resolver
-        const mapLocation = this.mapResolver.findMapDeclaration(procName, tokens, document, line);
+        // The header read whole (#962: continued with `|`) picks its overload.
+        const header = logicalLineOf(document, position.line);
+        const mapLocation = this.mapResolver.findMapDeclaration(procName, tokens, document, header);
         
         if (!mapLocation) {
             // Not found in current file, check for MEMBER
@@ -299,10 +302,10 @@ export class ProcedureHoverResolver {
                     procName,
                     memberToken.referencedFile,
                     document,
-                    line,
+                    header,
                     localScope?.containingProcedure
                 );
-                
+
                 if (memberMapResult) {
                     // Found MAP in parent file - use it
                     const implLocation: Location = {

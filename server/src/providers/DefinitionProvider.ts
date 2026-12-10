@@ -11,7 +11,7 @@ import LoggerManager from '../logger';
 import { Token, TokenType } from '../ClarionTokenizer';
 import { ClosedFileDates, TokenCache } from '../TokenCache';
 import { ClarionDocumentSymbolProvider } from './ClarionDocumentSymbolProvider';
-import { countCallArgumentsAt, countParametersInCall } from '../utils/ClassMemberScan';
+import { countCallArgumentsAt, countParametersInCall, logicalLineOf } from '../utils/ClassMemberScan';
 import { ChainedPropertyResolver } from '../utils/ChainedPropertyResolver';
 import { documentLines, isContinuedMemberDot, textBeforeDot } from '../utils/ContinuedReceiver';
 import { SelfParentClassResolver } from '../utils/SelfParentClassResolver';
@@ -444,14 +444,16 @@ export class DefinitionProvider {
                     (position.character >= methodStart && position.character <= methodEnd)) {
                     logger.info(`F12 on method implementation: ${className}.${methodName}`);
                     
-                    // Count parameters from the implementation signature
-                    const paramCount = ClarionPatterns.countParameters(line);
+                    // Count parameters from the implementation signature, read whole (#1001: a
+                    // header continued with `|`)
+                    const header = logicalLineOf(document, position.line);
+                    const paramCount = ClarionPatterns.countParameters(header);
                     logger.info(`Method implementation has ${paramCount} parameters`);
 
                     // For 3-part methods (Class.Interface.Method), the declaration is in the INTERFACE, not the CLASS
                     if (parts?.interfaceName) {
                         const ifaceMethodInfo = this.overloadResolver.findInterfaceMethodDeclaration(
-                            parts.interfaceName, methodName, document, tokens, paramCount, line
+                            parts.interfaceName, methodName, document, tokens, paramCount, header
                         );
                         if (ifaceMethodInfo) {
                             logger.info(`✅ Found interface method declaration at ${ifaceMethodInfo.file}:${ifaceMethodInfo.line}`);
@@ -459,7 +461,7 @@ export class DefinitionProvider {
                         }
                     }
                     
-                    const declInfo = this.overloadResolver.findMethodDeclaration(className, methodName, document, tokens, paramCount, line);
+                    const declInfo = this.overloadResolver.findMethodDeclaration(className, methodName, document, tokens, paramCount, header);
                     if (declInfo) {
                         logger.info(`✅ Found method declaration at ${declInfo.file}:${declInfo.line} with ${declInfo.paramCount} parameters`);
                         return labelLocation(declInfo.file, declInfo.line, methodName) /* #690 */;
@@ -483,8 +485,9 @@ export class DefinitionProvider {
                 logger.info(`🔍 Detected procedure implementation: ${tokenAtPosition.label}`);
                 logger.info(`F12 navigating from implementation to MAP declaration for: ${tokenAtPosition.label}`);
 
-                // Pass implementation signature for overload resolution
-                const mapDecl = this.mapResolver.findMapDeclaration(tokenAtPosition.label, tokens, document, line);
+                // Pass implementation signature for overload resolution, read whole (#962: a
+                // header continued with `|`)
+                const mapDecl = this.mapResolver.findMapDeclaration(tokenAtPosition.label, tokens, document, logicalLineOf(document, position.line));
                 if (mapDecl) {
                     logger.info(`✅ Found MAP declaration at line ${mapDecl.range.start.line}`);
                     return mapDecl;
@@ -515,7 +518,7 @@ export class DefinitionProvider {
                             tokenAtPosition.label,
                             memberToken.referencedFile,
                             document,
-                            line,
+                            logicalLineOf(document, position.line), // #962
                             localScope?.containingProcedure
                         );
                         if (memberResult) {

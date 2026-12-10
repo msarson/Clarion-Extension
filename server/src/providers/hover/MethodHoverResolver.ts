@@ -21,6 +21,7 @@ import { ClassDeclarationSite } from '../../utils/SelfParentClassResolver';
 import * as fs from 'fs';
 import * as path from 'path';
 import { readSourceText } from '../../utils/SourceText'; // #879
+import { logicalLine, logicalLineOf } from '../../utils/ClassMemberScan'; // #1001
 
 const logger = LoggerManager.getLogger("MethodHoverResolver");
 logger.setLevel("error");
@@ -72,8 +73,10 @@ export class MethodHoverResolver {
         // For 2-part (Class.Method), group[2] is the method name.
         const methodName = methodImplMatch[3] !== undefined ? methodImplMatch[3] : methodImplMatch[2];
         
-        // Count parameters from the implementation signature
-        const paramCount = ClarionPatterns.countParameters(line);
+        // Count parameters from the implementation signature, read whole (#1001: a header
+        // continued with `|`)
+        const header = logicalLineOf(document, position.line);
+        const paramCount = ClarionPatterns.countParameters(header);
         
         // Check if cursor is on the class name or the method name
         const classStart = line.indexOf(className);
@@ -98,7 +101,7 @@ export class MethodHoverResolver {
             if (methodImplMatch[3] !== undefined) {
                 const interfaceName = methodImplMatch[2];
                 const ifaceMethodInfo = this.overloadResolver.findInterfaceMethodDeclaration(
-                    interfaceName, methodName, document, tokens, paramCount, line
+                    interfaceName, methodName, document, tokens, paramCount, header
                 );
                 if (ifaceMethodInfo) {
                     const implLines = document.getText().split('\n');
@@ -106,8 +109,8 @@ export class MethodHoverResolver {
                 }
             }
 
-            // Pass the full line as implementation signature for type matching
-            const declInfo = this.overloadResolver.findMethodDeclaration(className, methodName, document, tokens, paramCount, line);
+            // Pass the whole header as implementation signature for type matching
+            const declInfo = this.overloadResolver.findMethodDeclaration(className, methodName, document, tokens, paramCount, header);
             if (declInfo) {
                 const implLines = document.getText().split('\n');
                 return this.formatter.formatMethodImplementation(methodName, className, declInfo, undefined, { lines: implLines, line: position.line });
@@ -203,8 +206,9 @@ export class MethodHoverResolver {
             logger.info(`Class references MODULE: ${moduleFile}`);
         }
         
-        // Count parameters in the declaration
-        const paramCount = this.overloadResolver.countParametersInDeclaration(line);
+        // Count parameters in the declaration, read whole (#1001: a prototype continued with `|`)
+        const prototype = logicalLineOf(document, position.line);
+        const paramCount = this.overloadResolver.countParametersInDeclaration(prototype);
 
         // Issue #233 (Rule 4): for a procedure-local CLASS, the language itself fixes where
         // the implementation lives — immediately after the declaring procedure, before the
@@ -236,7 +240,7 @@ export class MethodHoverResolver {
                 document,
                 paramCount,
                 moduleFile,
-                line,
+                prototype,
                 { file: document.uri, line: position.line }
             );
         }
@@ -725,7 +729,7 @@ export class MethodHoverResolver {
             // Search for method implementation: ClassName.MethodName PROCEDURE
             let candidates: { lineNum: number; implParamCount: number; signature: string }[] = [];
             for (let i = 0; i < lines.length; i++) {
-                const line = lines[i];
+                const line = logicalLine(lines, i); // #1001: a header continued with `|` whole
                 const implMatch = line.match(ClarionPatterns.METHOD_IMPLEMENTATION);
 
                 if (implMatch &&
