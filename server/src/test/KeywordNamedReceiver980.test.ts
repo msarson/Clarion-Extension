@@ -28,15 +28,15 @@ import { askReferencesAndRename, createReferencesFixture, Sources } from './supp
 /** A plain name: the control every keyword-named receiver must tokenize like. */
 const PLAIN = 'Holder';
 /**
- * One or more words of each pattern that claimed them: control, attribute, property, keyword.
- * Embed and Endsection compile here too, but a column-0 label spelled like them is not read as
- * a label at all, which is #1000; they join this list when that is fixed.
+ * One or more words of each pattern that claimed them: control, attribute, property, keyword,
+ * and the template words the tokenizer once took for directives (#1000).
  */
 const WORDS = [
     'Box', 'List', 'Button', 'Region', 'Text',
     'Name', 'Type', 'Pre', 'Use', 'Module', 'External',
     'Width', 'Color', 'Value',
     'Key', 'Proc',
+    'Embed', 'Endsection',
 ];
 
 const tokenize = (lines: string[]): Token[] => new ClarionTokenizer(lines.join('\r\n')).tokenize();
