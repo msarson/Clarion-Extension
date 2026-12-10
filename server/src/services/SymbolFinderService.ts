@@ -54,11 +54,13 @@ const NO_SUCH_FIELD = Symbol('no such field');
 /**
  * #972: whether a PRE'd structure has fields its own lines do not declare - it, or a structure
  * inside it, is a typed `QUEUE(T)` / `GROUP(T)`, or a field inside it is a `LIKE(T)`. Their
- * fields carry the prefix too (`TQ:Amt` for `Tq QUEUE(TotQ),PRE(TQ)`, Clarion 10 and 12).
- * Deliberately conservative: one LIKE field anywhere in the structure keeps the old answer
- * (the structure's line) for every unknown PRE:Name of it, since which names the LIKE brings
- * in is not worked out here. A LIKE written on a continuation line (`Inner |` then
- * `LIKE(GrpT)`) is not seen: that shape wants a compile check before it is handled.
+ * fields carry the prefix too, flat (`TQ:Amt` for `Tq QUEUE(TotQ),PRE(TQ)`; `LG:A` for a
+ * `Inner LIKE(GrpT)` field of `Lg GROUP,PRE(LG)`, even nested a level down; Clarion 10 and 12).
+ * Which names the taken type brings in is not worked out here, so such a structure keeps the
+ * answer it had before #972, the structure's line, for a name its own lines do not declare:
+ * that is the field of the type when the name is valid, and #1019 is to answer it. A LIKE
+ * written on a continuation line (`Inner |` then `LIKE(GrpT)`) is not seen: that shape wants a
+ * compile check before it is handled.
  */
 function takesFieldsFromAType(structure: Token, tokens: Token[]): boolean {
     const last = structure.finishesAt ?? structure.line;
