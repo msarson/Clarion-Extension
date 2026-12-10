@@ -95,8 +95,7 @@ function useSolution(files: { [rel: string]: string[] }) {
     const where = (uri: string, line: number) => `${path.basename(decodeURIComponent(uri)).toLowerCase()}:${line}`;
     /** Go to Implementation's targets, as `file:line`. */
     const implemented = async (file: string, line: number, character: number, token?: CancellationToken): Promise<string[]> => {
-        const d = await new ImplementationProvider().provideImplementation(docs.get(file)!, { line, character }, token);
-        return (d ? (Array.isArray(d) ? d : [d]) : []).map(l => where(l.uri, l.range.start.line));
+        const d = await new ImplementationProvider().provideImplementation(docs.get(file)!, { line, character }, token);        return (d ? (Array.isArray(d) ? d : [d]) : []).map(l => where(l.uri, l.range.start.line));
     };
     /** Find All References' results as `file:line`, sorted. */
     const refs = async (file: string, line: number, character: number): Promise<string[]> => {
@@ -341,5 +340,64 @@ suite('#1008 two classes implementing the interface', () => {
     });
     test('Go to Implementation on the prototype offers each class\'s body', async () => {
         assert.deepStrictEqual((await fx.implemented('app.clw', 7, 1)).sort(), ['app.clw:15', 'app.clw:17']);
+    });
+});
+
+suite('#1008 a call through a class member of interface type (SELF.I.Method), implementers in their own MEMBER modules', () => {
+    // The interface in its own .inc; the calling class keeps the reference as a member; the
+    // implementing class is declared in an .inc with MODULE and written in its own MEMBER module.
+    const fx = useSolution({
+        'app.clw': [
+            '  PROGRAM',                                        // 0
+            "  INCLUDE('ishut.inc'),ONCE",                      // 1
+            "  INCLUDE('calc.inc'),ONCE",                       // 2
+            "  INCLUDE('impl.inc'),ONCE",                       // 3
+            '  CODE',                                           // 4
+        ],
+        'ishut.inc': [
+            'IShut        INTERFACE',                           // 0
+            ONE,                                                // 1
+            TWO,                                                // 2
+            '             END',                                 // 3
+        ],
+        'calc.inc': [
+            "Calc         CLASS,TYPE,MODULE('calc.clw')",       // 0
+            'I              &IShut',                            // 1
+            'Run            PROCEDURE()',                       // 2
+            '             END',                                 // 3
+        ],
+        'impl.inc': [
+            "Impl         CLASS,TYPE,IMPLEMENTS(IShut),MODULE('impl.clw')", // 0
+            '             END',                                 // 1
+        ],
+        'impl.clw': [
+            "  MEMBER('app.clw')",                              // 0
+            BODY_ONE,                                           // 1
+            '  CODE',                                           // 2
+            BODY_TWO,                                           // 3
+            '  CODE',                                           // 4
+        ],
+        'calc.clw': [
+            "  MEMBER('app.clw')",                              // 0
+            'Calc.Run     PROCEDURE()',                         // 1
+            '  CODE',                                           // 2
+            '  SELF.I.Shut(1, 2)',                              // 3
+            '  SELF.I.Shut(1)',                                 // 4
+        ],
+    });
+
+    // Column 10 is inside `Shut` on each call line.
+    test('Go to Implementation from each call opens its own overload\'s body', async () => {
+        assert.deepStrictEqual(await fx.implemented('calc.clw', 3, 10), ['impl.clw:3']);
+        assert.deepStrictEqual(await fx.implemented('calc.clw', 4, 10), ['impl.clw:1']);
+    });
+    test('Find All References from a call lists its own overload\'s prototype, body and calls', async () => {
+        const found = await fx.refs('calc.clw', 3, 10);
+        for (const want of ['ishut.inc:2', 'impl.clw:3', 'calc.clw:3']) assert.ok(found.includes(want), `${want} missing from ${found.join(', ')}`);
+        for (const not of ['ishut.inc:1', 'impl.clw:1', 'calc.clw:4']) assert.ok(!found.includes(not), `${not} wrongly in ${found.join(', ')}`);
+    });
+    test('Go to Implementation on each prototype opens its own body', async () => {
+        assert.deepStrictEqual(await fx.implemented('ishut.inc', 1, 1), ['impl.clw:1']);
+        assert.deepStrictEqual(await fx.implemented('ishut.inc', 2, 1), ['impl.clw:3']);
     });
 });
