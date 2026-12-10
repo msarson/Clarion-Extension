@@ -29,7 +29,9 @@ import { serverSettings } from '../serverSettings';
  * Compiled and run on C10 and C12: `&PBase` holding a PKid reaches PBase.Shut; `&PKid` and
  * `&PGrand` reach PKid.Shut; `&PSib` reaches PBase.Shut; SELF in PBase.Run reaches PBase.Shut on
  * a PKid; SELF in PKid.Go reaches PKid.Shut; PARENT.Shut in PKid.Shut reaches PBase.Shut. GKid
- * (a GROUP member before its Shut) and CKid (its Shut continued with `|`) hide it the same way.
+ * (a GROUP member before its Shut) and CKid (its Shut continued with `|`) hide it the same way, as
+ * do QMKid (a method named Queue before its Shut), PreKid (a `Pre:G GROUP` member) and TKid (member
+ * structures ended by a one-line `GROUP(T) END`, `END ! comment`, a lone `.`, and two nested GROUPs).
  */
 const FILES: { [rel: string]: string[] } = {
     'app.clw': [
@@ -70,6 +72,34 @@ const FILES: { [rel: string]: string[] } = {
         'Shut        PROCEDURE(|',                                             // 26
         '              LONG n)',                                               // 27
         '          END',                                                       // 28
+        'PointT    GROUP,TYPE',                                                // 29
+        'X           LONG',                                                    // 30
+        '          END',                                                       // 31
+        "QMKid     CLASS(PBase),TYPE,MODULE('base.clw'),LINK('base.clw')",     // 32
+        'Queue       PROCEDURE(LONG n)',                                       // 33  a method named Queue
+        'Shut        PROCEDURE(LONG n)',                                       // 34
+        '          END',                                                       // 35
+        "PreKid    CLASS(PBase),TYPE,MODULE('base.clw'),LINK('base.clw')",     // 36
+        'Pre:G       GROUP',                                                   // 37
+        'F             LONG',                                                  // 38
+        '            END',                                                     // 39
+        'Shut        PROCEDURE(LONG n)',                                       // 40
+        '          END',                                                       // 41
+        "TKid      CLASS(PBase),TYPE,MODULE('base.clw'),LINK('base.clw')",     // 42
+        'Pt          GROUP(PointT) END',                                       // 43
+        'Box         GROUP',                                                   // 44
+        'W             LONG',                                                  // 45
+        '            END ! box',                                               // 46
+        'Sack        GROUP',                                                   // 47
+        'N             LONG',                                                  // 48
+        '            .',                                                       // 49
+        'Nest        GROUP',                                                   // 50
+        'Inner         GROUP',                                                 // 51
+        'V               LONG',                                                // 52
+        '              END',                                                   // 53
+        '            END',                                                     // 54
+        'Shut        PROCEDURE(LONG n)',                                       // 55
+        '          END ! end of TKid',                                         // 56
     ],
     'base.clw': [
         "  MEMBER('app.clw')",                      // 0
@@ -98,6 +128,14 @@ const FILES: { [rel: string]: string[] } = {
         '  CODE',                                   // 23
         'CKid.Shut      PROCEDURE(LONG n)',         // 24
         '  CODE',                                   // 25
+        'QMKid.Queue    PROCEDURE(LONG n)',         // 26
+        '  CODE',                                   // 27
+        'QMKid.Shut     PROCEDURE(LONG n)',         // 28
+        '  CODE',                                   // 29
+        'PreKid.Shut    PROCEDURE(LONG n)',         // 30
+        '  CODE',                                   // 31
+        'TKid.Shut      PROCEDURE(LONG n)',         // 32
+        '  CODE',                                   // 33
     ],
     'outer.inc': [
         "Outer     CLASS,TYPE,MODULE('outer.clw'),LINK('outer.clw')",          // 0
@@ -109,8 +147,11 @@ const FILES: { [rel: string]: string[] } = {
         'PN          &PNew',                                                   // 6
         'PGK         &GKid',                                                   // 7
         'PCK         &CKid',                                                   // 8
-        'Run         PROCEDURE()',                                             // 9
-        '          END',                                                       // 10
+        'PQM         &QMKid',                                                  // 9
+        'PPK         &PreKid',                                                 // 10
+        'PTK         &TKid',                                                   // 11
+        'Run         PROCEDURE()',                                             // 12
+        '          END',                                                       // 13
     ],
     'outer.clw': [
         "  MEMBER('app.clw')",                      // 0
@@ -128,6 +169,9 @@ const FILES: { [rel: string]: string[] } = {
         '  k.Shut(7)',                              // 12
         '  SELF.PGK.Shut(8)',                       // 13
         '  SELF.PCK.Shut(9)',                       // 14
+        '  SELF.PQM.Shut(10)',                      // 15
+        '  SELF.PPK.Shut(11)',                      // 16
+        '  SELF.PTK.Shut(12)',                      // 17
     ],
 };
 
@@ -266,6 +310,18 @@ suite('References and Rename: a subclass method that hides a method that is not 
 
     test('a class whose method is continued with a bar hides it the same way', async () => {
         assert.deepStrictEqual(await refs('base.inc', 26, 0), ['base.clw:24', 'base.inc:26', 'outer.clw:14']);
+    });
+
+    test('a class with a method named Queue before its method hides it the same way', async () => {
+        assert.deepStrictEqual(await refs('base.inc', 34, 0), ['base.clw:28', 'base.inc:34', 'outer.clw:15']);
+    });
+
+    test('a class with a GROUP member whose label has a prefix hides it the same way', async () => {
+        assert.deepStrictEqual(await refs('base.inc', 40, 0), ['base.clw:30', 'base.inc:40', 'outer.clw:16']);
+    });
+
+    test("a class whose member structures end every way a structure can hides it the same way", async () => {
+        assert.deepStrictEqual(await refs('base.inc', 55, 0), ['base.clw:32', 'base.inc:55', 'outer.clw:17']);
     });
 });
 
