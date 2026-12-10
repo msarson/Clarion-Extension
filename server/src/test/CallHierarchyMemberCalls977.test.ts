@@ -409,6 +409,9 @@ suite('Call hierarchy: a built-in call after a `.` terminator (#967 rule, #977 r
         const items = await provider.prepare(doc, { line: 6, character: 1 });
         assert.ok(items?.length, 'the PROGRAM item');
         assert.deepStrictEqual(shape(await provider.outgoingCalls(items![0])), ['Clip@9: 8:2']);
+        // Go to Implementation reads it the same way: the built-in has no body to open.
+        const impl = await new ImplementationProvider().provideImplementation(doc, { line: 7, character: LINES[7].indexOf('Clip') + 1 });
+        assert.strictEqual(impl, null, `Ctrl+F12 on the built-in: ${JSON.stringify(impl)}`);
     });
 });
 
