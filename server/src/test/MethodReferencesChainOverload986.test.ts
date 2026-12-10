@@ -210,8 +210,8 @@ suite('References: method calls through a chain (#986)', () => {
         assert.deepStrictEqual(await fx.refs('base.clw', 5, 4), KID_OPEN);
     });
 
-    // The call hierarchy's items are implementations: on the class-body prototype in the include
-    // file it offers no item, so it starts from the header and from a chain call.
+    // The call hierarchy's items are implementations: it starts from the header and from a chain
+    // call (and, since #991, from the class-body prototype in the include file too).
     test('the call hierarchy lists Outer.Run as a caller of Base.Open, at the chain calls', async () => {
         const expected = ['Outer.Run@outer.clw:5', 'Outer.Run@outer.clw:6'];
         assert.deepStrictEqual(await fx.incoming('base.clw', 3, 5), expected);

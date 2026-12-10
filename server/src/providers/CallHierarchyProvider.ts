@@ -165,6 +165,15 @@ export class CallHierarchyProvider {
         const own = tokens.find(t => t.line === position.line && isCallable(t));
         if (own) return [this.itemFor(document.uri, tokens, own)];
 
+        // #991: on a method's prototype in a class body, the method: its implementation, as Go to
+        // Implementation finds it from the prototype, else the prototype. An include file has no
+        // containing procedure and no program code to fall back to.
+        const prototype = tokens.find(t => t.line === position.line && t.subType === TokenType.MethodDeclaration && !!t.label);
+        if (prototype) {
+            const target = await this.resolveCallee(document, { line: position.line, character: prototype.start + 1 }, cancel);
+            if (target) return [target];
+        }
+
         // 2. On a call site: the callee (its implementation where one exists).
         const at = this.tokenAt(tokens, position);
         if (at) {
