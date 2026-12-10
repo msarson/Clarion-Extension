@@ -78,6 +78,7 @@ All notable changes to the Clarion Extension are documented here.
 - **Find All References and Rename handle a method declaration continued with `|`.** A `VIRTUAL` or `DERIVED` on the continuation line is now seen, and References and Rename from a continued overload pick that overload. [#998](https://github.com/msarson/Clarion-Extension/issues/998)
 - **Find All References, Rename and incoming calls reach members through a label spelled like a control or attribute.** Uses such as `Box.Dims.Wide = 1` or `Name.Go()` were left out when the label was also a word such as `Box`, `List`, `Name`, `Type` or `Width`. [#980](https://github.com/msarson/Clarion-Extension/issues/980)
 - **Find All References, Rename, Go to Definition, Go to Implementation and hover pick an overload from a method call continued with `|`.** The arguments on the continuation lines now count, so a call split across lines reaches the same overload as on one line. [#999](https://github.com/msarson/Clarion-Extension/issues/999)
+- **A label spelled Embed or Endsection is read as a label.** A class such as `Embed CLASS` declared nothing, so its members, its method implementations and the uses through it were missed. Neither word is a compiler directive. [#1000](https://github.com/msarson/Clarion-Extension/issues/1000)
 
 #### Diagnostics
 
