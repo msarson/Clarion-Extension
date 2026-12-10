@@ -915,14 +915,12 @@ export class ClarionTokenizer {
                     // broke call-site argument typing / hover-F12 overload resolution. Consume the
                     // WHOLE identifier as a Variable instead.
                     //
-                    // Restricted to CODE sections on purpose: in a declaration section the same
-                    // shape is a parameter TYPE (`GET PROCEDURE(FILE,KEY)`) that the outline /
-                    // structure passes still expect absent here (signatures are read from raw line
-                    // text, so overload resolution is unaffected). Keeping the old single-char
-                    // advance there leaves declaration tokenization untouched.
-                    //
-                    // #996 — a word straight after a '.' is a member name in any section, never a
-                    // structure keyword: `Bag.Queue PROCEDURE` read as `Bag.ueue` without this.
+                    // Outside a CODE section the whole identifier is taken only straight after a
+                    // member dot (#996): there it is a member name, as in the header
+                    // `Bag.Queue PROCEDURE`. Anywhere else in a declaration section the same word is
+                    // a parameter TYPE (`GET PROCEDURE(FILE,KEY)`) that the outline and structure
+                    // passes expect absent, so the single-character advance stays there (signatures
+                    // are read from the raw line text, so overload resolution is unaffected).
                     const afterDot = position > 0 && line[position - 1] === '.';
                     const identMatch = inCodeSection || afterDot ? /^[A-Za-z_]\w*/.exec(line.slice(position)) : null;
                     if (identMatch) {
