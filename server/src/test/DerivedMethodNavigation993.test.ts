@@ -6,6 +6,9 @@
  *     base.clw    MEMBER: the six implementations; Kid's and Grand's call PARENT.Open(n)
  *     holder.inc  Holder and HolderKid, each with an inline GROUP member before its method
  *     holder.clw  MEMBER: their implementations
+ *     bag.inc     Bag and BagKid, with methods named Queue, Group and Record (bag.clw: MEMBER)
+ *     tidy.inc    Tidy and TidyKid, whose member structures end with a one-line `GROUP(T) END`,
+ *                 `END ! comment` and a lone `.`, and whose class ends likewise (tidy.clw: MEMBER)
  *
  * The shapes are compiled and run on Clarion 10 and 12 (the overload pair is #989's).
  *
@@ -33,6 +36,8 @@ import { DefinitionProvider } from '../providers/DefinitionProvider';
 import { HoverProvider } from '../providers/HoverProvider';
 import { CallHierarchyProvider } from '../providers/CallHierarchyProvider';
 import { ImplementationProvider } from '../providers/ImplementationProvider';
+import { MethodOverloadResolver } from '../utils/MethodOverloadResolver';
+import { TokenCache } from '../TokenCache';
 import { createReferencesFixture, ReferencesFixture, showLocation, Sources } from './support/referencesFixture';
 
 const SOURCES: Sources = {
@@ -42,9 +47,11 @@ const SOURCES: Sources = {
         '  PROGRAM',                                // 0
         "  INCLUDE('base.inc'),ONCE",               // 1
         "  INCLUDE('holder.inc'),ONCE",             // 2
-        '  MAP',                                    // 3
-        '  END',                                    // 4
-        '  CODE',                                   // 5
+        "  INCLUDE('bag.inc'),ONCE",                // 3
+        "  INCLUDE('tidy.inc'),ONCE",               // 4
+        '  MAP',                                    // 5
+        '  END',                                    // 6
+        '  CODE',                                   // 7
     ],
     'base.inc': [
         "Base      CLASS,TYPE,MODULE('base.clw'),LINK('base.clw')",            // 0
@@ -105,8 +112,75 @@ const SOURCES: Sources = {
         '  CODE',                                   // 7
         '  PARENT.Show(n)',                         // 8
     ],
+    // #993 review: methods named Queue, Group and Record are methods, not a structure's start.
+    'bag.inc': [
+        "Bag       CLASS,TYPE,MODULE('bag.clw'),LINK('bag.clw')",              // 0
+        'Queue       PROCEDURE(LONG n),VIRTUAL',                               // 1
+        'Group       PROCEDURE(LONG n),VIRTUAL',                               // 2
+        'Record      PROCEDURE(LONG n),VIRTUAL',                               // 3
+        'Show        PROCEDURE(LONG n),VIRTUAL',                               // 4
+        '          END',                                                       // 5
+        "BagKid    CLASS(Bag),TYPE,MODULE('bag.clw'),LINK('bag.clw')",         // 6
+        'Queue       PROCEDURE(LONG n),DERIVED',                               // 7
+        'Show        PROCEDURE(LONG n),DERIVED',                               // 8
+        '          END',                                                       // 9
+    ],
+    'bag.clw': [
+        "  MEMBER('app.clw')",                      // 0
+        '  MAP',                                    // 1
+        '  END',                                    // 2
+        'Bag.Queue      PROCEDURE(LONG n)',         // 3
+        '  CODE',                                   // 4
+        'Bag.Group      PROCEDURE(LONG n)',         // 5
+        '  CODE',                                   // 6
+        'Bag.Record     PROCEDURE(LONG n)',         // 7
+        '  CODE',                                   // 8
+        'Bag.Show       PROCEDURE(LONG n)',         // 9
+        '  CODE',                                   // 10
+        'BagKid.Queue   PROCEDURE(LONG n)',         // 11
+        '  CODE',                                   // 12
+        'BagKid.Show    PROCEDURE(LONG n)',         // 13
+        '  CODE',                                   // 14
+        '  SELF.Queue(1)',                          // 15
+    ],
+    // #993 review: the ways a member structure ends inside a class body - a one-line GROUP closed
+    // by END, END with a comment, a lone period - and a class closed by END with a comment or by
+    // a period.
+    'tidy.inc': [
+        'PointT    GROUP,TYPE',                                                // 0
+        'X           LONG',                                                    // 1
+        'Y           LONG',                                                    // 2
+        '          END',                                                       // 3
+        "Tidy      CLASS,TYPE,MODULE('tidy.clw'),LINK('tidy.clw')",            // 4
+        'Pt          GROUP(PointT) END',                                       // 5
+        'Box         GROUP',                                                   // 6
+        'W             LONG',                                                  // 7
+        '            END ! box',                                               // 8
+        'Sack        GROUP',                                                   // 9
+        'N             LONG',                                                  // 10
+        '            .',                                                       // 11
+        'Run         PROCEDURE(LONG n),VIRTUAL',                               // 12
+        '          END ! end of Tidy',                                         // 13
+        "TidyKid\tclass(Tidy),TYPE,MODULE('tidy.clw'),LINK('tidy.clw')",         // 14  a tab, and lowercase
+        'Pk          GROUP(PointT) END',                                       // 15
+        'Crate       GROUP',                                                   // 16
+        'H             LONG',                                                  // 17
+        '            END ! crate',                                             // 18
+        'Run         PROCEDURE(LONG n),DERIVED',                               // 19
+        '          .',                                                         // 20
+    ],
+    'tidy.clw': [
+        "  MEMBER('app.clw')",                      // 0
+        '  MAP',                                    // 1
+        '  END',                                    // 2
+        'Tidy.Run       PROCEDURE(LONG n)',         // 3
+        '  CODE',                                   // 4
+        '  SELF.Box.W = n',                         // 5
+        'TidyKid.Run    PROCEDURE(LONG n)',         // 6
+        '  CODE',                                   // 7
+        '  PARENT.Run(n)',                          // 8
+    ],
 };
-
 /** Each implementation header, with the column of its method name, and its own prototype. */
 const HEADERS: Array<{ file: string; line: number; character: number; prototype: string; item: string }> = [
     { file: 'base.clw', line: 3, character: 6, prototype: 'base.inc:1', item: 'Base.Open@base.clw:3' },
@@ -117,7 +191,21 @@ const HEADERS: Array<{ file: string; line: number; character: number; prototype:
     { file: 'base.clw', line: 15, character: 7, prototype: 'base.inc:10', item: 'Grand.Open@base.clw:15' },
     { file: 'holder.clw', line: 3, character: 8, prototype: 'holder.inc:5', item: 'Holder.Show@holder.clw:3' },
     { file: 'holder.clw', line: 6, character: 11, prototype: 'holder.inc:11', item: 'HolderKid.Show@holder.clw:6' },
+    { file: 'bag.clw', line: 3, character: 5, prototype: 'bag.inc:1', item: 'Bag.Queue@bag.clw:3' },
+    { file: 'bag.clw', line: 5, character: 5, prototype: 'bag.inc:2', item: 'Bag.Group@bag.clw:5' },
+    { file: 'bag.clw', line: 7, character: 5, prototype: 'bag.inc:3', item: 'Bag.Record@bag.clw:7' },
+    { file: 'bag.clw', line: 9, character: 5, prototype: 'bag.inc:4', item: 'Bag.Show@bag.clw:9' },
+    { file: 'bag.clw', line: 11, character: 8, prototype: 'bag.inc:7', item: 'BagKid.Queue@bag.clw:11' },
+    { file: 'bag.clw', line: 13, character: 8, prototype: 'bag.inc:8', item: 'BagKid.Show@bag.clw:13' },
+    { file: 'tidy.clw', line: 3, character: 6, prototype: 'tidy.inc:12', item: 'Tidy.Run@tidy.clw:3' },
+    { file: 'tidy.clw', line: 6, character: 9, prototype: 'tidy.inc:19', item: 'TidyKid.Run@tidy.clw:6' },
 ];
+/**
+ * #996: the tokenizer reads the header `Bag.Queue PROCEDURE` as `Bag.ueue`, and so for a method named
+ * Group or Record; the call hierarchy names its item by that label. Those methods stay out of the
+ * prototype loops until it is fixed.
+ */
+const NOT_UNTIL_996 = (h: { item: string }) => !/\.(Queue|Group|Record)@/i.test(h.item);
 
 const where = (l: Location) => showLocation(l.uri, l.range.start.line);
 
@@ -165,13 +253,28 @@ suite('Derived methods implemented in a MEMBER module (#993, #991)', () => {
         });
     }
 
+    // #993 review: the class-body scan behind F12 and hover reads a method named Queue, Group or
+    // Record as a method; taken for a structure that never closes, it skipped the rest of the body.
+    // F12 reaches these through a later fallback too, so the scan is asked directly.
+    test('the class-body scan finds the methods of a class that has methods named Queue, Group and Record', () => {
+        const doc = fx.open('bag.clw');
+        const tokens = TokenCache.getInstance().getTokens(doc);
+        const lines = doc.getText().split(/\r?\n/);
+        const found = HEADERS.filter(h => h.file === 'bag.clw').map(h => {
+            const [cls, method] = lines[h.line].split(/\s+/)[0].split('.');
+            const d = new MethodOverloadResolver().findMethodDeclaration(cls, method, doc, tokens, 1, lines[h.line]);
+            return `${cls}.${method} -> ${d ? showLocation(d.file, d.line) : 'none'}`;
+        });
+        assert.deepStrictEqual(found, HEADERS.filter(h => h.file === 'bag.clw').map(h => `${h.item.split('@')[0]} -> ${h.prototype}`));
+    });
+
     // #991
 
-    for (const h of HEADERS) {
+    for (const h of HEADERS.filter(NOT_UNTIL_996)) {
         const [file, line] = h.prototype.split(':');
         test(`call hierarchy on the prototype at ${h.prototype} gives the header's item ${h.item}`, async () => {
-            assert.deepStrictEqual(await prepared(file, Number(line), 1), [h.item]);
             assert.deepStrictEqual(await prepared(h.file, h.line, h.character), [h.item], 'from the header (control)');
+            assert.deepStrictEqual(await prepared(file, Number(line), 1), [h.item], 'from the prototype');
         });
     }
 
@@ -196,7 +299,7 @@ suite('Derived methods implemented in a MEMBER module (#993, #991)', () => {
         });
     }
 
-    for (const h of HEADERS) {
+    for (const h of HEADERS.filter(NOT_UNTIL_996)) {
         const [file, line] = h.prototype.split(':');
         test(`hover on the prototype at ${h.prototype} links its own body ${h.file}:${h.line}`, async () => {
             assert.strictEqual(await hoverTarget(file, Number(line), 1), `${h.file}:${h.line}`);
