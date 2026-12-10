@@ -24,7 +24,7 @@ interface DllProjectLike {
 import { TokenHelper } from '../utils/TokenHelper';
 import { ChainedPropertyResolver, ChainedMemberInfo } from '../utils/ChainedPropertyResolver';
 import { documentLines, LineReader, textBeforeDot as receiverTextBeforeDot } from '../utils/ContinuedReceiver';
-import { countParametersInCall, countParametersInDeclaration, getDeclarationLineText, isVirtualPrototype } from '../utils/ClassMemberScan';
+import { countParametersInCall, countParametersInDeclaration, getDeclarationLineText, isVirtualPrototype, logicalLine } from '../utils/ClassMemberScan';
 import { MemberLocatorService } from '../services/MemberLocatorService';
 import { DottedAccessResolver } from '../services/DottedAccessResolver';
 import { resolveEnclosingClassName } from '../utils/EnclosingClassResolver';
@@ -170,6 +170,11 @@ export class ReferencesProvider {
     private dottedAccess = new DottedAccessResolver(this.memberLocator, new MethodOverloadResolver());
     /** #924 — the MAP lookup Go to Definition uses at a procedure call. */
     private mapResolver = new MapProcedureResolver();
+    /**
+     * #994 — the child → parent pairs a family was built from, for the PARENT rule
+     * (findMemberReferencesInFile's isInTargetClass).
+     */
+    private familyParents = new WeakMap<Set<string>, Map<string, string>>();
 
     constructor() {
         this.tokenCache = TokenCache.getInstance();
@@ -1432,10 +1437,13 @@ export class ReferencesProvider {
             // Try in-memory document text first if cursor file matches; then check TokenCache
             // for cross-file in-memory documents (cursor in MEMBER, decl in PROGRAM file —
             // 671d7cd8 cross-file path); fall back to disk for production-loaded files.
+            // #994: the declaration read whole (logicalLine), so a prototype continued with `|`
+            // gives its full signature.
             let declLineText: string | null = null;
+            const declOf = (text: string): string | null => logicalLine(text.split(/\r?\n/), filterDeclLine) || null;
             const docFsPath = decodeURIComponent(document.uri.replace(/^file:\/\/\//i, ''));
             if (docFsPath.replace(/\\/g, '/').toLowerCase() === declFileNorm) {
-                declLineText = document.getText().split(/\r?\n/)[filterDeclLine] ?? null;
+                declLineText = declOf(document.getText());
             }
             if (!declLineText) {
                 // Cross-file in-memory case (e.g. caller-cursor in MEMBER, decl in PROGRAM).
@@ -1443,11 +1451,12 @@ export class ReferencesProvider {
                 // bridges FRG-lowercased vs original-case URIs.
                 const cachedText = this.tokenCache.getDocumentTextByUriCaseInsensitive(filterDeclUri);
                 if (cachedText) {
-                    declLineText = cachedText.split(/\r?\n/)[filterDeclLine] ?? null;
+                    declLineText = declOf(cachedText);
                 }
             }
             if (!declLineText) {
-                declLineText = getDeclarationLineText(filterDeclFsPath, filterDeclLine);
+                const diskText = this.readFileTextForUri(filterDeclUri);
+                declLineText = diskText === null ? null : declOf(diskText);
             }
             if (declLineText && ProcedureUtils.containsProcedureKeyword(declLineText)) { // #247: PROCEDURE ≡ FUNCTION
                 const { minArgs, maxArgs } = prototypeArity(declLineText); // #967: shared
@@ -1544,6 +1553,11 @@ export class ReferencesProvider {
         const hidden = overloadFilter?.declSignature && !overloadFilter.anchorVirtual
             ? { member: memberName, signature: overloadFilter.declSignature }
             : undefined;
+        if (className && !overloadFilter?.declSignature) {
+            // No prototype read for the anchor: whether it is virtual is unknown, so no subclass is
+            // taken for hiding it and the family stays whole.
+            this.trace({ hiding_skipped: 'no_signature' });
+        }
         const classFamily = className
             ? await this.buildClassFamily(className, filesToSearch, token, hidden)
             : undefined;
@@ -2577,25 +2591,39 @@ export class ReferencesProvider {
     }
 
     /**
-     * #994 — the child → parent pairs a family was built from, for the PARENT rule
-     * (findMemberReferencesInFile's isInTargetClass).
-     */
-    private familyParents = new WeakMap<Set<string>, Map<string, string>>();
-
-    /**
      * #994 — whether the CLASS whose declaration starts at `classIndex` of `text` declares a
      * method `memberRe` names with a signature matching `signature`: its body's column-0
-     * prototypes, up to the END (or `.`) that closes it.
+     * prototypes, each read whole (logicalLine, so one continued with `|` is compared entire),
+     * up to the END (or `.`) that closes the class. A GROUP, QUEUE or RECORD data member opens
+     * a structure whose own END does not close the class (the nesting of
+     * scanClassBodyForAllMembers).
      */
     private classBodyDeclares(text: string, classIndex: number, memberRe: RegExp, signature: string): boolean {
         const eol = text.indexOf('\n', classIndex);
+        const header = TokenCache.codePart(text.slice(classIndex, eol < 0 ? text.length : eol).replace(/\r$/, '')).trim();
+        if (/(\bEND|\.)$/i.test(header)) return false; // `Kid CLASS(Base) END`: an empty body
+        const lines: string[] = [];
         let pos = eol < 0 ? text.length : eol + 1;
-        for (let n = 0; n < 1000 && pos < text.length; n++) {
+        while (lines.length < 1000 && pos < text.length) {
             const next = text.indexOf('\n', pos);
-            const line = text.slice(pos, next < 0 ? text.length : next).replace(/\r$/, '');
+            lines.push(text.slice(pos, next < 0 ? text.length : next).replace(/\r$/, ''));
             pos = next < 0 ? text.length : next + 1;
-            if (/^\s*(END\b|\.\s*(!.*)?$)/i.test(line)) return false;
-            if (memberRe.test(line) && this.overloadResolver.signaturesMatch(signature, line)) return true;
+        }
+        let depth = 0;
+        for (let k = 0; k < lines.length; k++) {
+            if (k > 0 && ClarionTokenizer.endsWithContinuation(lines[k - 1])) continue; // read with the line it continues
+            const code = TokenCache.codePart(lines[k]).trim();
+            if (/^(\w+\s+)?(GROUP|QUEUE|RECORD)\b/i.test(code)) {
+                if (!/(\bEND|\.)$/i.test(code)) depth++; // a one-line `G GROUP(T) END` opens nothing
+                continue;
+            }
+            if (/^(END|\.)$/i.test(code)) {
+                if (depth === 0) return false;
+                depth--;
+                continue;
+            }
+            if (depth > 0 || !memberRe.test(lines[k])) continue;
+            if (this.overloadResolver.signaturesMatch(signature, logicalLine(lines, k))) return true;
         }
         return false;
     }
@@ -3549,7 +3577,7 @@ export class ReferencesProvider {
                         // semantics) when no signature is captured.
                         let isSigMatch = isMatchedDeclaration(token.line, fileUriNorm);
                         if (overloadFilter?.declSignature && fileLines) {
-                            const candidateSig = fileLines[token.line]?.trim() ?? '';
+                            const candidateSig = logicalLine(fileLines, token.line).trim(); // #994: continued with `|`
                             isSigMatch = candidateSig.length > 0 &&
                                 this.overloadResolver.signaturesMatch(overloadFilter.declSignature, candidateSig);
                         }
@@ -3581,7 +3609,7 @@ export class ReferencesProvider {
                         // maxArgs are populated (e.g. dot-access path's pre-fe254d6f
                         // arity-only filter for non-procedure callers).
                         if (overloadFilter && fileLines) {
-                            const implLineText = fileLines[token.line] ?? '';
+                            const implLineText = logicalLine(fileLines, token.line); // #994: continued with `|`
                             if (overloadFilter.declSignature) {
                                 const candidateSig = implLineText.trim();
                                 if (!candidateSig ||
@@ -5189,7 +5217,7 @@ export class ReferencesProvider {
                 // signaturesMatch (fe254d6f). Bare references with no parens pass through.
                 if (overloadFilter && overloadFilter.declSignature && procedureDeclLines.has(token.line)) {
                     const lines = getCandidateFileLines();
-                    const candidateSig = lines?.[token.line]?.trim();
+                    const candidateSig = lines ? logicalLine(lines, token.line).trim() : undefined; // #994: continued with `|`
                     if (!candidateSig || !this.overloadResolver.signaturesMatch(overloadFilter.declSignature, candidateSig)) {
                         continue;
                     }
