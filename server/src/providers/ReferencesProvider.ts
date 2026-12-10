@@ -3012,11 +3012,17 @@ export class ReferencesProvider {
                 .map(t => t.line))
             : new Set<number>();
 
-        // A SELF/PARENT-rooted chain ending in the member (`SELF.Field.Member`). With a receiver
-        // prefix from the cursor it is compared with that; without one, any class's `Field` matched
-        // here, so the hit goes to pendingChains for the receiver's class check.
+        // A SELF/PARENT-rooted chain ending in the member (`SELF.Field.Member`). Any class's `Field`
+        // matches here, so the hit goes to pendingChains for the receiver's class check. #986: so
+        // it does whatever the cursor's own receiver was, when the class is known: a cursor on
+        // `SELF.Inner.Open(1)` or on the `Base.Open PROCEDURE` header compared every receiver
+        // with its own text, `SELF.Inner` or `Base`, and a chain through another receiver of the
+        // class, or any chain from the header, was dropped. With no class, the text decides.
+        const typeChecksChains = !!classLower && !!pendingChains;
+        const chainReceiverMayMatch = (receiverLower: string): boolean =>
+            typeChecksChains || !chainPrefixLower || receiverLower === chainPrefixLower;
         const addChainHit = (location: Location, receiver: string): void => {
-            if (!chainPrefixLower && pendingChains) pendingChains.push({ location, receiver, line: location.range.start.line });
+            if (pendingChains && (typeChecksChains || !chainPrefixLower)) pendingChains.push({ location, receiver, line: location.range.start.line });
             else locations.push(location);
         };
 
@@ -3129,7 +3135,7 @@ export class ReferencesProvider {
                     }
                     locations.push(location);
                 } else if (/^(self|parent)\./.test(receiverLower)) {
-                    if (!chainPrefixLower || receiverLower === chainPrefixLower) addChainHit(location, receiver);
+                    if (chainReceiverMayMatch(receiverLower)) addChainHit(location, receiver);
                 } else if (!receiver.includes('.') && (classLower || chainPrefixLower)) {
                     if (isTargetVariableReceiver(receiverLower, token.line)) locations.push(location);
                 }
@@ -3165,7 +3171,7 @@ export class ReferencesProvider {
                                penultimate !== memberLower) {
                         // 3+ segment all-in-one: SELF.X.Member (e.g. SELF.Sort.Thumb tokenized as one token)
                         const prefixOfToken = token.value.substring(0, token.value.lastIndexOf('.')).toLowerCase();
-                        if (!chainPrefixLower || prefixOfToken === chainPrefixLower) {
+                        if (chainReceiverMayMatch(prefixOfToken)) {
                             if (isCompatibleCallSite(i)) {
                                 addChainHit(Location.create(fileUri,
                                     Range.create(token.line, token.start + token.value.lastIndexOf('.') + 1,
@@ -3186,10 +3192,7 @@ export class ReferencesProvider {
                             /^(self|parent)\b/i.test(prev.value)) {
                             // Full chain = prev.value + "." + token.value
                             const fullChain = (prev.value + '.' + token.value).toLowerCase();
-                            const expectedChain = chainPrefixLower
-                                ? chainPrefixLower + '.' + memberLower
-                                : null;
-                            if (!expectedChain || fullChain === expectedChain) {
+                            if (chainReceiverMayMatch(fullChain.substring(0, fullChain.lastIndexOf('.')))) {
                                 if (isCompatibleCallSite(i)) {
                                     const receiver = prev.value + '.' + token.value;
                                     addChainHit(Location.create(fileUri,
@@ -3310,16 +3313,18 @@ export class ReferencesProvider {
             }
 
             // Phase B+ Tier 4 — SELF.field.method receiver tokenizes as
-            // StructureField("SELF.X") + Function("Method"). Catch the Function-token
-            // path here when no chainPrefix propagates from the cursor side. Look up
-            // X via the enclosing class's data members and confirm type matches family.
+            // StructureField("SELF.X") + Function("Method"). Look up X via the enclosing
+            // class's data members and confirm type matches family.
+            // #986: a field the scanned file does not declare (the class is declared in an
+            // include file), a longer chain (`SELF.A.B.Method()`), and a cursor with a receiver
+            // of its own (on a call, or on the implementation header) skipped this, and the
+            // call was no reference. Those go to the receiver's class check (addChainHit).
             if ((token.type === TokenType.Function || token.type === TokenType.Variable) &&
-                token.value.toLowerCase() === memberLower &&
-                !chainPrefixLower && classLower) {
+                token.value.toLowerCase() === memberLower && classLower) {
                 const prev = i > 0 ? tokens[i - 1] : null;
                 if (prev && prev.type === TokenType.StructureField && prev.line === token.line) {
                     const prevParts = prev.value.split('.');
-                    if (prevParts.length === 2 && prevParts[0].toLowerCase() === 'self') {
+                    if (!chainPrefixLower && prevParts.length === 2 && prevParts[0].toLowerCase() === 'self') {
                         const fieldKey = 'self.' + prevParts[1].toLowerCase();
                         const fieldType = this.scopeTypeIndex.lookupVarTypeAtLine(
                             fileVarIndex, effectiveGlobalScope, token.line, fieldKey);
@@ -3335,6 +3340,17 @@ export class ReferencesProvider {
                                 }
                             }
                         }
+                    }
+                    if (token.type === TokenType.Function && typeChecksChains &&
+                        prev.start + prev.value.length + 1 === token.start &&
+                        /^(self|parent)\./i.test(prev.value) &&
+                        !prev.value.toLowerCase().endsWith('.' + memberLower)) {
+                        if (isCompatibleCallSite(i)) {
+                            addChainHit(Location.create(fileUri,
+                                Range.create(token.line, token.start, token.line, token.start + token.value.length)),
+                                prev.value);
+                        }
+                        continue;
                     }
                 }
             }
@@ -3393,7 +3409,7 @@ export class ReferencesProvider {
                         // Implicit dot: StructureField "SELF.Sort" immediately before Variable "Thumb"
                         // (tokenizer splits SELF.Sort.Thumb into StructureField + Variable).
                         // If we know the exact chain prefix, verify the StructureField value matches it.
-                        if (!chainPrefixLower || prev.value.toLowerCase() === chainPrefixLower) {
+                        if (chainReceiverMayMatch(prev.value.toLowerCase())) {
                             if (isCompatibleCallSite(i)) {
                                 addChainHit(Location.create(fileUri,
                                     Range.create(token.line, token.start, token.line, token.start + token.value.length)),
