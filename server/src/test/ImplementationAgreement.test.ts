@@ -371,6 +371,73 @@ suite('A member call named like a MAP procedure (#976)', () => {
     });
 });
 
+suite('A member call named like a MAP procedure, each declared in another file (#976)', () => {
+    // The class is declared in an include and implemented in its MODULE; the procedure is
+    // prototyped in the caller's MAP and implemented in another member module. Only the
+    // caller is open.
+    const WORKER_INC = [
+        "Worker      CLASS,TYPE,MODULE('worker.clw')",
+        'Open          PROCEDURE(LONG)',              // 1
+        '            END',
+    ];
+    const WORKER_CLW = [
+        '  MEMBER()',
+        "  INCLUDE('worker.inc'),ONCE",
+        '  MAP',
+        '  END',
+        'Worker.Open PROCEDURE(LONG n)',               // 4
+        '  CODE',
+    ];
+    const PROCS_CLW = [
+        '  MEMBER()',
+        '  MAP',
+        '  END',
+        'Open        PROCEDURE(LONG n)',               // 3
+        '  CODE',
+    ];
+    const CALLER = [
+        '  MEMBER()',
+        "  INCLUDE('worker.inc'),ONCE",
+        '  MAP',
+        "    MODULE('procs.clw')",
+        '      Open(LONG)',                            // 4
+        '    END',
+        '  END',
+        'Run         PROCEDURE',
+        'W             Worker',
+        '  CODE',
+        '  W.Open(1)',                                 // 10
+        '  Open(1)',                                   // 11
+    ];
+    const FILES: Record<string, string[]> = {
+        'worker.inc': WORKER_INC, 'worker.clw': WORKER_CLW, 'procs.clw': PROCS_CLW, 'caller.clw': CALLER,
+    };
+    let fx: DiskSolution;
+
+    suiteSetup(() => {
+        setServerInitialized(true);
+        fx = createDiskSolution(FILES);
+    });
+    suiteTeardown(() => fx.dispose());
+
+    const show = (d: any) => definitionLocations(d).map(l => `${l.file.split('/').pop()}:${l.line}`).join(', ');
+
+    for (const [line, f12, ctrlF12] of [[10, 'worker.inc:1', 'worker.clw:4'], [11, 'caller.clw:4', 'procs.clw:3']] as const) {
+        test(`${CALLER[line].trim()}: F12 -> ${f12}, Ctrl+F12 -> ${ctrlF12}`, async () => {
+            TokenCache.getInstance().clearAllTokens();
+            const doc = fx.open('caller.clw');
+            const position = { line, character: CALLER[line].indexOf('Open') + 1 };
+            const def = await new DefinitionProvider().provideDefinition(doc, position);
+            const impl = await new ImplementationProvider().provideImplementation(doc, position);
+            const hover = await new HoverProvider().provideHover(doc, position);
+            const detail = `F12 -> ${show(def)}; Ctrl+F12 -> ${show(impl)}`;
+            assert.strictEqual(show(def), f12, detail);
+            assert.strictEqual(show(impl), ctrlF12, detail);
+            assert.strictEqual(classifyAgreement(hover, def), 'agree', `hover vs F12: ${detail}`);
+        });
+    }
+});
+
 suite('A call to a procedure prototyped in a nested INCLUDE (#809)', () => {
     // The caller includes a header in its global data; that header only includes a second
     // one, which carries the MAP / MODULE prototype of a procedure implemented elsewhere.
