@@ -702,9 +702,10 @@ export class ReferencesProvider {
         // #925: data spelled like the procedure is not a use of it.
         const isProcedureSearch = symbolInfo.type === 'PROCEDURE' || symbolInfo.type === 'FUNCTION';
         // ... and a call beside the data is not a use of the data (a parameter, a local, a
-        // routine's local or module data).
+        // routine's local, module data, and since #982 global data: `CLIP(S)` beside a global
+        // Clip is the built-in, in every file of the program).
         const isDataSearch = !isProcedureSearch && !searchWord.includes(':') &&
-            ['parameter', 'local', 'routine', 'module'].includes(symbolInfo.scope.type) &&
+            ['parameter', 'local', 'routine', 'module', 'global'].includes(symbolInfo.scope.type) &&
             !this.isProcedureDeclaration(symbolInfo.location.uri, symbolInfo.location.line);
         for (const fileUri of filesToSearch) {
             if (await this.yieldIfNeeded(ycPlain++, token)) return null;
