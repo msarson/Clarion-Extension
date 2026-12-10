@@ -128,6 +128,25 @@ suite('Tokenizer: a method named like a structure keyword keeps its name in the 
         assert.strictEqual(show(onLine(tokens, 19)[0]), 'StructureField:Grp.Record@2');
     });
 
+    test('a field named Record reached through its GROUP in a data section keeps its whole name', () => {
+        const lines = [
+            '  PROGRAM',                         // 0
+            '  MAP',                             // 1
+            '  END',                             // 2
+            'Grp          GROUP',                // 3
+            'Record         LONG',               // 4
+            '             END',                  // 5
+            'x            LIKE(Grp.Record)',     // 6
+            '  CODE',                            // 7
+        ];
+        const tokens = tokenize(lines);
+        const column = lines[6].indexOf('Record');
+        const covering = onLine(tokens, 6).find(t => t.start <= column && column < t.start + t.value.length);
+        assert.ok(covering && /(^|\.)Record$/.test(covering.value),
+            `the token over Record: ${onLine(tokens, 6).map(show).join(' ')}`);
+        assert.ok(!onLine(tokens, 6).some(t => t.start === column + 1), 'nothing starts one letter into the name');
+    });
+
     test('structures closed by a lone period stay structures, and so does what follows them', () => {
         const lines = [
             '  PROGRAM',                         // 0
