@@ -12,6 +12,9 @@ import * as assert from 'assert';
 import * as path from 'path';
 import { ReferencesProvider } from '../providers/ReferencesProvider';
 import { setServerInitialized } from '../serverState';
+import { Location } from 'vscode-languageserver-protocol';
+import { TextDocument } from 'vscode-languageserver-textdocument';
+import { ClarionTokenizer, Token } from '../ClarionTokenizer';
 import { TokenCache } from '../TokenCache';
 import { createReferencesFixture, ReferencesFixture, Sources } from './support/referencesFixture';
 
@@ -168,4 +171,54 @@ suite('#982 a file whose hits are all data uses is not read again for the call f
         assert.ok((real.reads.get('cal.clw') ?? 0) > (base.reads.get('cal.clw') ?? 0),
             `the control was not read by the filter: ${JSON.stringify([...real.reads])} against ${JSON.stringify([...base.reads])}`);
     });
+});
+
+/**
+ * #982 review 2 - the token pre-check (mayBeUsedAsProcedure) must answer true wherever the
+ * text test (usedAsProcedure) does, or a call is kept as a data use. Each row is a line of
+ * code holding the name Foo; the line after it is a plain statement. A `|` continuation with a
+ * comment after it is one LineContinuation token whose value is the rest of the line.
+ */
+suite('#982 the token pre-check is a superset of the text test', () => {
+    const SHAPES: Array<[string, boolean?]> = [
+        ['  Foo', true],
+        ['  Foo;', true],
+        ['  X = 1; Foo', true],
+        ['  Foo ! a comment', true],
+        ['  IF X THEN Foo.', true],
+        ['  IF X THEN Foo ELSE X = 1.'],    // the text test reads no call here (#983)
+        ['  IF X THEN X = 1 ELSE Foo.', true],
+        ['  IF X THEN Foo ; X = 1.', true],
+        ['  Foo(1)', true],
+        ['  Foo (1)', true],
+        ['  START(Foo)', true],
+        ['  START( Foo )', true],
+        ['  Foo |', true],
+        ['  Foo | ! a comment', true],
+        ['  Foo|!a comment', true],
+        ['  Foo.', true],
+        ['  Foo .'],                        // the text test reads no call here (#983)
+        ['Lbl Foo'],
+        ['Lbl  Foo;'],
+        ['  Foo = 1'],
+        ['  X = Foo'],
+        ['  X = Foo &|'],
+        ['  Foo.Field = 1'],
+        ['  IF Foo THEN X = 1.'],
+    ];
+    const provider = new ReferencesProvider() as any;
+    const mayBe = (ReferencesProvider as any).mayBeUsedAsProcedure as (tokens: Token[], loc: Location) => boolean;
+
+    for (const [shape, called] of SHAPES) {
+        test(`${JSON.stringify(shape)}${called ? ' (a call)' : ''}`, () => {
+            const lines = ['  PROGRAM', '  MAP', '  END', 'Foo LONG', 'X   LONG', '  CODE', shape, '  X = 2'];
+            const doc = TextDocument.create('file:///c:/t982/superset.clw', 'clarion', 1, lines.join('\r\n'));
+            const tokens = new ClarionTokenizer(doc.getText()).tokenize();
+            const character = shape.indexOf('Foo');
+            const loc = Location.create(doc.uri, { start: { line: 6, character }, end: { line: 6, character: character + 3 } });
+            const used = provider.usedAsProcedure(doc, loc) as boolean;
+            assert.strictEqual(used, called === true, 'the text test (the row is not the shape it claims)');
+            if (used) assert.ok(mayBe(tokens, loc), 'the token pre-check says no call where the text test says call');
+        });
+    }
 });
