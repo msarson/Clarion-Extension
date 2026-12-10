@@ -237,15 +237,15 @@ suite('#969 - a PRE named like a window control, keyword, marker, property or di
         assert.deepStrictEqual(a.refs, []);
         assert.deepStrictEqual(a.rename, []);
     });
-    // COLOR:Red is a built-in equate, and Cg's PRE is COLOR too. Go to Definition goes to Cg and
-    // hover has no card, as before. References and Rename now list the use itself, which is what
-    // they already did for any PRE:Name with no such field (`REC:Nope` under PRE(REC)).
-    test('the built-in COLOR:Red keeps its Go to Definition and hover answers', async () => {
+    // COLOR:Red is a built-in equate, and Cg's PRE is COLOR too. Cg declares no Red, so since
+    // #972 the word names no field of Cg: Go to Definition no longer goes to Cg's line, and
+    // hover still has no card.
+    test('the built-in COLOR:Red is not taken for a field of Cg', async () => {
         const a = await ask(69, 'Red');
-        assert.deepStrictEqual(a.f12, [15]);
+        assert.deepStrictEqual(a.f12, []);
         assert.strictEqual(a.hover, null);
-        assert.deepStrictEqual(a.refs, ['69:17']);
-        assert.deepStrictEqual(a.rename, ['69:17']);
+        assert.deepStrictEqual(a.refs, []);
+        assert.deepStrictEqual(a.rename, []);
     });
 
     test('the outline is the same as before', () => {

@@ -47,6 +47,29 @@ import { mayBeBuiltinUse } from '../utils/BuiltinUse'; // #963
 import { documentLines } from '../utils/ContinuedReceiver';
 
 const logger = LoggerManager.getLogger("SymbolFinderService");
+
+/** #972: a structure has the PRE asked for and declares no field of that name. */
+const NO_SUCH_FIELD = Symbol('no such field');
+
+/**
+ * #972: whether a PRE'd structure has fields its own lines do not declare - it, or a structure
+ * inside it, is a typed `QUEUE(T)` / `GROUP(T)`, or a field inside it is a `LIKE(T)`. Their
+ * fields carry the prefix too (`TQ:Amt` for `Tq QUEUE(TotQ),PRE(TQ)`, Clarion 10 and 12).
+ */
+function takesFieldsFromAType(structure: Token, tokens: Token[]): boolean {
+    const last = structure.finishesAt ?? structure.line;
+    for (let i = 0; i < tokens.length; i++) {
+        const t = tokens[i];
+        if (t.line < structure.line) continue;
+        if (t.line > last) break;
+        if (t.type === TokenType.Structure && /^(QUEUE|GROUP)$/i.test(t.value)) {
+            const next = tokens[i + 1];
+            if (next && next.line === t.line && next.value === '(') return true;
+        }
+        if (t.line > structure.line && t.type === TokenType.Label && t.dataType?.toUpperCase() === 'LIKE') return true;
+    }
+    return false;
+}
 const perfLogger = LoggerManager.getLogger("SymbolFinderService.Perf", "perf");
 
 // ─── #344: include-chain global-name index ──────────────────────────────
@@ -1130,7 +1153,7 @@ export class SymbolFinderService {
      * Finds the structure with structurePrefix="ACMDataSets" and returns scope='field'
      * so FAR only matches ACMDataSets:Record tokens (not bare "Record").
      */
-    private async findPrefixedField(word: string, tokens: Token[], document: TextDocument): Promise<SymbolInfo | null> {
+    private async findPrefixedField(word: string, tokens: Token[], document: TextDocument): Promise<SymbolInfo | null | typeof NO_SUCH_FIELD> {
         const colonIndex = word.indexOf(':');
         if (colonIndex <= 0) return null;
 
@@ -1138,7 +1161,7 @@ export class SymbolFinderService {
         const fieldName = word.substring(colonIndex + 1); // preserve original case
 
         // Search current file
-        const result = this.findPrefixedFieldInTokens(prefixUpper, fieldName, tokens, document.uri);
+        const result = this.lookUpPrefixedField(prefixUpper, fieldName, tokens, document.uri);
         if (result) return result;
 
         // If MEMBER file, search the parent PROGRAM file
@@ -1192,7 +1215,7 @@ export class SymbolFinderService {
                         ?? this.tokenCache.closedFileDocument(parentUri, await readSourceTextAsync(resolvedPath));
                     parentTokens = this.tokenCache.getTokens(parentDoc);
                 }
-                const parentResult = this.findPrefixedFieldInTokens(prefixUpper, fieldName, parentTokens, parentDoc.uri);
+                const parentResult = this.lookUpPrefixedField(prefixUpper, fieldName, parentTokens, parentDoc.uri);
                 if (parentResult) return parentResult;
             } catch (err) {
                 logger.error(`Error reading MEMBER parent file for prefixed field: ${err}`);
@@ -1207,7 +1230,7 @@ export class SymbolFinderService {
         this.chainLocator ??= new MemberLocatorService();
         const inChain = await this.chainLocator.findPrefixFieldTokenInChain(word.substring(0, colonIndex), fieldName, document);
         if (inChain) {
-            const fromChain = this.findPrefixedFieldInTokens(prefixUpper, fieldName, inChain.tokens, inChain.doc.uri);
+            const fromChain = this.lookUpPrefixedField(prefixUpper, fieldName, inChain.tokens, inChain.doc.uri);
             if (fromChain) return fromChain;
         }
 
@@ -1216,6 +1239,16 @@ export class SymbolFinderService {
 
     /** Public for #656: LikeTypeResolver looks for a PRE field in one given file (no include walk). */
     findPrefixedFieldInTokens(prefixUpper: string, fieldName: string, tokens: Token[], uri: string): SymbolInfo | null {
+        const found = this.lookUpPrefixedField(prefixUpper, fieldName, tokens, uri);
+        return found === NO_SUCH_FIELD ? null : found;
+    }
+
+    /**
+     * The PRE field `prefixUpper:fieldName` in these tokens: the field, null when no structure
+     * here has that prefix, or NO_SUCH_FIELD when one has and declares no such field (#972:
+     * `REC:Nope` is "Unknown identifier", not the structure).
+     */
+    private lookUpPrefixedField(prefixUpper: string, fieldName: string, tokens: Token[], uri: string): SymbolInfo | null | typeof NO_SUCH_FIELD {
         // #955: `REC:Item.Total` names a member of what the field is, not a field of the
         // structure; answering with the structure below sent Go to Definition to the GROUP.
         if (fieldName.includes('.')) return null;
@@ -1238,6 +1271,11 @@ export class SymbolFinderService {
             if (t.type === TokenType.Structure && t.label?.toUpperCase() === fieldNameUpper) return true;
             return false;
         });
+
+        // #972: no such field. A typed QUEUE(T) / GROUP(T), or a LIKE(T), takes fields its own
+        // lines do not declare, so the structure stays the answer there; anywhere else the
+        // word names nothing.
+        if (!childToken && !takesFieldsFromAType(structureToken, tokens)) return NO_SUCH_FIELD;
 
         // Determine the field name value to use as searchWord — preserves original casing
         const resolvedName = childToken
@@ -1948,6 +1986,8 @@ export class SymbolFinderService {
             // and without the step `MatchOption:NoCase` there resolved nothing.
             if (word.indexOf(':') > 0) {
                 const prefixedResult = await this.findPrefixedField(word, tokens, document);
+                // #972: the prefix is a structure's and the field is not one of its own: unknown.
+                if (prefixedResult === NO_SUCH_FIELD) return null;
                 if (prefixedResult) return prefixedResult;
             }
 
@@ -2055,6 +2095,12 @@ export class SymbolFinderService {
         const colonIdx = word.indexOf(':');
         if (colonIdx > 0) {
             const prefixedResult = await this.findPrefixedField(word, tokens, document);
+            // #972: the prefix is a structure's and the field is not one of its own: unknown.
+            // Stripping the prefix below would hand `REC:Nope` to a local named `Nope`.
+            if (prefixedResult === NO_SUCH_FIELD) {
+                logger.info(`❌ "${word}": the structure with that prefix declares no such field`);
+                return null;
+            }
             if (prefixedResult) {
                 logger.info(`✅ Found as prefixed field (PRE:Field): ${word}`);
                 return prefixedResult;
