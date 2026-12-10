@@ -1986,9 +1986,9 @@ export class SymbolFinderService {
             // and without the step `MatchOption:NoCase` there resolved nothing.
             if (word.indexOf(':') > 0) {
                 const prefixedResult = await this.findPrefixedField(word, tokens, document);
-                // #972: the prefix is a structure's and the field is not one of its own: unknown.
-                if (prefixedResult === NO_SUCH_FIELD) return null;
-                if (prefixedResult) return prefixedResult;
+                // #972: NO_SUCH_FIELD (the structure with that prefix has no such field) is no
+                // answer; a label written as the whole colon word may still be, below.
+                if (prefixedResult && prefixedResult !== NO_SUCH_FIELD) return prefixedResult;
             }
 
             // Try structure field (col-0 Label with a parent Structure token, e.g. queue/group fields in INC)
@@ -2093,15 +2093,17 @@ export class SymbolFinderService {
         // e.g. "ACMDataSets:Record" → find structure with structurePrefix="ACMDataSets",
         // return scope='field' so FAR only matches ACMDataSets:Record tokens (not bare "Record").
         const colonIdx = word.indexOf(':');
+        // #972: the structure with that prefix has no such field. The word is then a label
+        // written as the whole colon word (`REC:Nope EQUATE(3)`, a `Fn:Co` procedure: the
+        // tiers above and below) or unknown - never the bare name after the prefix, so the
+        // stripped retry is skipped: it handed `REC:Nope` to a local named `Nope`.
+        let noSuchField = false;
         if (colonIdx > 0) {
             const prefixedResult = await this.findPrefixedField(word, tokens, document);
-            // #972: the prefix is a structure's and the field is not one of its own: unknown.
-            // Stripping the prefix below would hand `REC:Nope` to a local named `Nope`.
             if (prefixedResult === NO_SUCH_FIELD) {
-                logger.info(`❌ "${word}": the structure with that prefix declares no such field`);
-                return null;
-            }
-            if (prefixedResult) {
+                logger.info(`"${word}": the structure with that prefix declares no such field`);
+                noSuchField = true;
+            } else if (prefixedResult) {
                 logger.info(`✅ Found as prefixed field (PRE:Field): ${word}`);
                 return prefixedResult;
             }
@@ -2109,7 +2111,7 @@ export class SymbolFinderService {
 
         // If not found and word has colon, try with stripped prefix
         const colonIndex = word.lastIndexOf(':');
-        if (colonIndex > 0) {
+        if (colonIndex > 0 && !noSuchField) {
             const searchWord = word.substring(colonIndex + 1);
             logger.info(`Full word not found, trying stripped: "${searchWord}"`);
 
