@@ -729,8 +729,11 @@ export class MethodHoverResolver {
             // Search for method implementation: ClassName.MethodName PROCEDURE
             let candidates: { lineNum: number; implParamCount: number; signature: string }[] = [];
             for (let i = 0; i < lines.length; i++) {
-                const line = logicalLine(lines, i); // #1001: a header continued with `|` whole
-                const implMatch = line.match(ClarionPatterns.METHOD_IMPLEMENTATION);
+                const first = lines[i].match(ClarionPatterns.METHOD_IMPLEMENTATION);
+                if (!first) continue;
+                // #1001: a header continued with `|` is read whole, once its first line matched
+                const line = logicalLine(lines, i);
+                const implMatch = line === lines[i] ? first : line.match(ClarionPatterns.METHOD_IMPLEMENTATION);
 
                 if (implMatch &&
                     implMatch[1].toUpperCase() === className.toUpperCase() &&
