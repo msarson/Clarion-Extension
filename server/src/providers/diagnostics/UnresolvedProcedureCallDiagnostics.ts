@@ -263,15 +263,24 @@ export function isCall(tokens: Token[], i: number): boolean {
     }
     // #960: a procedure named like an attribute (First, Name, Type ...) is called as one.
     if (t.type === TokenType.Attribute) return isAttributeNamedCall(tokens, i);
-    if (t.type !== TokenType.Variable) return false;
+    // A capitalised word right before a dot is read as a class name (`Tidy.`): with the dot a
+    // terminator, it is a bare call like any other.
+    const terminated = t.type === TokenType.Class && tokens[i + 1]?.type === TokenType.EndStatement &&
+        tokens[i + 1].line === t.line && tokens[i + 1].start === t.start + t.value.length;
+    if (t.type !== TokenType.Variable && !terminated) return false;
     const prev = tokens[i - 1];
     if (prev && prev.line === t.line) return false;
-    // A comment after a bare call (`Tidy  ! note`) leaves it a call.
-    let n = i + 1;
-    while (tokens[n]?.line === t.line && tokens[n].type === TokenType.Comment) n++;
+    // A comment after a bare call (`Tidy  ! note`, `Tidy.  ! note`) leaves it a call.
+    const skipComments = (k: number) => {
+        while (tokens[k]?.line === t.line && tokens[k].type === TokenType.Comment) k++;
+        return k;
+    };
+    const n = skipComments(i + 1);
     const after = tokens[n];
     if (!after || after.line !== t.line) return true;
-    return after.type === TokenType.EndStatement && (!tokens[n + 1] || tokens[n + 1].line !== t.line);
+    if (after.type !== TokenType.EndStatement) return false;
+    const rest = tokens[skipComments(n + 1)];
+    return !rest || rest.line !== t.line;
 }
 
 /**

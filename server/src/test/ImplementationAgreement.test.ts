@@ -393,7 +393,7 @@ suite('A dot right after `)` ends a statement; the word after it is no member (#
     ];
 
     // F12 and hover are not asserted here: they read the word there as `.Shut`, dot included,
-    // and find nothing (filed separately); the detector's part is Ctrl+F12's answer.
+    // and find nothing (#987); the detector's part is Ctrl+F12's answer.
     test('IF x THEN Tidy().Shut(1): Ctrl+F12 opens the MAP procedure Shut, not the method', async () => {
         setServerInitialized(true);
         TokenCache.getInstance().clearAllTokens();

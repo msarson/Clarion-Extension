@@ -111,6 +111,13 @@ function argumentText(lineText: string, from: number): string | null {
     if (lineText[i] !== '(') return '';
     let depth = 0;
     for (let j = i; j < lineText.length; j++) {
+        // A string literal's brackets are text (`Obj.Log(')', 1)`); `''` inside one is a quote.
+        if (lineText[j] === "'") {
+            const close = lineText.indexOf("'", j + 1);
+            if (close < 0) return null;
+            j = close;
+            continue;
+        }
         if (lineText[j] === '(') depth++;
         else if (lineText[j] === ')' && --depth === 0) return lineText.slice(i, j + 1).toUpperCase();
     }
@@ -225,17 +232,15 @@ export class CallHierarchyProvider {
                 if (!target) continue;
                 const { tokens } = target;
                 const lineOf = this.lineReader(target.document);
-                // #981 review: a member site resolves once per key in a file (see memberCallKey). SELF
-                // and PARENT mean one class in all its methods here; any other receiver is a name
-                // the procedure may declare for itself, so its scope is that procedure.
+                // #981 review: a member site resolves once per key in a file (see memberCallKey), in
+                // the scope of the procedure or method that holds it. Not wider: a receiver may be a
+                // name the procedure declares for itself, a class of one name may be declared locally
+                // in several procedures of a module (a generated app's ThisWindow), and an argument
+                // that picks an overload may be a local of each method.
                 const memo = new Map<string, Promise<CallHierarchyItem | null>>();
                 const scopeOf = (t: Token) => {
                     const owner = this.procedureOwning(tokens, t.line);
-                    const label = owner?.label ?? '';
-                    const receiver = t.value.slice(0, t.value.indexOf('.')).toUpperCase();
-                    return receiver === 'SELF' || receiver === 'PARENT'
-                        ? `class ${label.includes('.') ? label.slice(0, label.lastIndexOf('.')).toUpperCase() : label.toUpperCase()}`
-                        : `proc ${label.toUpperCase()}@${owner?.line ?? -1}`;
+                    return `${(owner?.label ?? '').toUpperCase()}@${owner?.line ?? -1}`;
                 };
                 for (const loc of locs) {
                     if (cancel?.isCancellationRequested) break;

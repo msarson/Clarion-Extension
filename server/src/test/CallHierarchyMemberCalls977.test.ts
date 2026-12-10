@@ -347,7 +347,7 @@ suite('Call hierarchy: statement shapes and cost (#977/#981 review)', () => {
         assert.deepStrictEqual(sitesOf(calls, 'ObjType.Shut@35'), [], calls.join('; '));
     });
 
-    test('incoming: one lookup per receiver, member and arguments in a file and class', async () => {
+    test('incoming: one lookup per receiver, member and arguments in a procedure or method', async () => {
         const impl = new CountingImplementation();
         const provider = new CallHierarchyProvider(undefined, impl);
         const items = await provider.prepare(doc, { line: 29, character: 1 });
