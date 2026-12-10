@@ -19,6 +19,11 @@
  * #991: Show Call Hierarchy on a method's prototype in the class body gave no item: the line
  * holds no implementation, no call and no containing procedure, and an include file has no
  * program code. It must give the item the implementation header gives, and its calls.
+ *
+ * #995: on the header of the second overload, Go to Implementation read `Base.Open` as a member
+ * access with no arguments and opened the first overload's body; from a header it is that body
+ * itself, as F12 goes to that overload's prototype. Hover on a prototype linked the first body of
+ * the name, whichever overload it was on.
  */
 import * as assert from 'assert';
 import { Location } from 'vscode-languageserver/node';
@@ -27,6 +32,7 @@ import { serverSettings } from '../serverSettings';
 import { DefinitionProvider } from '../providers/DefinitionProvider';
 import { HoverProvider } from '../providers/HoverProvider';
 import { CallHierarchyProvider } from '../providers/CallHierarchyProvider';
+import { ImplementationProvider } from '../providers/ImplementationProvider';
 import { createReferencesFixture, ReferencesFixture, showLocation, Sources } from './support/referencesFixture';
 
 const SOURCES: Sources = {
@@ -180,4 +186,20 @@ suite('Derived methods implemented in a MEMBER module (#993, #991)', () => {
             assert.deepStrictEqual(outgoing, ['Base.Open@base.clw:3'], `outgoing at ${file}:${line}`);
         }
     });
+
+    // #995
+
+    for (const h of HEADERS) {
+        test(`Go to Implementation on the header at ${h.file}:${h.line} is that body`, async () => {
+            const r = await new ImplementationProvider().provideImplementation(fx.open(h.file), { line: h.line, character: h.character });
+            assert.deepStrictEqual((r ? (Array.isArray(r) ? r : [r]) : []).map(l => where(l as Location)), [`${h.file}:${h.line}`]);
+        });
+    }
+
+    for (const h of HEADERS) {
+        const [file, line] = h.prototype.split(':');
+        test(`hover on the prototype at ${h.prototype} links its own body ${h.file}:${h.line}`, async () => {
+            assert.strictEqual(await hoverTarget(file, Number(line), 1), `${h.file}:${h.line}`);
+        });
+    }
 });
