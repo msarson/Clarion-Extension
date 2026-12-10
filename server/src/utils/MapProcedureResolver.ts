@@ -31,6 +31,7 @@ import * as pathUtil from 'path';
 import { resolveMemberHeader } from './MemberHeaderResolver';
 import { readSourceText } from './SourceText'; // #879
 import { logicalLine, logicalLineOf } from './ClassMemberScan'; // #853
+import { scanCallArguments } from './CallArguments'; // #1002
 
 /**
  * #711 — a module source as the server sees it: the open buffer's text as the token cache last
@@ -831,43 +832,10 @@ export class MapProcedureResolver {
         }
         if (!callMatch) return null;
 
-        // Extract the balanced-paren argument text (Clarion strings are '...' with '' escapes).
-        const openIdx = callMatch.index + callMatch[0].length - 1;
-        let depth = 0, inString = false, closeIdx = -1;
-        for (let i = openIdx; i < maybeCallLine.length; i++) {
-            const ch = maybeCallLine[i];
-            if (inString) {
-                if (ch === "'") inString = false; // '' re-enters on the next quote
-                continue;
-            }
-            if (ch === "'") { inString = true; continue; }
-            if (ch === '(') depth++;
-            else if (ch === ')') {
-                depth--;
-                if (depth === 0) { closeIdx = i; break; }
-            }
-        }
-        if (closeIdx < 0) return null;
-        const argText = maybeCallLine.substring(openIdx + 1, closeIdx);
-
-        // Split top-level commas (depth- and string-aware); keep empty segments —
-        // omitted args hold their position (#250).
-        const segments: string[] = [];
-        let current = '', segDepth = 0, segInString = false;
-        for (const ch of argText) {
-            if (segInString) {
-                current += ch;
-                if (ch === "'") segInString = false;
-                continue;
-            }
-            if (ch === "'") { segInString = true; current += ch; continue; }
-            if (ch === '(') segDepth++;
-            else if (ch === ')') segDepth--;
-            if (ch === ',' && segDepth === 0) { segments.push(current); current = ''; continue; }
-            current += ch;
-        }
-        if (current.trim() !== '' || segments.length > 0) segments.push(current);
-        return segments;
+        // The arguments up to the call's closing paren (#1002: the scan shared by every argument
+        // counter); an omitted argument keeps its position (#250).
+        const { args, close } = scanCallArguments(maybeCallLine, callMatch.index + callMatch[0].length);
+        return close < 0 ? null : args;
     }
 
     /**

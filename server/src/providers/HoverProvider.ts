@@ -46,6 +46,7 @@ import * as path from 'path';
 import { resolveMemberHeaderTokenForUri } from '../utils/MemberHeaderResolver';
 import { readSourceText } from '../utils/SourceText'; // #879
 import { pickedPrototypeAt } from '../utils/MapPrototypePick'; // #948
+import { scanCallArguments } from '../utils/CallArguments'; // #1002
 
 const logger = LoggerManager.getLogger("HoverProvider");
 logger.setLevel("error");
@@ -586,41 +587,9 @@ export class HoverProvider {
         if (!match || match.index === undefined) {
             return null;
         }
-
-        const startPos = match.index + match[0].length;
-        let depth = 1;
-        let paramCount = 1; // Start at 1 - if there's any content, we have at least 1 parameter
-        let isEmpty = true; // Track if we've seen any content at all
-
-        for (let i = startPos; i < line.length; i++) {
-            const char = line[i];
-
-            if (char === '(') {
-                depth++;
-                isEmpty = false;
-            } else if (char === ')') {
-                depth--;
-                if (depth === 0) {
-                    // Found closing paren
-                    // If completely empty parentheses, return 0
-                    if (isEmpty) {
-                        return 0;
-                    }
-                    return paramCount;
-                }
-                isEmpty = false;
-            } else if (char === ',' && depth === 1) {
-                // Each comma at depth 1 means another parameter
-                paramCount++;
-            } else if (char.trim() !== '') {
-                // Any non-whitespace character means we have content
-                isEmpty = false;
-            }
-        }
-
-        // Unclosed parentheses - return what we have so far
-        // If we saw any content, return the count
-        return isEmpty ? null : paramCount;
+        // #1002: the shared argument scan. Unclosed parentheses count what is written so far.
+        const { args, close } = scanCallArguments(line, match.index + match[0].length);
+        return close < 0 && args.length === 0 ? null : args.length;
     }
 
     /**

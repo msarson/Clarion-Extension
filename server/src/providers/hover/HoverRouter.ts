@@ -33,6 +33,7 @@ import { documentLines } from '../../utils/ContinuedReceiver';
 import { isBuiltinCallOrStatementAt, isMemberStart, isWrittenAsCall } from '../../utils/BuiltinUse'; // #963, #974
 import * as path from 'path';
 import LoggerManager from '../../logger';
+import { scanCallArguments } from '../../utils/CallArguments'; // #1002
 
 const logger = LoggerManager.getLogger("HoverRouter");
 logger.setLevel("error");
@@ -1701,16 +1702,10 @@ export class HoverRouter {
      * Returns null if empty, number of parameters otherwise
      */
     private countParametersInCall(line: string, procedureName: string): number | null {
-        const callMatch = line.match(new RegExp(`${procedureName}\\s*\\(([^)]*)\\)`, 'i'));
+        const callMatch = new RegExp(`${procedureName}\\s*\\(`, 'i').exec(line);
         if (!callMatch) return null;
-
-        const params = callMatch[1].trim();
-        if (params === '') return null;
-
-        // Simple comma count (doesn't handle nested parentheses perfectly, but works for most cases)
-        const paramCount = params.split(',').length;
-        const isEmpty = params.trim() === '';
-
-        return isEmpty ? null : paramCount;
+        // #1002: the shared argument scan, so a quoted comma or parenthesis is text.
+        const { args, close } = scanCallArguments(line, callMatch.index + callMatch[0].length);
+        return close < 0 || args.length === 0 ? null : args.length;
     }
 }

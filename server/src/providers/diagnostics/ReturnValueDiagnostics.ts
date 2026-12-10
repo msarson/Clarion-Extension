@@ -155,6 +155,7 @@ import * as path from 'path';
 import * as fs from 'fs';
 import LoggerManager from '../../logger';
 import { tokensByLine, linesInRanges } from '../../utils/TokenLineIndex';
+import { scanCallArguments } from '../../utils/CallArguments'; // #1002
 
 const logger = LoggerManager.getLogger("ReturnValueDiagnostics");
 logger.setLevel("error");
@@ -1391,36 +1392,18 @@ export async function validateDiscardedReturnValues(
         const methodName = prefixMatch[2];
         const afterMatch = stripped.substring(prefixMatch[0].length).trimStart();
 
-        let argsStr = '';
+        let paramCount = 0;
         if (afterMatch === '') {
             // no-paren call
         } else if (afterMatch.startsWith('(')) {
-            let depth = 0;
-            let closeIdx = -1;
-            for (let i = 0; i < afterMatch.length; i++) {
-                if (afterMatch[i] === '(') depth++;
-                else if (afterMatch[i] === ')') {
-                    depth--;
-                    if (depth === 0) { closeIdx = i; break; }
-                }
-            }
-            if (closeIdx === -1) continue;
-            const afterClose = afterMatch.substring(closeIdx + 1).trim();
+            // #1002: the shared argument scan, so a quoted comma or parenthesis is text.
+            const { args, close } = scanCallArguments(afterMatch, 1);
+            if (close === -1) continue;
+            const afterClose = afterMatch.substring(close + 1).trim();
             if (afterClose) continue;
-            argsStr = afterMatch.substring(1, closeIdx);
+            paramCount = args.length;
         } else {
             continue;
-        }
-
-        let paramCount = 0;
-        if (argsStr.trim()) {
-            paramCount = 1;
-            let depth = 0;
-            for (const ch of argsStr) {
-                if (ch === '(' || ch === '[') depth++;
-                else if (ch === ')' || ch === ']') depth--;
-                else if (ch === ',' && depth === 0) paramCount++;
-            }
         }
 
         dotCallSites++;

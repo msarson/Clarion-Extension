@@ -20,6 +20,7 @@ import { ClarionTokenizer } from '../ClarionTokenizer';
 import { readSourceText } from './SourceText'; // #879
 import { TokenCache } from '../TokenCache';
 import { DeclaredValueParser } from '../tokenizer/DeclaredValueParser';
+import { scanCallArguments } from './CallArguments';
 
 /**
  * A member's declaration with its `|` continuation lines joined in (the `|` dropped), so a
@@ -406,8 +407,9 @@ export function countParametersInDeclaration(line: string): number {
 }
 
 /**
- * Counts the arguments of the call to `methodName` on `line`: commas at parenthesis depth 0.
- * #637: moved verbatim from ClassMemberResolver.countParametersInCall.
+ * Counts the arguments of the call to `methodName` on `line` (scanCallArguments: quoted text,
+ * nested parentheses and subscripts do not split an argument, #1002).
+ * #637: moved from ClassMemberResolver.countParametersInCall.
  */
 export function countParametersInCall(line: string, methodName: string): number {
     // #249: anchor by WORD BOUNDARY — a bare substring indexOf locked onto a longer
@@ -418,41 +420,18 @@ export function countParametersInCall(line: string, methodName: string): number 
     // decl-cursor anchor relies on).
     const escaped = methodName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
     const callMatch = new RegExp(`\\b${escaped}\\s*\\(`, 'i').exec(line);
-    let paramList: string;
+    let from: number;
     if (callMatch) {
-        paramList = line.substring(callMatch.index + callMatch[0].length);
+        from = callMatch.index + callMatch[0].length;
     } else {
         const wordMatch = new RegExp(`\\b${escaped}\\b`, 'i').exec(line);
         if (!wordMatch) return 0;
-        const afterMethod = line.substring(wordMatch.index + methodName.length);
-        const parenIndex = afterMethod.indexOf('(');
+        const parenIndex = line.indexOf('(', wordMatch.index + methodName.length);
         if (parenIndex === -1) return 0;
-        paramList = afterMethod.substring(parenIndex + 1);
+        from = parenIndex + 1;
     }
-
-    let depth = 0;
-    let commaCount = 0;
-    let hasContent = false;
-
-    for (let i = 0; i < paramList.length; i++) {
-        const char = paramList[i];
-
-        if (char === '(') {
-            depth++;
-        } else if (char === ')') {
-            if (depth === 0) {
-                // End of parameter list
-                return hasContent ? commaCount + 1 : 0;
-            }
-            depth--;
-        } else if (char === ',' && depth === 0) {
-            commaCount++;
-        } else if (char.trim() !== '' && depth === 0) {
-            hasContent = true;
-        }
-    }
-
-    return hasContent ? commaCount + 1 : 0;
+    // An unclosed list counts the arguments written so far.
+    return scanCallArguments(line, from).args.length;
 }
 
 /**
