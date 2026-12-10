@@ -269,3 +269,68 @@ for (const withSolution of [false, true]) {
         });
     });
 }
+
+/**
+ * #974 review - Go to Definition's #374 skip of the MEMBER parent-chain walk held for every
+ * built-in name, wherever it stood; it now holds only where the built-in may be meant. A name
+ * whose built-in takes arguments (CLIP), used as data in a MEMBER (`Clip = 1`), reaches a
+ * global the parent declares, here through an INCLUDE of the parent's. The symbol search
+ * reaches this declaration before that walk does, so these tests guard the answer, not the
+ * skip itself: no fixture was found that only the walk reaches.
+ */
+const PARENT_CHAIN: Sources = {
+    'main974.clw': [
+        '  PROGRAM',                         // 0
+        "  INCLUDE('glo974.inc')",           // 1
+        '  MAP',                             // 2
+        "    MODULE('mod974.clw')",          // 3
+        'Work PROCEDURE()',                  // 4
+        '    END',                           // 5
+        '  END',                             // 6
+        '  CODE',                            // 7
+        '  Work()',                          // 8
+    ],
+    'glo974.inc': [
+        'Clip     LONG',                     // 0
+        'Amount   LONG',                     // 1
+    ],
+    'mod974.clw': [
+        "  MEMBER('main974.clw')",           // 0
+        'Work PROCEDURE()',                  // 1
+        'T        STRING(20)',               // 2
+        '  CODE',                            // 3
+        '  Clip = 1',                        // 4
+        '  T = CLIP(T)',                     // 5
+        '  Amount = 2',                      // 6
+    ],
+};
+
+for (const withSolution of [false, true]) {
+    const label = withSolution ? 'with a solution' : 'without a solution';
+
+    suite(`#974 Go to Definition on data named like a built-in that takes arguments, in a MEMBER, ${label}`, () => {
+        let fx: ReferencesFixture;
+        suiteSetup(async () => {
+            setServerInitialized(true);
+            fx = await createReferencesFixture(PARENT_CHAIN, withSolution ? { App: ['main974.clw', 'mod974.clw'] } : undefined);
+        });
+        suiteTeardown(async () => { await fx.dispose(); setServerInitialized(false); });
+
+        const f12 = async (line: number, word: string) => {
+            const character = PARENT_CHAIN['mod974.clw'][line].search(new RegExp(`\\b${word}\\b`)) + 1;
+            return definitionLocations(await new DefinitionProvider().provideDefinition(fx.open('mod974.clw'), { line, character })).map(where);
+        };
+
+        test("`Clip = 1` reaches the global Clip in the parent's INCLUDE", async () => {
+            assert.deepStrictEqual(await f12(4, 'Clip'), ['glo974.inc:0']);
+        });
+
+        test('control: `Amount = 2`, a name no built-in has, reaches its global the same way', async () => {
+            assert.deepStrictEqual(await f12(6, 'Amount'), ['glo974.inc:1']);
+        });
+
+        test('keeper: the call `CLIP(T)` beside it is the built-in, nothing to open', async () => {
+            assert.deepStrictEqual(await f12(5, 'CLIP'), []);
+        });
+    });
+}

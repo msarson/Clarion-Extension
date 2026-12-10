@@ -258,7 +258,8 @@ async function augmentDeclaredViaSymbolFinder(
         // #345: built-in statements/functions (OPEN, GET, CLEAR, ...) are not in
         // the 40-entry keyword list — 'OPEN' alone triggered the full include-
         // chain cold build (32s measured) hunting a declaration that can't exist.
-        if (isBuiltinCallOrStatement(t, document)) continue;
+        // #967, #974: only where the built-in is reached, a written call or a whole statement.
+        if (isBuiltinCallOrStatementAt(documentLines(document), t.line, t.start, t.value)) continue;
         // #420: predefined compiler flags (DLL_MODE, _DEBUG_, _C80_ …) are set by the
         // compiler — never declared, never flagged, never worth a cross-file lookup.
         if (CompilerFlagService.getInstance().isCompilerFlag(candidate.name)) continue;
@@ -471,15 +472,6 @@ function makeDiagnostic(token: Token, name: string, length: number): Diagnostic 
  * Built-in identifiers (SELF, PARENT, …) are non-checkable in either shape —
  * `SELF.Method` doesn't fire because `SELF` is built-in.
  */
-/**
- * #967: a built-in name where the compiler reaches the built-in - a call written with its
- * brackets (`CLIP(T)`), or the whole statement (`YIELD`). Anywhere else the name is a value,
- * which only a declaration of the program's own can answer.
- */
-function isBuiltinCallOrStatement(token: Token, document: TextDocument): boolean {
-    // #974: the one reading hover, Go to Definition and references share (utils/BuiltinUse).
-    return isBuiltinCallOrStatementAt(documentLines(document), token.line, token.start, token.value);
-}
 
 interface CheckableName {
     name: string;
@@ -507,7 +499,7 @@ function detectCheckableName(token: Token, document: TextDocument): CheckableNam
             // #967 — but only where the built-in is reached: a call written with its brackets, or
             // a whole statement (YIELD). Used as a value (`Size = 1`, `X = Today`) the name is
             // undeclared unless the program declares it (Clarion 10 and 12: "Unknown identifier").
-            if (isBuiltinCallOrStatement(token, document)) return null;
+            if (isBuiltinCallOrStatementAt(documentLines(document), token.line, token.start, token.value)) return null;
             // #420 — predefined compiler flags are compiler-provided, see the augment pass.
             if (CompilerFlagService.getInstance().isCompilerFlag(token.value)) return null;
             return { name: token.value, length: token.value.length };

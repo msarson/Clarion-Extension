@@ -12,6 +12,9 @@ import { BuiltinFunctionService } from '../utils/BuiltinFunctionService';
  * A bare built-in that can be called with no arguments now gets its normal card: "Built-in
  * statement" when it returns nothing, "Built-in Function" when it returns a value. NULL, which
  * needs arguments when called, keeps the value card.
+ *
+ * #974 — bare, such a built-in is reached only as the whole statement: used as a value
+ * (`d = TODAY`, `IF ERRORCODE THEN`) the compiler reads an ordinary name, so no built-in card.
  */
 suite('A bare built-in that needs no arguments hovers as what it is (#784)', () => {
     const code = [
@@ -29,8 +32,11 @@ suite('A bare built-in that needs no arguments hovers as what it is (#784)', () 
         '  RETURN',
     ].join('\n');
 
-    /** Hover over `word` on line `line` of `code` (0-based, as the array above reads). */
-    async function hoverAt(line: number, word: string): Promise<string> {
+    /**
+     * Hover over `word` on line `line` of `code` (0-based, as the array above reads). With
+     * `mayBeNone`, no hover reads as an empty text instead of failing.
+     */
+    async function hoverAt(line: number, word: string, mayBeNone = false): Promise<string> {
         const tokenCache = TokenCache.getInstance();
         tokenCache.clearAllTokens();
         const doc = TextDocument.create('test://bare784.clw', 'clarion', 1, code);
@@ -38,9 +44,9 @@ suite('A bare built-in that needs no arguments hovers as what it is (#784)', () 
         const lineText = code.split('\n')[line];
         const hover = await new HoverProvider().provideHover(doc, Position.create(line, lineText.indexOf(word) + 1));
         tokenCache.clearAllTokens();
-        assert.ok(hover, `${word} should produce a hover`);
-        const c = hover!.contents as { value?: string } | string;
-        return typeof c === 'string' ? c : c.value ?? '';
+        if (!mayBeNone) assert.ok(hover, `${word} should produce a hover`);
+        const c = hover?.contents as { value?: string } | string | undefined;
+        return typeof c === 'string' ? c : c?.value ?? '';
     }
 
     test('YIELD is a built-in statement, not a constant', async () => {
@@ -66,15 +72,7 @@ suite('A bare built-in that needs no arguments hovers as what it is (#784)', () 
         // identifier"): bare, the built-in is reached only as a whole statement. Nothing in this
         // fixture declares TODAY or ERRORCODE, so neither has a card.
         for (const [line, word] of [[6, 'TODAY'], [8, 'ERRORCODE']] as [number, string][]) {
-            const tokenCache = TokenCache.getInstance();
-            tokenCache.clearAllTokens();
-            const doc = TextDocument.create('test://bare784.clw', 'clarion', 1, code);
-            tokenCache.getTokens(doc);
-            const lineText = code.split('\n')[line];
-            const hover = await new HoverProvider().provideHover(doc, Position.create(line, lineText.indexOf(word) + 1));
-            tokenCache.clearAllTokens();
-            const c = hover?.contents as { value?: string } | string | undefined;
-            const text = typeof c === 'string' ? c : c?.value ?? '';
+            const text = await hoverAt(line, word, true);
             assert.ok(!/Built-in/i.test(text), `${word} on line ${line} has a built-in card:\n${text}`);
         }
     });
