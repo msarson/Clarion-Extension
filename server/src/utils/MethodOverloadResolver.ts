@@ -28,6 +28,9 @@ export interface MethodDeclarationInfo {
     paramCount: number;
 }
 
+/** A name as a literal inside a regular expression. */
+const escapeRegExp = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
 /**
  * Shared utility for resolving method overloads based on parameter count
  * Used by both HoverProvider and DefinitionProvider
@@ -306,19 +309,27 @@ export class MethodOverloadResolver {
             return [];
         }
         // #655: the graph hands out lower-cased keys; a location the user sees names the file as on disk.
-        return this.classBodyMethods(content.split(/\r?\n/), className, methodName,
+        return this.classBodyMethods(content, className, methodName,
             () => pathToCanonicalUri(onDiskSpelling(filePath))); // #251
     }
 
     /**
-     * Every `methodName` prototype in the body of each `className CLASS` of a file's lines, read
+     * Every `methodName` prototype in the body of each `className CLASS` of a file's text, read
      * to the class's own END: a GROUP, QUEUE or RECORD member's END does not end it (#993).
+     * The fallback of findMethodDeclaration runs this over the whole INCLUDE closure of a
+     * program, so a file that declares no such class is passed over before it is split.
      */
-    private classBodyMethods(lines: string[], className: string, methodName: string, uriOf: () => string): MethodDeclarationInfo[] {
+    private classBodyMethods(text: string, className: string, methodName: string, uriOf: () => string): MethodDeclarationInfo[] {
+        const classHeader = new RegExp(`^${escapeRegExp(className)}\\s+CLASS`, 'im');
+        if (!classHeader.test(text)) return [];
+        const prototype = new RegExp(`^\\s*(${escapeRegExp(methodName)})\\s+(?:PROCEDURE|FUNCTION)`, 'i');
+        // Split on both line-ending styles: a bare '\n' split leaves a trailing '\r' on every line
+        // of a CRLF file, which defeats the END tests below.
+        const lines = text.split(/\r?\n/);
         const candidates: MethodDeclarationInfo[] = [];
         let fileUri: string | undefined;
         for (let j = 0; j < lines.length; j++) {
-            if (!new RegExp(`^${className}\\s+CLASS`, 'i').test(lines[j])) continue;
+            if (!classHeader.test(lines[j])) continue;
 
             // Track nesting depth so an inline GROUP/QUEUE/RECORD class member's OWN
             // "END" doesn't prematurely terminate the scan of the enclosing CLASS body
@@ -349,7 +360,7 @@ export class MethodOverloadResolver {
                 }
                 if (nestDepth > 0) continue;
 
-                if (new RegExp(`^\\s*(${methodName})\\s+(?:PROCEDURE|FUNCTION)`, 'i').test(methodLine)) {
+                if (prototype.test(methodLine)) {
                     const signature = methodLine.trim();
                     fileUri ??= uriOf();
                     candidates.push({ signature, file: fileUri, line: k, paramCount: ClarionPatterns.countParameters(signature) });
@@ -590,10 +601,8 @@ export class MethodOverloadResolver {
             // Split on both line-ending styles — a bare '\n' split leaves a trailing '\r' on
             // every line of a CRLF file, which silently breaks the comment-strip regex below
             // (its '$' anchor can never reach past a leftover '\r').
-            const includeLines = includeContent.split(/\r?\n/);
-
             const resolved = resolvedPath;
-            candidates.push(...this.classBodyMethods(includeLines, className, methodName, () => pathToCanonicalUri(resolved))); // #251
+            candidates.push(...this.classBodyMethods(includeContent, className, methodName, () => pathToCanonicalUri(resolved))); // #251
         }
 
         return candidates;
