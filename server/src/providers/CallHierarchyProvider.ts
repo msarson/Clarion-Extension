@@ -62,7 +62,8 @@ function isCallable(t: Token): boolean {
  */
 function memberCallAt(tokens: Token[], i: number, lineOf: (n: number) => string): { name: string; start: number } | null {
     const t = tokens[i];
-    // A dot right after `)` ends a statement (`IF a THEN b().Close(1)`): no member's.
+    // A dot right after `)` is never a member's: it ends a statement (`IF a THEN b().; Close(1)`),
+    // and a member of a call's result does not compile.
     const dotBefore = (k: number) => {
         const text = lineOf(tokens[k].line);
         return text[tokens[k].start - 1] === '.' && text[tokens[k].start - 2] !== ')';
@@ -82,12 +83,14 @@ function memberCallAt(tokens: Token[], i: number, lineOf: (n: number) => string)
     if (!/^[A-Za-z_]/.test(name)) return null;
     if (tokens[i + 1]?.line === t.line && tokens[i + 1].value === '(') return { name, start };
 
-    // A bare statement: nothing follows the member on its line but a comment, or a terminator
-    // (`.` before an ELSE or another statement, `;`)...
+    // A bare statement: nothing follows the member on its line but a comment, a terminator (`.`,
+    // `;`) or an ELSE (`IF x THEN Obj.Reset ELSE ...`: ELSE is the one keyword that may follow a
+    // bare call on its line; OF and ELSIF need a `;` first, C10/C12)...
     let n = i + 1;
     while (tokens[n]?.line === t.line && tokens[n].type === TokenType.Comment) n++;
     const next = tokens[n];
-    const endsStatement = !next || next.line !== t.line || next.type === TokenType.EndStatement || next.value === ';';
+    const endsStatement = !next || next.line !== t.line || next.type === TokenType.EndStatement || next.value === ';' ||
+        /^ELSE$/i.test(next.value);
     if (!endsStatement) return null;
     // ...and its receiver starts the statement (back over the chain, any `|` continuation and
     // a comment beside it).

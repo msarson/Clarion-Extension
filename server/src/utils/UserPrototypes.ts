@@ -134,7 +134,7 @@ export class UserPrototypes {
         if (!BuiltinFunctionService.getInstance().isBuiltin(word)) return false;
         // A member call (`SELF.Open(W)`, `Obj.Clip(T)`, `PRE:Clip(T)`) is the member: neither the
         // built-in nor the program's procedure. #976's rule for the dot: only one directly against
-        // the word, and not right after `)`, is a member's; `IF x THEN y = 1. Clip(T)` ends the IF.
+        // the word, and not right after `)`, is a member's; in `IF x THEN y = 1.; Clip(T)` it ends the IF.
         const before = line.slice(0, character);
         if (before.endsWith(':') || (before.endsWith('.') && !before.endsWith(').'))) return false;
         const count = callArgumentCount(word, line, character);
