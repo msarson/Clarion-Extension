@@ -4221,16 +4221,17 @@ export class ReferencesProvider {
 
     /**
      * #925 — the hits of one file for data (a parameter, a local, a routine's local, module
-     * data), without the calls of a procedure of that name beside it: a statement of the name
-     * alone is never the data, and `Name(...)` is only when the data is a parameter (one
-     * declared with a prototype's name is called that way).
+     * data, and since #982 global data), without the calls of a procedure of that name beside
+     * it: a statement of the name alone is never the data, and `Name(...)` is only when the
+     * data is a parameter (one declared with a prototype's name is called that way).
      */
     private dropCallsOfThatName(locations: Location[], fileUri: string, symbolInfo: SymbolInfo, cursorDocument: TextDocument): Location[] {
         if (locations.length === 0) return locations;
         const isCursorFile = ReferencesProvider.searchSetKey(fileUri) === ReferencesProvider.searchSetKey(cursorDocument.uri);
-        const text = isCursorFile ? cursorDocument.getText() : this.tokenCache.getDocumentText(fileUri) ?? this.readFileTextForUri(fileUri);
-        if (text === null) return locations;
-        const doc = isCursorFile ? cursorDocument : this.tokenCache.closedFileDocument(fileUri, text);
+        // #982: a global's hits span the program, so the file's text comes from the editor or
+        // the closed-file cache the search has just read it through (#937), not from disk again.
+        const doc = isCursorFile ? cursorDocument : this.tokenCache.closedFileDocumentFor(fileUri);
+        if (doc === null) return locations;
         const isParameter = symbolInfo.scope.type === 'parameter';
         return locations.filter(loc => {
             if (!this.usedAsProcedure(doc, loc)) return true;
