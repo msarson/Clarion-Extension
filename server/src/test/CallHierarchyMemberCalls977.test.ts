@@ -1,6 +1,6 @@
 import * as assert from 'assert';
 import { TextDocument } from 'vscode-languageserver-textdocument';
-import { CallHierarchyItem, CallHierarchyOutgoingCall } from 'vscode-languageserver/node';
+import { CallHierarchyIncomingCall, CallHierarchyItem, CallHierarchyOutgoingCall } from 'vscode-languageserver/node';
 import { TokenCache } from '../TokenCache';
 import { setServerInitialized } from '../serverState';
 import { CallHierarchyProvider } from '../providers/CallHierarchyProvider';
@@ -149,6 +149,84 @@ suite('Call hierarchy: outgoing calls list member calls (#977)', () => {
     });
 });
 
+/** `caller: from-line:column ...`, sorted. */
+function incomingShape(calls: CallHierarchyIncomingCall[]): string[] {
+    return calls.map(c => `${c.from.name}: ${c.fromRanges
+        .map(r => `${r.start.line}:${r.start.character}`).sort().join(' ')}`).sort();
+}
+
+suite('Call hierarchy: incoming calls of a method, and prepare on a member call (#981)', () => {
+    let doc: TextDocument;
+    let provider: CallHierarchyProvider;
+
+    setup(() => {
+        setServerInitialized(true);
+        TokenCache.getInstance().clearAllTokens();
+        doc = TextDocument.create('file:///c:/callhier981/main.clw', 'clarion', 1, SRC.join('\r\n'));
+        TokenCache.getInstance().getTokens(doc);
+        provider = new CallHierarchyProvider();
+    });
+
+    async function itemAt(line: number, character: number): Promise<CallHierarchyItem> {
+        const items = await provider.prepare(doc, { line, character });
+        assert.ok(items?.length, `an item at ${line}:${character}`);
+        return items![0];
+    }
+
+    test('ObjType.Open: Obj.Open(1), SELF.Open(1) and the continued .Open(1); not PARENT.Open(1)', async () => {
+        const calls = await provider.incomingCalls(await itemAt(25, 9));
+        assert.deepStrictEqual(incomingShape(calls), ['ObjType.Open: 27:7 30:5', 'PROGRAM: 19:6']);
+    });
+
+    test('ObjType.Reset: bare and with parentheses, in PROGRAM code, a method and a ROUTINE', async () => {
+        const calls = await provider.incomingCalls(await itemAt(41, 9));
+        assert.deepStrictEqual(incomingShape(calls), ['ObjType.Open: 32:7 36:7', 'PROGRAM: 20:6 21:6', 'Tidy: 40:7']);
+    });
+
+    test('Base.Calc: Obj.Calc(2), SELF.Calc(3) and PARENT.Calc(4), each inside an expression', async () => {
+        const calls = await provider.incomingCalls(await itemAt(45, 6));
+        assert.deepStrictEqual(incomingShape(calls), ['ObjType.Open: 35:11 35:28', 'PROGRAM: 23:10']);
+    });
+
+    test('Base.Open: PARENT.Open(1) is listed; calls that resolve to the override ObjType.Open are not', async () => {
+        const shown = incomingShape(await provider.incomingCalls(await itemAt(43, 6)));
+        const sites = shown.flatMap(s => s.split(': ')[1].split(' '));
+        assert.ok(sites.includes('28:9'), shown.join('; '));
+        for (const site of ['19:6', '27:7', '30:5']) assert.ok(!sites.includes(site), `${site} resolves to ObjType.Open: ${shown.join('; ')}`);
+    });
+
+    test('the MAP procedure Open keeps its plain callers and gains no member call', async () => {
+        const calls = await provider.incomingCalls(await itemAt(48, 1));
+        assert.deepStrictEqual(incomingShape(calls), ['ObjType.Open: 37:2', 'PROGRAM: 24:2']);
+    });
+
+    test('an edit is seen: self.RESET() changed to self.Calc(5) leaves ObjType.Reset', async () => {
+        await provider.incomingCalls(await itemAt(41, 9));
+        const edited = [...SRC];
+        edited[36] = '  self.Calc(5)';
+        doc = TextDocument.update(doc, [{ text: edited.join('\r\n') }], 2);
+        TokenCache.getInstance().getTokens(doc);
+        const calls = await provider.incomingCalls(await itemAt(41, 9));
+        assert.deepStrictEqual(incomingShape(calls), ['ObjType.Open: 32:7', 'PROGRAM: 20:6 21:6', 'Tidy: 40:7']);
+    });
+
+    for (const [line, character, expected] of [
+        [19, 7, 'ObjType.Open@25'],   // Obj.Open(1), on Open
+        [20, 7, 'ObjType.Reset@41'],  // bare Obj.Reset
+        [23, 12, 'Base.Calc@45'],     // x = Obj.Calc(2)
+        [28, 10, 'Base.Open@43'],     // PARENT.Open(1)
+        [32, 8, 'ObjType.Reset@41'],  // bare SELF.Reset
+        [36, 9, 'ObjType.Reset@41'],  // self.RESET()
+        [19, 3, 'PROGRAM@18'],        // on the receiver Obj: no call there
+        [22, 10, 'PROGRAM@18'],       // x = Obj.Count: a property
+    ] as const) {
+        test(`prepare at ${line}:${character} (${SRC[line].trim()}) gives ${expected}`, async () => {
+            const item = await itemAt(line, character);
+            assert.strictEqual(`${item.name}@${item.range.start.line}`, expected);
+        });
+    }
+});
+
 suite('Call hierarchy: a member call whose class is in another file (#977)', () => {
     // The class is declared in an include and implemented in its MODULE; the caller's MAP
     // prototypes a procedure Open implemented in another module. Only the caller is open.
@@ -205,5 +283,16 @@ suite('Call hierarchy: a member call whose class is in another file (#977)', () 
         const calls = await provider.outgoingCalls(items![0]);
         const got = calls.map(c => `${c.to.name} in ${c.to.uri.split('/').pop()}@${c.to.range.start.line}: ${c.fromRanges.map(r => `${r.start.line}:${r.start.character}`).join(' ')}`).sort();
         assert.deepStrictEqual(got, ['Open in procs.clw@3: 11:2', 'Worker.Open in worker.clw@4: 10:4']);
+    });
+
+    test('#981: incoming calls of Worker.Open, asked from its body, list W.Open(1) in the unopened caller', async () => {
+        TokenCache.getInstance().clearAllTokens();
+        const doc = fx.open('worker.clw');
+        const provider = new CallHierarchyProvider();
+        const items = await provider.prepare(doc, { line: 4, character: 1 });
+        assert.ok(items?.length, 'the Worker.Open item');
+        const calls = await provider.incomingCalls(items![0]);
+        const got = calls.map(c => `${c.from.name} in ${c.from.uri.split('/').pop()}: ${c.fromRanges.map(r => `${r.start.line}:${r.start.character}`).join(' ')}`);
+        assert.deepStrictEqual(got, ['Run in caller.clw: 10:4']);
     });
 });
