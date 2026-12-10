@@ -2,6 +2,8 @@ import { TextDocument, Position, Range } from 'vscode-languageserver';
 import { TokenCache } from '../../TokenCache';
 import type { TextDocument as CachedDocument } from 'vscode-languageserver-textdocument';
 import { isAttributeUseAt } from '../../utils/AttributePosition';
+import { documentLines } from '../../utils/ContinuedReceiver';
+import { isBareStatementAt, isCallAcrossBreakAt } from '../../utils/StatementPosition'; // #983
 
 /**
  * Utility class for detecting procedure calls and references in code.
@@ -56,10 +58,15 @@ export class ProcedureCallDetector {
         // Check for START() call: word preceded by START(
         const isInStartCall = beforeWord.match(/\bSTART\s*\(\s*$/i);
 
-        // Check for no-param procedure call: word is preceded only by whitespace
-        // (column 0 or indented), and followed only by whitespace or a comment.
-        // e.g. "  Main" or "  Main  !" — Clarion allows calling no-param procedures without ()
-        const isStandaloneCall = /^\s*$/.test(beforeWord) && /^\s*(!.*)?$/.test(afterWord);
+        // A no-param procedure called without (): a bare word that is the whole statement, as
+        // every feature reads one (#983): `  Main`, `  Main  ! note`, after THEN, ELSE, `;` or a
+        // column-0 label, ended by `;`, a terminating period or ELSE; and a call whose argument
+        // list opens the next line (`Main |` then `(1)`). Not the first word of a line that
+        // continues the one above (#990).
+        const lineOf = documentLines(document as CachedDocument);
+        const isStandaloneCall =
+            isBareStatementAt(lineOf, position.line, wordRange.start.character, wordRange.end.character) ||
+            isCallAcrossBreakAt(lineOf, position.line, wordRange.end.character);
 
         // A procedure passed BY NAME as an argument — `SORT(Queue, CompareProc)`, a
         // procedure-typed parameter, any callback. Such a reference carries no '(' of

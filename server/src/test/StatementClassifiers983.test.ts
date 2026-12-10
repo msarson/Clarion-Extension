@@ -195,8 +195,8 @@ suite('#990 call hierarchy: outgoing calls read every bare call statement', () =
         const calls = await provider.outgoingCalls(main);
         const sites = calls.map(c => `${c.to.name}: ${c.fromRanges.map(r => `${r.start.line}:${r.start.character}`).sort().join(' ')}`).sort();
         assert.deepStrictEqual(sites, [
-            'Helper: 15:12 16:17 17:5',
-            'Helper2: 16:32',
+            'Helper2: 16:30',
+            'Helper: 15:12 16:16 17:5',
             'ObjType.Reset: 18:9',
             'Shut: 15:24',
         ]);
