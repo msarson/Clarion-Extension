@@ -1,6 +1,7 @@
 import { BuiltinFunctionService } from './BuiltinFunctionService';
 import { ClarionTokenizer } from '../ClarionTokenizer';
 import { LineReader, isContinuedMemberDot } from './ContinuedReceiver';
+import { isBareStatementAt, isCallAcrossBreakAt } from './StatementPosition';
 
 /**
  * #963 - where a word named like a built-in stands decides whether the built-in can be meant.
@@ -100,34 +101,9 @@ export function isBuiltinCallOrStatementAt(lineReader: LineReader, lineNo: numbe
     const builtins = BuiltinFunctionService.getInstance();
     if (!builtins.isBuiltin(word)) return false;
     const line = lineReader(lineNo) ?? '';
-    if (isWrittenAsCall(line, start, word) || isCallAcrossBreak(lineReader, lineNo, start, word)) return true;
-    return builtins.canCallWithoutArguments(word) && isBareStatementAt(lineReader, lineNo, start, word);
-}
-
-/** True when `word` at `start` ends its line before a `|` (and a comment) and the next line opens with `(`. */
-function isCallAcrossBreak(lineReader: LineReader, lineNo: number, start: number, word: string): boolean {
-    const after = (lineReader(lineNo) ?? '').slice(start + word.length);
-    // A `|` that ends the line, before any comment: not the OR operator of `Size | Y`.
-    if (!/^\s*\|\s*(?:!.*)?$/.test(after)) return false;
-    return /^\s*\(/.test(lineReader(lineNo + 1) ?? '');
-}
-
-/**
- * True when the bare word at `start` is a whole statement. It starts the statement: alone at
- * the start of a line that does not continue the one above, after a label at column 0, after a
- * `;` that ends the statement before, or after THEN or ELSE on the same line (`IF X THEN HALT.`,
- * `ELSE YIELD`). And it ends it: the end of the line, a comment, a `;`, the period that closes
- * a structure, or ELSE.
- */
-function isBareStatementAt(lineReader: LineReader, lineNo: number, start: number, word: string): boolean {
-    const line = lineReader(lineNo) ?? '';
-    const after = line.slice(start + word.length);
-    if (!/^\s*(?:[;!]|\.(?![A-Za-z0-9_:])|ELSE\b|$)/i.test(after)) return false;
-    const before = line.slice(0, start);
-    if (/;\s*$/.test(before) || /(?:^|\s)(?:THEN|ELSE)\s+$/i.test(before)) return true;
-    // At the start of the line: not when the line continues the statement above (`X = |` then `Today`).
-    if (lineNo > 0 && ClarionTokenizer.endsWithContinuation(lineReader(lineNo - 1) ?? '')) return false;
-    return /^\s*$/.test(before) || /^[A-Za-z_][A-Za-z0-9_:]*\s+$/.test(before);
+    if (isWrittenAsCall(line, start, word) || isCallAcrossBreakAt(lineReader, lineNo, start + word.length)) return true;
+    // #983: the statement reading every feature shares.
+    return builtins.canCallWithoutArguments(word) && isBareStatementAt(lineReader, lineNo, start, start + word.length);
 }
 
 /**
