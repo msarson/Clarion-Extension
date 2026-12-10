@@ -201,13 +201,6 @@ const HEADERS: Array<{ file: string; line: number; character: number; prototype:
     { file: 'tidy.clw', line: 3, character: 6, prototype: 'tidy.inc:12', item: 'Tidy.Run@tidy.clw:3' },
     { file: 'tidy.clw', line: 6, character: 9, prototype: 'tidy.inc:19', item: 'TidyKid.Run@tidy.clw:6' },
 ];
-/**
- * #996: the tokenizer reads the header `Bag.Queue PROCEDURE` as `Bag.ueue`, and so for a method named
- * Group or Record; the call hierarchy names its item by that label. Those methods stay out of the
- * prototype loops until it is fixed.
- */
-const NOT_UNTIL_996 = (h: { item: string }) => !/\.(Queue|Group|Record)@/i.test(h.item);
-
 const where = (l: Location) => showLocation(l.uri, l.range.start.line);
 
 suite('Derived methods implemented in a MEMBER module (#993, #991)', () => {
@@ -254,6 +247,15 @@ suite('Derived methods implemented in a MEMBER module (#993, #991)', () => {
         });
     }
 
+    // #996: on the first letter of the method name, which the header named `Bag.ueue` left with no token.
+    for (const h of HEADERS) {
+        const first = SOURCES[h.file][h.line].indexOf('.') + 1;
+        test(`F12 and hover on the first letter of the method name at ${h.file}:${h.line} give ${h.prototype}`, async () => {
+            assert.deepStrictEqual(await definition(h.file, h.line, first), [h.prototype], 'F12');
+            assert.strictEqual(await hoverTarget(h.file, h.line, first), h.prototype, 'hover');
+        });
+    }
+
     // #993 review: the class-body scan behind F12 and hover reads a method named Queue, Group or
     // Record as a method; taken for a structure that never closes, it skipped the rest of the body.
     // F12 reaches these through a later fallback too, so the scan is asked directly.
@@ -283,7 +285,7 @@ suite('Derived methods implemented in a MEMBER module (#993, #991)', () => {
 
     // #991
 
-    for (const h of HEADERS.filter(NOT_UNTIL_996)) {
+    for (const h of HEADERS) {
         const [file, line] = h.prototype.split(':');
         test(`call hierarchy on the prototype at ${h.prototype} gives the header's item ${h.item}`, async () => {
             assert.deepStrictEqual(await prepared(h.file, h.line, h.character), [h.item], 'from the header (control)');
@@ -312,7 +314,7 @@ suite('Derived methods implemented in a MEMBER module (#993, #991)', () => {
         });
     }
 
-    for (const h of HEADERS.filter(NOT_UNTIL_996)) {
+    for (const h of HEADERS) {
         const [file, line] = h.prototype.split(':');
         test(`hover on the prototype at ${h.prototype} links its own body ${h.file}:${h.line}`, async () => {
             assert.strictEqual(await hoverTarget(file, Number(line), 1), `${h.file}:${h.line}`);
