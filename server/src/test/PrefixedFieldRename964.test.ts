@@ -133,3 +133,84 @@ suite('#964 - Rename on a prefixed field offers and rewrites the field name only
         });
     });
 });
+
+/**
+ * The declaration in a file that is not open (an INCLUDEd .inc), and a field of a GROUP nested in
+ * a FILE's RECORD, which takes the FILE's prefix (#966).
+ */
+const INCLUDED: Record<string, string[]> = {
+    'defs.inc': [
+        'Stk      GROUP,PRE(STK)',                             // 0
+        'Level      LONG',                                     // 1
+        '         END',                                        // 2
+    ],
+    'main.clw': [
+        '  PROGRAM',                                           // 0
+        '  MAP',                                               // 1
+        '  END',                                               // 2
+        "  INCLUDE('defs.inc'),ONCE",                          // 3
+        "Cust     FILE,DRIVER('TOPSPEED'),PRE(CUS),CREATE",    // 4
+        'Record     RECORD',                                   // 5
+        'Addr         GROUP',                                  // 6
+        'Street         STRING(20)',                           // 7
+        '             END',                                    // 8
+        '           END',                                      // 9
+        '         END',                                        // 10
+        '  CODE',                                              // 11
+        '  STK:Level = 1',                                     // 12
+        "  CUS:Street = 'a'",                                  // 13
+    ],
+};
+
+suite('#964 - a prefixed field declared in an INCLUDE, and one nested in a FILE record', () => {
+    let fx: ReferencesFixture;
+    let doc: TextDocument;
+
+    suiteSetup(async () => {
+        setServerInitialized(true);
+        fx = await createReferencesFixture(INCLUDED);
+        doc = fx.open('main.clw'); // defs.inc is never opened: its tokens come from the closed-file cache
+    });
+    suiteTeardown(async () => {
+        await fx.dispose();
+        setServerInitialized(false);
+    });
+
+    const MAIN = INCLUDED['main.clw'];
+    const at = (line: number, text: string) => ({ line, character: MAIN[line].indexOf(text) + 1 });
+
+    async function offered(line: number, text: string): Promise<string> {
+        const range = await new RenameProvider().prepareRename(doc, at(line, text));
+        assert.ok(range, 'a range is offered');
+        return MAIN[line].slice(range!.start.character, range!.end.character);
+    }
+
+    /** Every edit, as `file:line: text` after the edits are applied to that file. */
+    async function renamed(line: number, text: string, newName: string): Promise<string[]> {
+        const edit = await new RenameProvider().provideRename(doc, at(line, text), newName);
+        const changes = ((edit?.documentChanges ?? []) as any[]).map(c => ({ uri: c.textDocument.uri as string, edits: c.edits as Edit[] }));
+        for (const [uri, edits] of Object.entries(edit?.changes ?? {})) changes.push({ uri, edits: edits as Edit[] });
+        const out: string[] = [];
+        for (const { uri, edits } of changes) {
+            const file = decodeURIComponent(uri).replace(/\\/g, '/').split('/').pop()!.toLowerCase();
+            const lines = [...INCLUDED[file]];
+            for (const e of [...edits].sort((a, b) => b.range.start.line - a.range.start.line || b.range.start.character - a.range.start.character)) {
+                const l = lines[e.range.start.line];
+                lines[e.range.start.line] = l.slice(0, e.range.start.character) + e.newText + l.slice(e.range.end.character);
+            }
+            lines.forEach((l, i) => { if (l !== INCLUDED[file][i]) out.push(`${file}:${i}: ${l.trim()}`); });
+        }
+        return out.sort();
+    }
+
+    test('STK:Level, declared in the INCLUDE: the range offered is Level', async () =>
+        assert.strictEqual(await offered(12, 'Level'), 'Level'));
+    test('STK:Level: a new name holding a colon is refused', async () =>
+        assert.rejects(new RenameProvider().provideRename(doc, at(12, 'Level'), 'STK:NewLevel'),
+            (e: Error) => /cannot include its prefix/i.test(e.message)));
+
+    test('CUS:Street, in a GROUP in the FILE record: the range offered is Street', async () =>
+        assert.strictEqual(await offered(13, 'Street'), 'Street'));
+    test('CUS:Street: Rename to NewStreet rewrites the declaration and the use', async () =>
+        assert.deepStrictEqual(await renamed(13, 'Street', 'NewStreet'), ["main.clw:13: CUS:NewStreet = 'a'", 'main.clw:7: NewStreet         STRING(20)']));
+});

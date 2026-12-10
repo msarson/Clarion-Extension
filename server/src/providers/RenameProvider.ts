@@ -216,7 +216,7 @@ export class RenameProvider {
      */
     private prefixedFieldAt(definitions: Location[], document: TextDocument): { label: string; prefix: string } | null {
         for (const loc of definitions) {
-            const tokens = loc.uri === document.uri
+            const tokens = toCanonicalUri(loc.uri).toLowerCase() === toCanonicalUri(document.uri).toLowerCase()
                 ? this.tokenCache.getTokens(document)
                 : this.tokenCache.getTokensForClosedFile(loc.uri);
             const field = tokens.find(t =>
