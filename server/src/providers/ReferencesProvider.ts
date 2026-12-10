@@ -1790,8 +1790,9 @@ export class ReferencesProvider {
      * P2b track-(b) — gather all overload declarations for `className.memberName`
      * from the file containing the class declaration. Used by the matching loop
      * to type-discriminate call sites against the cursor's decl line.
+     * Public for #992: Rename's override check picks the parent's overload by signature.
      */
-    private gatherClassMemberOverloads(
+    public gatherClassMemberOverloads(
         className: string,
         memberName: string,
         declFile: string,

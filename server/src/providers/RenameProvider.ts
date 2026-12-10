@@ -369,18 +369,27 @@ export class RenameProvider {
     ): Promise<string | null> {
         const member = word.slice(word.lastIndexOf('.') + 1);
         if (!/^[A-Za-z_][\w:]*$/.test(member)) return null;
-        const own = await this.methodAt(document, position, word, member);        if (!own || !isVirtualPrototype(own.signature)) return null;
+        const own = await this.methodAt(document, position, word, member);
+        if (!own || !isVirtualPrototype(own.signature)) return null;
 
         const arity = countParametersInDeclaration(own.signature);
         const seen = new Set<string>([own.className.toLowerCase()]);
         let current = own.className;
         let root: string | null = null;
+        // Fail-open by design: a parent or member that cannot be resolved (an include outside the
+        // solution) ends the walk, and the rename goes ahead rather than being refused on a guess.
         for (;;) {
             const parent = await this.memberLocator.resolveParentName(current, document).catch(() => null);
             if (!parent || seen.has(parent.toLowerCase())) break;
             // The nearest ancestor that declares the member (findMemberInClass walks up).
-            const info = await this.memberLocator.findMemberInClass(parent, member, document, arity).catch(() => null);            if (!info?.className || seen.has(info.className.toLowerCase())) break;
-            const signature = this.lineOf(info.file, info.line, document);
+            const info = await this.memberLocator.findMemberInClass(parent, member, document, arity).catch(() => null);
+            if (!info?.className || seen.has(info.className.toLowerCase())) break;
+            // That lookup picks an overload by arity alone; the override is the overload of the
+            // same signature (`Log(LONG)` beside `Log(*STRING)`).
+            const overloads = this.referencesProvider.gatherClassMemberOverloads(info.className, member, info.file, document);
+            const signature = overloads.length > 0
+                ? overloads.find(o => this.overloadResolver.signaturesMatch(own.signature, o.signature))?.signature ?? null
+                : this.lineOf(info.file, info.line, document);
             if (!signature || !isVirtualPrototype(signature) ||
                 !this.overloadResolver.signaturesMatch(own.signature, signature)) break;
             root = info.className;
