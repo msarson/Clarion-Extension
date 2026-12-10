@@ -338,9 +338,11 @@ export class MethodOverloadResolver {
             for (let k = j + 1; k < lines.length; k++) {
                 const methodLine = lines[k];
                 const stripped = TokenCache.codePart(methodLine).trim(); // a `!` in a string hides no END
+                // A method named Queue, Group or Record is a prototype, not a structure's start.
+                const isPrototype = /^[\w:]+\s+(?:PROCEDURE|FUNCTION)\b/i.test(stripped);
 
-                if (/^(GROUP|QUEUE|RECORD)\b/i.test(stripped) ||
-                    /^\w+\s+(GROUP|QUEUE|RECORD)\b/i.test(stripped)) {
+                if (!isPrototype && (/^(GROUP|QUEUE|RECORD)\b/i.test(stripped) ||
+                    /^\w+\s+(GROUP|QUEUE|RECORD)\b/i.test(stripped))) {
                     // Self-closing single-line form (e.g. "Foo GROUP(Type),DIM(2) END" or the
                     // period form "...,DIM(2).") is a net no-op. Attributes between the type arg
                     // and the terminator are legal (GitHub #97 in ClarionAssistant's CodeGraph hit
