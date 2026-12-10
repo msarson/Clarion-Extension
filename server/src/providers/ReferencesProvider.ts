@@ -983,13 +983,16 @@ export class ReferencesProvider {
      * the files Find All References searches. Of several overloads, only that prototype's bodies.
      * Null when no INTERFACE body holds the line; 'cancelled' when the token stopped the search,
      * which is not the same as finding no body (the caller must not fall back to another answer).
+     * With `ownerClass`, the bodies that class writes, when it writes any: a call through
+     * `SELF.IFace` dispatches to the class's own body.
      */
     public async findInterfaceMethodBodies(
         file: string,
         line: number,
         methodName: string,
         document: TextDocument,
-        token?: CancellationToken
+        token?: CancellationToken,
+        ownerClass?: string
     ): Promise<Location[] | null | 'cancelled'> {
         const declared = await this.interfacePrototypeAt(file, line, methodName, document);
         if (!declared) return null;
@@ -998,7 +1001,9 @@ export class ReferencesProvider {
         const ifaceLower = declared.ifaceName.toLowerCase();
         const methodLower = methodName.toLowerCase();
         const signature = declared.overload?.signature;
+        const ownerLower = ownerClass?.toLowerCase();
         const bodies: Location[] = [];
+        const owned: Location[] = [];
         let yc = 0;
         for (const fileUri of files.methodFiles) {
             if (await this.yieldIfNeeded(yc++, token)) return 'cancelled';
@@ -1011,8 +1016,10 @@ export class ReferencesProvider {
                     if (!this.overloadResolver.signaturesMatch(signature, logicalLine(lines, t.line).trim())) continue;
                 }
                 bodies.push(body);
+                if (ownerLower && t.label!.split('.')[0].toLowerCase() === ownerLower) owned.push(body);
             }
         }
+        if (owned.length) return owned;
         logger.info(`🔌 ${declared.ifaceName}.${methodName}: ${bodies.length} implementing bod${bodies.length === 1 ? 'y' : 'ies'}`);
         return bodies;
     }

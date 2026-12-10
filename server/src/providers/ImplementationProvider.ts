@@ -26,7 +26,7 @@ import { resolveFileInNoSolutionMode } from '../solution/findFileNoSolution';
 import { ClarionPatterns } from '../utils/ClarionPatterns';
 import { ProcedureUtils } from '../utils/ProcedureUtils';
 import { TokenHelper } from '../utils/TokenHelper';
-import { findEnclosingClassToken } from '../utils/EnclosingClassResolver';
+import { findEnclosingClassToken, resolveEnclosingClassName } from '../utils/EnclosingClassResolver';
 import LoggerManager from '../logger';
 import { ProcedureCallDetector } from './utils/ProcedureCallDetector';
 import { findBodyOnlyProcedure } from '../utils/BodyOnlyProcedure';
@@ -581,7 +581,14 @@ export class ImplementationProvider {
                             // member read as a chain (`SELF.I.Shut`) - runs the bodies the
                             // implementing classes write for the interface's method.
                             if (member.isInterface) {
-                                const bodies = await this.interfaceMethodBodies(member.file, member.line, memberName, document, token);
+                                // `SELF.IFace.F()` (or `Cls.IFace.F()`) in a class implementing IFace
+                                // dispatches to that class's own `Cls.IFace.F`; through a reference
+                                // (`I.F()`, `SELF.I.F()`) it may be any implementer's.
+                                const segments = receiver.split('.');
+                                const owner = segments.length === 2 && segments[1].toLowerCase() === member.className.toLowerCase()
+                                    ? (/^self$/i.test(segments[0]) ? resolveEnclosingClassName(document, position.line) ?? undefined : segments[0])
+                                    : undefined;
+                                const bodies = await this.interfaceMethodBodies(member.file, member.line, memberName, document, token, owner);
                                 // Cancelled: no answer at all. The fallback below could name a
                                 // class's own method of the same name.
                                 if (bodies === 'cancelled') return null;
@@ -714,10 +721,11 @@ export class ImplementationProvider {
         line: number,
         methodName: string,
         document: TextDocument,
-        token?: CancellationToken
+        token?: CancellationToken,
+        ownerClass?: string
     ): Promise<Location | Location[] | null | 'cancelled'> {
         this.referencesProvider ??= new ReferencesProvider();
-        const bodies = await this.referencesProvider.findInterfaceMethodBodies(file, line, methodName, document, token);
+        const bodies = await this.referencesProvider.findInterfaceMethodBodies(file, line, methodName, document, token, ownerClass);
         if (bodies === 'cancelled') return bodies;
         if (!bodies?.length) return null;
         return bodies.length === 1 ? bodies[0] : bodies;
