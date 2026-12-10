@@ -4249,8 +4249,8 @@ export class ReferencesProvider {
     /**
      * #982 — whether the hit at `loc` may be used as only a procedure can be, read from the
      * file's tokens: `(` after it, the argument of `START(`, or a word that may stand alone as a
-     * statement (nothing, `;`, THEN or ELSE before it on its line; nothing, `;`, `.` or `|` after
-     * it). A superset of usedAsProcedure, which decides from the text; a hit whose token is not
+     * statement (nothing, `;`, THEN or ELSE before it on its line; nothing, `;`, `.` or a `|`
+     * continuation after it, `&|` not). A superset of usedAsProcedure, which decides from the text; a hit whose token is not
      * found answers true, so the text decides.
      */
     private static mayBeUsedAsProcedure(tokens: Token[], loc: Location): boolean {
@@ -4275,7 +4275,9 @@ export class ReferencesProvider {
         if (next?.value === '(') return true;
         if (prev?.value === '(' && before?.value.toUpperCase() === 'START') return true;
         const starts = !prev || prev.value === ';' || /^(?:THEN|ELSE)$/i.test(prev.value);
-        const ends = !next || next.value === ';' || next.value === '.' || next.value === '|';
+        // A `|` continuation takes the rest of its line, a comment included, into one token (`| ! c`).
+        const ends = !next || next.value === ';' || next.value === '.' || next.value === '|'
+            || (next.type === TokenType.LineContinuation && next.value.startsWith('|'));
         return starts && ends;
     }
 
