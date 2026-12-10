@@ -1540,8 +1540,12 @@ export class ReferencesProvider {
         // Build class family (declaring class + all subclasses) so that SELF.Member
         // references in subclass method implementations are included.
         const familyStart = Date.now();
+        // #994: a method that is not virtual is hidden by a subclass that redeclares it.
+        const hidden = overloadFilter?.declSignature && !overloadFilter.anchorVirtual
+            ? { member: memberName, signature: overloadFilter.declSignature }
+            : undefined;
         const classFamily = className
-            ? await this.buildClassFamily(className, filesToSearch, token)
+            ? await this.buildClassFamily(className, filesToSearch, token, hidden)
             : undefined;
         this.trace({ family_size: classFamily?.size ?? 0, family_ms: Date.now() - familyStart });
 
@@ -2458,10 +2462,30 @@ export class ReferencesProvider {
         return locations;
     }
 
-    private async buildClassFamily(declaringClass: string, fileUris: string[], token?: CancellationToken): Promise<Set<string>> {
+    /**
+     * The declaring class and every subclass, transitively. #994: with `hidden` (the member and
+     * the prototype of a method that is NOT virtual), a subclass that declares the member with
+     * the same signature hides it - static binding: its calls, its SELF calls and those through
+     * its own receivers run its method - so it leaves the family with its whole subtree. A class
+     * label declared more than once (a module's many `ThisWindow`) leaves only when every
+     * declaration of it hides the member. The child → parent pairs are kept for the PARENT rule
+     * (familyParents).
+     */
+    private async buildClassFamily(
+        declaringClass: string,
+        fileUris: string[],
+        token?: CancellationToken,
+        hidden?: { member: string; signature: string }
+    ): Promise<Set<string>> {
         const refIdx = ReferenceCountIndex.getInstance();
         const family = new Set<string>([declaringClass.toLowerCase()]);
         const pairs = new Map<string, string>(); // childLower → parentLower, accumulated
+        // #994: per class label, how many declarations were read and how many redeclare the member.
+        const declarations = new Map<string, number>();
+        const hidingDeclarations = new Map<string, number>();
+        const memberRe = hidden
+            ? new RegExp(`^${hidden.member.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\s+(PROCEDURE|FUNCTION)\\b`, 'i')
+            : undefined;
         const scanned = new Set<string>();
         let yc = 0;
 
@@ -2490,7 +2514,14 @@ export class ReferencesProvider {
                 CLASS_DERIVATION_RE.lastIndex = 0;
                 let cm: RegExpExecArray | null;
                 while ((cm = CLASS_DERIVATION_RE.exec(text)) !== null) {
-                    pairs.set(cm[1].toLowerCase(), cm[2].toLowerCase());
+                    const child = cm[1].toLowerCase();
+                    pairs.set(child, cm[2].toLowerCase());
+                    if (hidden && memberRe) {
+                        declarations.set(child, (declarations.get(child) ?? 0) + 1);
+                        if (this.classBodyDeclares(text, cm.index, memberRe, hidden.signature)) {
+                            hidingDeclarations.set(child, (hidingDeclarations.get(child) ?? 0) + 1);
+                        }
+                    }
                 }
             }
 
@@ -2513,10 +2544,60 @@ export class ReferencesProvider {
         }
 
         this.trace({ family_files_scanned: scanned.size, family_files_pruned: fileUris.length - scanned.size });
+
+        // #994: the hiding classes and everything below them leave the family.
+        if (hidden) {
+            const declaringLower = declaringClass.toLowerCase();
+            const hiders = [...hidingDeclarations.entries()]
+                .filter(([name, n]) => name !== declaringLower && family.has(name) && n === declarations.get(name))
+                .map(([name]) => name);
+            if (hiders.length > 0) {
+                const gone = new Set<string>(hiders);
+                let grew = true;
+                while (grew) {
+                    grew = false;
+                    for (const [child, parentLower] of pairs) {
+                        if (gone.has(parentLower) && !gone.has(child) && child !== declaringLower) {
+                            gone.add(child);
+                            grew = true;
+                        }
+                    }
+                }
+                for (const name of gone) family.delete(name);
+                this.trace({ family_hiding_pruned: gone.size });
+                logger.info(`🧬 #994 "${hidden.member}" is hidden by [${hiders.join(', ')}]: pruned [${[...gone].join(', ')}]`);
+            }
+        }
+        this.familyParents.set(family, pairs);
+
         if (family.size > 1) {
             logger.info(`🧬 Class family for "${declaringClass}": [${Array.from(family).join(', ')}]`);
         }
         return family;
+    }
+
+    /**
+     * #994 — the child → parent pairs a family was built from, for the PARENT rule
+     * (findMemberReferencesInFile's isInTargetClass).
+     */
+    private familyParents = new WeakMap<Set<string>, Map<string, string>>();
+
+    /**
+     * #994 — whether the CLASS whose declaration starts at `classIndex` of `text` declares a
+     * method `memberRe` names with a signature matching `signature`: its body's column-0
+     * prototypes, up to the END (or `.`) that closes it.
+     */
+    private classBodyDeclares(text: string, classIndex: number, memberRe: RegExp, signature: string): boolean {
+        const eol = text.indexOf('\n', classIndex);
+        let pos = eol < 0 ? text.length : eol + 1;
+        for (let n = 0; n < 1000 && pos < text.length; n++) {
+            const next = text.indexOf('\n', pos);
+            const line = text.slice(pos, next < 0 ? text.length : next).replace(/\r$/, '');
+            pos = next < 0 ? text.length : next + 1;
+            if (/^\s*(END\b|\.\s*(!.*)?$)/i.test(line)) return false;
+            if (memberRe.test(line) && this.overloadResolver.signaturesMatch(signature, line)) return true;
+        }
+        return false;
     }
 
     /**
@@ -2940,11 +3021,23 @@ export class ReferencesProvider {
             }
         }
 
-        /** Returns true if the given line falls inside a method implementation of the target class family. */
-        const isInTargetClass = (line: number): boolean => {
+        const familyParents = classFamily ? this.familyParents.get(classFamily) : undefined;
+        /**
+         * Returns true if the given line falls inside a method implementation of the target class
+         * family. `viaParent`: the access is `PARENT.x`, which runs the member of the method's
+         * class's parent - a reference when that parent is in the family. #994: so it holds for
+         * a hiding class's own `PARENT.x` (the hiding class itself is pruned from the family). On
+         * a family nothing was pruned from it is the rule the PARENT branches apply: any subclass
+         * method, not the declaring class's own.
+         */
+        const isInTargetClass = (line: number, viaParent = false): boolean => {
             if (!classLower) return true; // no class filter — accept all
             const scope = methodScopes.find(s => line >= s.startLine && line <= s.endLine);
             if (!scope) return false; // not inside any known method
+            if (viaParent && classFamily && familyParents) {
+                const parent = familyParents.get(scope.classLower);
+                return !!parent && classFamily.has(parent);
+            }
             // Accept if the method's class is the declaring class or any subclass
             return classFamily ? classFamily.has(scope.classLower) : scope.classLower === classLower;
         };
@@ -3137,7 +3230,7 @@ export class ReferencesProvider {
                 const location = Location.create(fileUri, Range.create(token.line, start, token.line, start + memberName.length));
                 if (!isCompatibleCallSite(i)) continue;
                 if (receiverLower === 'self' || receiverLower === 'parent') {
-                    if (!isInTargetClass(token.line)) continue;
+                    if (!isInTargetClass(token.line, receiverLower === 'parent')) continue;
                     // PARENT.Member in the target class's own method is the parent's member.
                     if (receiverLower === 'parent' && classLower) {
                         const scope = methodScopes.find(s => token.line >= s.startLine && token.line <= s.endLine);
@@ -3159,7 +3252,7 @@ export class ReferencesProvider {
                 if (lastSeg === memberLower) {
                     const penultimate = parts.length >= 2 ? parts[parts.length - 2].toLowerCase() : '';
 
-                    if ((penultimate === 'self' || penultimate === 'parent') && isInTargetClass(token.line)) {
+                    if ((penultimate === 'self' || penultimate === 'parent') && isInTargetClass(token.line, penultimate === 'parent')) {
                         // PARENT.Member inside the TARGET class's own method calls the *parent's*
                         // implementation — that is NOT a reference to the target class's method.
                         // Only include PARENT.Member when we are inside a SUBCLASS method.
@@ -3379,7 +3472,7 @@ export class ReferencesProvider {
                                     locations.push(Location.create(fileUri,
                                         Range.create(token.line, token.start, token.line, token.start + token.value.length)));
                                 }
-                            } else if (isInTargetClass(token.line)) {
+                            } else if (isInTargetClass(token.line, i >= 2 && /^parent$/i.test(tokens[i - 2].value))) {
                                 const preDot = i >= 2 ? tokens[i - 2] : undefined;
                                 if (preDot && /^parent$/i.test(preDot.value) && classLower) {
                                     // PARENT.Member: only include from subclass methods, not from
@@ -3396,7 +3489,7 @@ export class ReferencesProvider {
                                         Range.create(token.line, token.start, token.line, token.start + token.value.length)));
                                 }
                             }
-                        } else if (isInTargetClass(token.line)) {
+                        } else if (isInTargetClass(token.line, i >= 2 && /^parent$/i.test(tokens[i - 2].value))) {
                             // Explicit dot: e.g. var.Thumb where var is resolved to the right class
                             const preDot = i >= 2 ? tokens[i - 2] : undefined;
                             if (preDot && /^parent$/i.test(preDot.value) && classLower) {

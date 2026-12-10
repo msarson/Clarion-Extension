@@ -72,6 +72,7 @@ All notable changes to the Clarion Extension are documented here.
 - **Go to Definition on a method's implementation header opens its own class's prototype.** With the class in an include file and the body in a MEMBER module, it could open a parent's prototype or another overload's, and hover showed the first overload. [#993](https://github.com/msarson/Clarion-Extension/issues/993)
 - **The call hierarchy starts from a method's prototype in its class.** On the prototype in an include file it gave no item; it now gives the method, as from its implementation header, with its calls. [#991](https://github.com/msarson/Clarion-Extension/issues/991)
 - **Go to Implementation and hover keep to an overloaded method's own body.** On the implementation header of a second overload, Go to Implementation opened the first overload's body, and hover on a prototype linked the first body of that name. [#995](https://github.com/msarson/Clarion-Extension/issues/995)
+- **Find All References and Rename on a method that is not virtual leave out a derived class's method of the same name.** A derived class that declares its own `Shut PROCEDURE(LONG n)` beside the parent's hides it: calls through that class and SELF calls inside its methods reach its own method, so they no longer appear in the parent method's list, and a rename from the parent no longer renames them. [#994](https://github.com/msarson/Clarion-Extension/issues/994)
 
 #### Diagnostics
 
