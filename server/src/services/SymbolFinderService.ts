@@ -57,11 +57,12 @@ const NO_SUCH_FIELD = Symbol('no such field');
  * fields carry the prefix too (`TQ:Amt` for `Tq QUEUE(TotQ),PRE(TQ)`, Clarion 10 and 12).
  * Deliberately conservative: one LIKE field anywhere in the structure keeps the old answer
  * (the structure's line) for every unknown PRE:Name of it, since which names the LIKE brings
- * in is not worked out here.
+ * in is not worked out here. A LIKE written on a continuation line (`Inner |` then
+ * `LIKE(GrpT)`) is not seen: that shape wants a compile check before it is handled.
  */
 function takesFieldsFromAType(structure: Token, tokens: Token[]): boolean {
     const last = structure.finishesAt ?? structure.line;
-    for (let i = 0; i < tokens.length; i++) {
+    for (let i = Math.max(0, tokens.indexOf(structure)); i < tokens.length; i++) {
         const t = tokens[i];
         if (t.line < structure.line) continue;
         if (t.line > last) break;

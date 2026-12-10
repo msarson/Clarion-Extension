@@ -356,7 +356,8 @@ suite('#972 - a label written PRE:Name beside a PRE\'d structure without that fi
 /**
  * A PRE'd GROUP with a LIKE(T) field: which names the LIKE brings in is not worked out, so an
  * unknown PRE:Name of that GROUP keeps the old answer, the GROUP's line (a deliberate,
- * conservative choice in takesFieldsFromAType). Pinned so a change to it is a decision.
+ * conservative choice in takesFieldsFromAType). Pinned so a change to it is a decision. A
+ * field merely labelled `Like` is no LIKE.
  */
 const WITH_LIKE: Record<string, string[]> = {
     'withlike.clw': [
@@ -366,30 +367,65 @@ const WITH_LIKE: Record<string, string[]> = {
         'GrpT     GROUP,TYPE',                                  // 3
         'Fld        LONG',                                      // 4
         '         END',                                         // 5
-        'Lg       GROUP,PRE(LG)',                               // 6
+        'Lg       GROUP,PRE(LG)',                               // 6  LIKE
         'Qty        LONG',                                      // 7
         'Inner      LIKE(GrpT)',                                // 8
         '         END',                                         // 9
-        '  CODE',                                               // 10
-        '  LG:Nope = 1',                                        // 11
+        'Lw       GROUP,PRE(LW)',                               // 10 like, lower case
+        'Inner      like(GrpT)',                                // 11
+        '         END',                                         // 12
+        'Ln       GROUP,PRE(LN)',                               // 13 LIKE in a nested GROUP
+        'Sub        GROUP',                                     // 14
+        'Inner        LIKE(GrpT)',                              // 15
+        '           END',                                       // 16
+        '         END',                                         // 17
+        'Ll       GROUP,PRE(LL)',                               // 18 a field labelled Like
+        'Like       LONG',                                      // 19
+        '         END',                                         // 20
+        '  CODE',                                               // 21
+        '  LG:Nope = 1',                                        // 22
+        '  LW:Nope = 1',                                        // 23
+        '  LN:Nope = 1',                                        // 24
+        '  LL:Nope = 1',                                        // 25
+        '  LL:Like = 1',                                        // 26
     ],
 };
 
 suite('#972 - a PRE\'d GROUP holding a LIKE(T) field keeps the structure answer', () => {
     let fx: ReferencesFixture;
+    let doc: TextDocument;
 
     suiteSetup(async () => {
         setServerInitialized(true);
         fx = await createReferencesFixture(WITH_LIKE);
+        doc = fx.open('withlike.clw');
     });
     suiteTeardown(async () => {
         await fx.dispose();
         setServerInitialized(false);
     });
 
-    test('LG:Nope: Go to Definition goes to the GROUP line', async () => {
-        const doc = fx.open('withlike.clw');
-        const def = definitionLocations(await new DefinitionProvider().provideDefinition(doc, { line: 11, character: 6 }));
-        assert.deepStrictEqual(def.map(l => `${fileOf(l.file)}:${l.line}`), ['withlike.clw:6']);
-    });
+    const position = (line: number) => ({ line, character: WITH_LIKE['withlike.clw'][line].indexOf(':') + 2 });
+    const definition = async (line: number) =>
+        definitionLocations(await new DefinitionProvider().provideDefinition(doc, position(line))).map(l => `${fileOf(l.file)}:${l.line}`);
+    const hovered = async (line: number) => {
+        const hover = await new HoverProvider().provideHover(doc, position(line));
+        return hover ? hoverLocations(hover).map(l => `${fileOf(l.file)}:${l.line}`) : [];
+    };
+
+    // [what, line, Go to Definition, hover]. Hover finds a PRE field through its own resolver,
+    // which wants a declared field, so on the LIKE path it has no card where F12 has the GROUP
+    // line. Pinned as it is; whether hover should follow F12 there is a separate question.
+    const CASES: Array<[string, number, string[], string[]]> = [
+        ['LG:Nope, a LIKE field', 22, ['withlike.clw:6'], []],
+        ['LW:Nope, a like field in lower case', 23, ['withlike.clw:10'], []],
+        ['LN:Nope, a LIKE field in a nested GROUP', 24, ['withlike.clw:13'], []],
+        ['LL:Nope, a field labelled Like is no LIKE: nothing', 25, [], []],
+        ['LL:Like, that field itself', 26, ['withlike.clw:19'], ['withlike.clw:19']],
+    ];
+    for (const [what, line, f12, hover] of CASES) {
+        test(`${what}: Go to Definition`, async () => assert.deepStrictEqual(await definition(line), f12));
+        test(`${what}: hover`, async () => assert.deepStrictEqual(await hovered(line), hover));
+    }
 });
+
