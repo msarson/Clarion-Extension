@@ -60,7 +60,7 @@ suite('Class-body member scans: one nesting rule (#997)', () => {
 });
 
 suite('classBodyNesting (#997)', () => {
-    const cases: [string, 'open' | 'close' | 'other'][] = [
+    const cases: [string, 'open' | 'oneLine' | 'close' | 'other'][] = [
         ['Group LONG', 'other'],
         ['Queue LONG', 'other'],
         ['Record STRING(20)', 'other'],
@@ -73,8 +73,8 @@ suite('classBodyNesting (#997)', () => {
         ['GROUP  ', 'open'],
         ['GROUP,PRE(X)', 'open'],
         ['QUEUE(T)', 'open'],
-        ['Pt GROUP(PointT) END', 'other'],
-        ['Pt GROUP(PointT).', 'other'],
+        ['Pt GROUP(PointT) END', 'oneLine'],
+        ['Pt GROUP(PointT).', 'oneLine'],
         ['END', 'close'],
         ['END  ', 'close'],
         ['.', 'close'],

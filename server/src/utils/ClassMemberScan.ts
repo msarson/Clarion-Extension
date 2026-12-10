@@ -68,24 +68,28 @@ export function logicalLineOf(doc: { getText(range: { start: { line: number; cha
 }
 
 /**
- * How one line of a CLASS body moves the nesting of its member structures. `code` is the line's
- * code part, trimmed (TokenCache.codePart, so a `!` in a string hides no END):
+ * How one line of a CLASS (or GROUP, QUEUE) body moves the nesting of its member structures.
+ * `code` is the line's code part (TokenCache.codePart, so a `!` in a string hides no END):
  * - 'open': a GROUP, QUEUE or RECORD member that opens a structure; its own END does not close
  *   the class.
+ * - 'oneLine': such a member ended on its own line (`Pt GROUP(T) END`, or with a `.`): it opens
+ *   nothing.
  * - 'close': an END or a lone `.`, closing the innermost open structure (or the class).
- * - 'other': anything else. That includes a structure ended on its own line (`Pt GROUP(T) END`,
- *   or with a `.`), and a prototype: a member whose next word after its label is PROCEDURE or
- *   FUNCTION, even one named Queue, Group or Record (#993).
- * A label may carry a prefix (`Pre:G GROUP`). Shared by the class-body scans of
- * MethodOverloadResolver and Find All References (#994).
+ * - 'other': anything else, a prototype included: a member whose next word after its label is
+ *   PROCEDURE or FUNCTION, even one named Queue, Group or Record (#993).
+ * A label may carry a prefix (`Pre:G GROUP`). An unlabelled GROUP, QUEUE or RECORD is one only
+ * when nothing but attributes follows the keyword: `Group LONG` is a data member named Group
+ * (#997). Shared by every class-body scan: MethodOverloadResolver's, Find All References'
+ * (#994), scanClassBodyForAllMembers and scanClassBodyForMember (#997).
  */
-export function classBodyNesting(code: string): 'open' | 'close' | 'other' {
+export function classBodyNesting(code: string): 'open' | 'oneLine' | 'close' | 'other' {
+    code = code.trim();
     if (/^(END|\.)$/i.test(code)) return 'close';
     if (/^[\w:]+\s+(?:PROCEDURE|FUNCTION)\b/i.test(code)) return 'other';
-    if (!/^([\w:]+\s+)?(GROUP|QUEUE|RECORD)\b/i.test(code)) return 'other';
+    if (!/^[\w:]+\s+(GROUP|QUEUE|RECORD)\b/i.test(code) && !/^(GROUP|QUEUE|RECORD)\s*($|[,(])/i.test(code)) return 'other';
     // Checked apart from the opener match, so attributes between the type argument and the
     // terminator cannot swallow it; `.` closes any structure as END does.
-    return /(\bEND|\.)$/i.test(code) ? 'other' : 'open';
+    return /(\bEND|\.)$/i.test(code) ? 'oneLine' : 'open';
 }
 
 /**
@@ -199,19 +203,12 @@ export function scanClassBodyForAllMembers(
                 // Strings blanked: a `!` in one starts no comment, so it cannot hide an END
                 const stripped = TokenCache.codePart(raw).trim();
 
-                if (/^(GROUP|QUEUE|RECORD)\b/i.test(stripped) ||
-                    /^\w+\s+(GROUP|QUEUE|RECORD)\b/i.test(stripped)) {
-                    // Self-closing single-line form (e.g. "Foo GROUP(Type),DIM(2) END" or the
-                    // period form "...,DIM(2).") is a net no-op. Checking end-of-line independently
-                    // of the opening match — rather than one regex trying to capture attributes and
-                    // terminator together — avoids the attrs-swallow-terminator failure mode; "."
-                    // is fully interchangeable with END for closing any Clarion structure.
-                    if (!/(\bEND|\.)\s*$/i.test(stripped)) {
-                        nestDepth++;
-                    }
-                    continue;
-                }
-                if (/^(END|\.)\s*$/i.test(stripped)) {
+                // A member structure, opened or ended on its own line, is not listed (#997: the
+                // nesting rule every class-body scan shares).
+                const nesting = classBodyNesting(stripped);
+                if (nesting === 'open') { nestDepth++; continue; }
+                if (nesting === 'oneLine') continue;
+                if (nesting === 'close') {
                     if (nestDepth > 0) { nestDepth--; continue; }
                     break;
                 }
@@ -295,16 +292,11 @@ export function scanClassBodyForMember(
 
             for (let k = j + 1; k < lines.length; k++) {
                 const memberLine = lines[k];
-                const stripped = TokenCache.codePart(memberLine).trim(); // a `!` in a string hides no END
-
-                if (/^(GROUP|QUEUE|RECORD)\b/i.test(stripped) ||
-                    /^\w+\s+(GROUP|QUEUE|RECORD)\b/i.test(stripped)) {
-                    // Self-closing single-line form is a net no-op (see scanClassBodyForAllMembers
-                    // for the full rationale — same attrs-swallow-terminator hazard, same fix).
-                    if (!/(\bEND|\.)\s*$/i.test(stripped)) {
-                        nestDepth++;
-                    }
-                } else if (/^(END|\.)\s*$/i.test(stripped)) {
+                // a `!` in a string hides no END; the nesting rule every class-body scan shares (#997)
+                const nesting = classBodyNesting(TokenCache.codePart(memberLine));
+                if (nesting === 'open') {
+                    nestDepth++;
+                } else if (nesting === 'close') {
                     if (nestDepth > 0) { nestDepth--; continue; }
                     break;
                 }
