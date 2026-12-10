@@ -4228,10 +4228,14 @@ export class ReferencesProvider {
     private dropCallsOfThatName(locations: Location[], fileUri: string, symbolInfo: SymbolInfo, cursorDocument: TextDocument): Location[] {
         if (locations.length === 0) return locations;
         const isCursorFile = ReferencesProvider.searchSetKey(fileUri) === ReferencesProvider.searchSetKey(cursorDocument.uri);
-        // #982: a global's hits span the program, so the file's text comes from the editor or
-        // the closed-file cache the search has just read it through (#937), not from disk again.
-        const doc = isCursorFile ? cursorDocument : this.tokenCache.closedFileDocumentFor(fileUri);
-        if (doc === null) return locations;
+        // #982: a global's hits span the program. Whether any hit may be a call is read from the
+        // tokens the search has just read the file through (a cache hit); a file whose hits are
+        // all plain data uses keeps them without its text being read at all.
+        const tokens = isCursorFile ? this.tokenCache.getTokens(cursorDocument) : this.getTokensForUri(fileUri);
+        if (tokens.length > 0 && !locations.some(loc => ReferencesProvider.mayBeUsedAsProcedure(tokens, loc))) return locations;
+        const text = isCursorFile ? cursorDocument.getText() : this.tokenCache.getDocumentText(fileUri) ?? this.readFileTextForUri(fileUri);
+        if (text === null) return locations;
+        const doc = isCursorFile ? cursorDocument : this.tokenCache.closedFileDocument(fileUri, text);
         const isParameter = symbolInfo.scope.type === 'parameter';
         return locations.filter(loc => {
             if (!this.usedAsProcedure(doc, loc)) return true;
@@ -4240,6 +4244,39 @@ export class ReferencesProvider {
             const after = doc.getText({ start: loc.range.end, end: { line: line + 1, character: 0 } });
             return /^\s*\(/.test(after);
         });
+    }
+
+    /**
+     * #982 — whether the hit at `loc` may be used as only a procedure can be, read from the
+     * file's tokens: `(` after it, the argument of `START(`, or a word that may stand alone as a
+     * statement (nothing, `;`, THEN or ELSE before it on its line; nothing, `;`, `.` or `|` after
+     * it). A superset of usedAsProcedure, which decides from the text; a hit whose token is not
+     * found answers true, so the text decides.
+     */
+    private static mayBeUsedAsProcedure(tokens: Token[], loc: Location): boolean {
+        const line = loc.range.start.line;
+        const start = loc.range.start.character;
+        const i = tokenIndexAt(tokens, line, start);
+        if (i < 0 || tokens[i].start !== start) return true;
+        const end = start + tokens[i].value.length;
+        // Within a line tokens are not always in start order: take the nearest on each side.
+        let prev: Token | undefined, before: Token | undefined, next: Token | undefined;
+        let first = i;
+        while (first > 0 && tokens[first - 1].line === line) first--;
+        for (let k = first; k < tokens.length && tokens[k].line === line; k++) {
+            const t = tokens[k];
+            if (k === i || t.type === TokenType.Comment) continue;
+            if (t.start >= end && (!next || t.start < next.start)) next = t;
+            if (t.start + t.value.length <= start) {
+                if (!prev || t.start > prev.start) { before = prev; prev = t; }
+                else if (!before || t.start > before.start) before = t;
+            }
+        }
+        if (next?.value === '(') return true;
+        if (prev?.value === '(' && before?.value.toUpperCase() === 'START') return true;
+        const starts = !prev || prev.value === ';' || /^(?:THEN|ELSE)$/i.test(prev.value);
+        const ends = !next || next.value === ';' || next.value === '.' || next.value === '|';
+        return starts && ends;
     }
 
     private getFilesToSearch(symbolInfo: SymbolInfo, currentDocument: TextDocument, crossProjectDll: boolean = true, gained?: Set<string>): string[] {
