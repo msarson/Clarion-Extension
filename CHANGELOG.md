@@ -76,6 +76,7 @@ All notable changes to the Clarion Extension are documented here.
 - **Class members are no longer hidden by a member named Queue, Group or Record, or by a prefixed GROUP.** Hover, Go to Definition and completion now read every member declared after a method named `Queue`, a data member named `Group` or a `Pre:G GROUP`, and none of the next class's. [#997](https://github.com/msarson/Clarion-Extension/issues/997)
 - **A method named like a structure keyword keeps its whole name on its implementation line.** The outline and the call hierarchy showed a clipped name for a method such as `Queue`, `Group` or `Record`. [#996](https://github.com/msarson/Clarion-Extension/issues/996)
 - **Find All References and Rename handle a method declaration continued with `|`.** A `VIRTUAL` or `DERIVED` on the continuation line is now seen, and References and Rename from a continued overload pick that overload. [#998](https://github.com/msarson/Clarion-Extension/issues/998)
+- **Find All References, Rename and incoming calls reach members through a label spelled like a control or attribute.** Uses such as `Box.Dims.Wide = 1` or `Name.Go()` were left out when the label was also a word such as `Box`, `List`, `Name`, `Type` or `Width`. [#980](https://github.com/msarson/Clarion-Extension/issues/980)
 
 #### Diagnostics
 

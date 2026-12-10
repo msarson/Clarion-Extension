@@ -49,6 +49,18 @@ function closesOptionalParameter(line: string, index: number, bracketOpen: boole
 const PARAMETER_TYPE_KEYWORDS = ['APPLICATION', 'INTERFACE', 'RECORD', 'REPORT', 'WINDOW', 'QUEUE', 'CLASS', 'GROUP', 'FILE', 'VIEW'];
 
 /**
+ * #980 — the word lists that are tried before StructureField and accept a word followed by a dot.
+ * Such a word followed by `.` and a name is the receiver of a member access (`Box.Dims.Wide`,
+ * `Name.Go()`): a label may be spelled like a control, an attribute or a property. A period
+ * straight before a letter is never a terminator, so the word is never the keyword there.
+ */
+const RECEIVER_KEYWORD_TYPES = new Set<TokenType>([
+    TokenType.WindowElement, TokenType.Attribute, TokenType.Property, TokenType.Keyword, TokenType.Directive,
+]);
+/** A member access after the word: optional spaces (as StructureField allows, #574), a dot, a name. */
+const MEMBER_ACCESS_AFTER = /^[ \t]*\.[A-Za-z_]/;
+
+/**
  * #590 — the structure keyword at `position` when it is naming a parameter's type, else null.
  *
  * A parameter type is introduced by ',' or '<' (`DoIt(a,QUEUE q)`, `<REPORT R>`). The caller emits
@@ -613,6 +625,10 @@ export class ClarionTokenizer {
                             }
 
                             if (match && match.index === 0) {
+                                // #980 — a structure word followed by `.Name` is a receiver, never an opener.
+                                if (MEMBER_ACCESS_AFTER.test(line.slice(position + match[0].length))) {
+                                    continue; // Try next structure pattern
+                                }
                                 // ✅ FIX: structures that declare a NAMED INSTANCE (FILE/QUEUE/GROUP/RECORD/
                                 // CLASS/INTERFACE/WINDOW/REPORT/APPLICATION) always require a preceding label
                                 // — "Label STRUCTURETYPE,attrs". These keywords are NOT reserved words in
@@ -790,6 +806,11 @@ export class ClarionTokenizer {
                                 if (TOKENIZER_TRACE) logger.debug(`⏭️ Skipping keyword '${match[0]}' at position ${position} - preceded by '${prevChar}'`);
                                 continue;
                             }
+                        }
+                        // #980 — a receiver spelled like a keyword: leave it to StructureField.
+                        if (RECEIVER_KEYWORD_TYPES.has(tokenType) &&
+                            MEMBER_ACCESS_AFTER.test(line.slice(position + match[0].length))) {
+                            continue;
                         }
                         // #584 — the same for the END word of the END-statement pattern: `Pre:End`
                         // and `Obj.End` are qualified names, not terminators (`ACCESS_TOKEN:END = …`
