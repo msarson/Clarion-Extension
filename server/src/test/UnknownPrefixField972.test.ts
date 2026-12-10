@@ -145,6 +145,8 @@ suite('#972 - a PRE:Name naming no field of the structure', () => {
             for (const [where, cursor] of [['the name', 'Nope'], ['the prefix', text.split(':')[0]]]) {
                 test(`${what}, cursor on ${where}: Go to Definition`, async () =>
                     assert.deepStrictEqual(await definition(line, cursor), []));
+                test(`${what}, cursor on ${where}: hover`, async () =>
+                    assert.strictEqual(await new HoverProvider().provideHover(doc, at(line, cursor)), null));
                 test(`${what}, cursor on ${where}: Find All References`, async () =>
                     assert.deepStrictEqual(await refs(line, cursor), []));
                 test(`${what}, cursor on ${where}: Rename`, async () =>
@@ -349,4 +351,45 @@ suite('#972 - a label written PRE:Name beside a PRE\'d structure without that fi
             for (const call of calls) assert.ok(found.includes(call), `${call} missing from ${JSON.stringify(found)}`);
         });
     }
+});
+
+/**
+ * A PRE'd GROUP with a LIKE(T) field: which names the LIKE brings in is not worked out, so an
+ * unknown PRE:Name of that GROUP keeps the old answer, the GROUP's line (a deliberate,
+ * conservative choice in takesFieldsFromAType). Pinned so a change to it is a decision.
+ */
+const WITH_LIKE: Record<string, string[]> = {
+    'withlike.clw': [
+        '  PROGRAM',                                            // 0
+        '  MAP',                                                // 1
+        '  END',                                                // 2
+        'GrpT     GROUP,TYPE',                                  // 3
+        'Fld        LONG',                                      // 4
+        '         END',                                         // 5
+        'Lg       GROUP,PRE(LG)',                               // 6
+        'Qty        LONG',                                      // 7
+        'Inner      LIKE(GrpT)',                                // 8
+        '         END',                                         // 9
+        '  CODE',                                               // 10
+        '  LG:Nope = 1',                                        // 11
+    ],
+};
+
+suite('#972 - a PRE\'d GROUP holding a LIKE(T) field keeps the structure answer', () => {
+    let fx: ReferencesFixture;
+
+    suiteSetup(async () => {
+        setServerInitialized(true);
+        fx = await createReferencesFixture(WITH_LIKE);
+    });
+    suiteTeardown(async () => {
+        await fx.dispose();
+        setServerInitialized(false);
+    });
+
+    test('LG:Nope: Go to Definition goes to the GROUP line', async () => {
+        const doc = fx.open('withlike.clw');
+        const def = definitionLocations(await new DefinitionProvider().provideDefinition(doc, { line: 11, character: 6 }));
+        assert.deepStrictEqual(def.map(l => `${fileOf(l.file)}:${l.line}`), ['withlike.clw:6']);
+    });
 });

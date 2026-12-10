@@ -55,6 +55,9 @@ const NO_SUCH_FIELD = Symbol('no such field');
  * #972: whether a PRE'd structure has fields its own lines do not declare - it, or a structure
  * inside it, is a typed `QUEUE(T)` / `GROUP(T)`, or a field inside it is a `LIKE(T)`. Their
  * fields carry the prefix too (`TQ:Amt` for `Tq QUEUE(TotQ),PRE(TQ)`, Clarion 10 and 12).
+ * Deliberately conservative: one LIKE field anywhere in the structure keeps the old answer
+ * (the structure's line) for every unknown PRE:Name of it, since which names the LIKE brings
+ * in is not worked out here.
  */
 function takesFieldsFromAType(structure: Token, tokens: Token[]): boolean {
     const last = structure.finishesAt ?? structure.line;
@@ -66,7 +69,12 @@ function takesFieldsFromAType(structure: Token, tokens: Token[]): boolean {
             const next = tokens[i + 1];
             if (next && next.line === t.line && next.value === '(') return true;
         }
-        if (t.line > structure.line && t.type === TokenType.Label && t.dataType?.toUpperCase() === 'LIKE') return true;
+        // A field's LIKE is the token after its label: `dataType` is not filled in for labels
+        // inside a structure.
+        if (t.line > structure.line && t.type === TokenType.Label) {
+            const next = tokens[i + 1];
+            if (next && next.line === t.line && next.value.toUpperCase() === 'LIKE') return true;
+        }
     }
     return false;
 }
@@ -1162,6 +1170,9 @@ export class SymbolFinderService {
 
         // Search current file
         const result = this.lookUpPrefixedField(prefixUpper, fieldName, tokens, document.uri);
+        // Returns NO_SUCH_FIELD too, deliberately (#972): a prefix names one structure in a
+        // program, so once this file holds it, the MEMBER parent and the INCLUDE chain below
+        // have no other structure with that prefix to look in.
         if (result) return result;
 
         // If MEMBER file, search the parent PROGRAM file
@@ -1723,8 +1734,9 @@ export class SymbolFinderService {
         // bare label to search). Answered as a global named `STK:Level`, Find All References
         // missed the `STK:Level` use itself and Rename left it under the old name. A label that
         // holds a colon of its own (`Glo:Var LONG`) carries no structure prefix and stays global.
-        // Taken only when it lands on this very label: findPrefixedFieldInTokens can also answer
-        // with the structure's own line when no field matched (#972 settles that answer).
+        // Taken only when it lands on this very label: for a typed QUEUE(T) / GROUP(T), or a
+        // structure holding a LIKE(T) field, findPrefixedFieldInTokens answers a field its own
+        // lines do not declare with the structure's line (#972); a missing field elsewhere is null.
         const colon = word.indexOf(':');
         if (colon > 0 && declared.structurePrefix?.toLowerCase() === word.substring(0, colon).toLowerCase()) {
             const asField = this.findPrefixedFieldInTokens(
