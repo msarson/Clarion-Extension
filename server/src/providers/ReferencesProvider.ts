@@ -1037,7 +1037,8 @@ export class ReferencesProvider {
         document: TextDocument,
         includeDeclaration: boolean,
         token?: CancellationToken,
-        overload?: { signature: string; arity: Arity }
+        overload?: { signature: string; arity: Arity },
+        callSite?: { document: TextDocument; receiverName: string }
     ): Promise<Location[] | null> {
         const methodLower = methodName.toLowerCase();
         const ifaceLower = ifaceName.toLowerCase();
@@ -1075,6 +1076,13 @@ export class ReferencesProvider {
         const files = await this.interfaceMethodFiles(methodName, ifaceName, document, token);
         if (!files) return null;
         const { methodFiles, interfaceFiles, referenceNames } = files;
+        // #1008 — asked from a call (SELF.I.Shut(1)): its receiver's name is a reference to the
+        // interface, and its file is searched, wherever the class declaring that name lives.
+        const callSiteKey = callSite ? toCanonicalUri(callSite.document.uri).toLowerCase() : undefined;
+        if (callSite) {
+            referenceNames.add(callSite.receiverName.toLowerCase());
+            if (!methodFiles.some(u => toCanonicalUri(u).toLowerCase() === callSiteKey)) methodFiles.push(callSite.document.uri);
+        }
 
         // #939 — the owner of a declaration: the interface asked about, or one it derives from
         // (a class implementing IChild writes `Cls.IChild.Method` for a method IParent declares).
@@ -1184,7 +1192,8 @@ export class ReferencesProvider {
                 locations.push(...byName.filter(callsTheOverload));
                 continue;
             }
-            const calls = await this.interfaceCallsInFile(fileUri, document, methodName, referenceNames, owners, byName, token);
+            const callDoc = callSite && toCanonicalUri(fileUri).toLowerCase() === callSiteKey ? callSite.document : document;
+            const calls = await this.interfaceCallsInFile(fileUri, callDoc, methodName, referenceNames, owners, byName, token);
             if (calls === null) return null;
             locations.push(...calls.filter(callsTheOverload));
         }
@@ -1448,7 +1457,8 @@ export class ReferencesProvider {
                     if (declared) {
                         this.trace({ route: 'interface-call', word });
                         return this.provideInterfaceMethodReferences(
-                            memberName, declared.ifaceName, declared.doc, context.includeDeclaration, token, declared.overload);
+                            memberName, declared.ifaceName, declared.doc, context.includeDeclaration, token, declared.overload,
+                            { document, receiverName: beforeDot.substring(beforeDot.lastIndexOf('.') + 1) });
                     }
                 }
                 if (access) {
