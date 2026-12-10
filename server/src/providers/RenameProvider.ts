@@ -413,15 +413,17 @@ export class RenameProvider {
     ): Promise<{ className: string; signature: string } | null> {
         const tokens = this.tokenCache.getTokens(document);
         const memberLower = member.toLowerCase();
-        const cursorLine = document.getText().split(/\r?\n/)[position.line] ?? '';
+        const lines = document.getText().split(/\r?\n/);
+        const cursorLine = lines[position.line] ?? '';
         const onLine = tokens.filter(t => t.line === position.line);
 
-        // `Class.Method PROCEDURE(...)`: the class it names declares the prototype.
+        // `Class.Method PROCEDURE(...)`: the class it names declares the prototype. The header's
+        // arity is read whole (#998): `PROCEDURE(|` / `LONG n)` has one parameter.
         const impl = onLine.find(t => t.subType === TokenType.MethodImplementation && t.label);
         const implParts = impl?.label?.split('.') ?? [];
         if (implParts.length === 2 && implParts[1].toLowerCase() === memberLower) {
             const info = await this.memberLocator.findMemberInClass(
-                implParts[0], member, document, countParametersInDeclaration(cursorLine), position.line).catch(() => null);
+                implParts[0], member, document, countParametersInDeclaration(logicalLine(lines, position.line)), position.line).catch(() => null);
             if (!info || info.className.toLowerCase() !== implParts[0].toLowerCase()) return null;
             const signature = this.lineOf(info.file, info.line, document);
             return signature ? { className: info.className, signature } : null;
@@ -434,7 +436,7 @@ export class RenameProvider {
             const owner = tokens.filter(t =>
                 t.type === TokenType.Structure && t.line < label.line &&
                 t.finishesAt !== undefined && t.finishesAt >= label.line).pop();
-            const signature = logicalLine(document.getText().split(/\r?\n/), position.line);
+            const signature = logicalLine(lines, position.line);
             return owner?.subType === TokenType.Class && owner.label ? { className: owner.label, signature } : null;
         }
 

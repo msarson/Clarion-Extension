@@ -24,7 +24,7 @@ interface DllProjectLike {
 import { TokenHelper } from '../utils/TokenHelper';
 import { ChainedPropertyResolver, ChainedMemberInfo } from '../utils/ChainedPropertyResolver';
 import { documentLines, LineReader, textBeforeDot as receiverTextBeforeDot } from '../utils/ContinuedReceiver';
-import { classBodyNesting, countParametersInCall, countParametersInDeclaration, isVirtualPrototype, logicalLine } from '../utils/ClassMemberScan';
+import { classBodyNesting, countParametersInCall, countParametersInDeclaration, isVirtualPrototype, logicalLine, logicalLineOf } from '../utils/ClassMemberScan';
 import { MemberLocatorService } from '../services/MemberLocatorService';
 import { DottedAccessResolver } from '../services/DottedAccessResolver';
 import { resolveEnclosingClassName } from '../utils/EnclosingClassResolver';
@@ -1498,9 +1498,10 @@ export class ReferencesProvider {
         // #989: on an implementation header the anchor came from the member lookup, which picks
         // an overload by arity alone - the first declared of `Log(LONG a)` and `Log(*STRING s)`.
         // The header's own parameter list names its declaration, as Go to Definition matches it,
-        // with the decl/impl comparison the scan applies to every declaration and header.
+        // with the decl/impl comparison the scan applies to every declaration and header. A header
+        // continued with `|` is read whole (#998).
         if (cursorOnImplementationHeader && candidateOverloads.length > 1 && overloadFilter) {
-            const own = candidateOverloads.filter(c => this.overloadResolver.signaturesMatch(c.signature, cursorLineText.trim()));
+            const own = candidateOverloads.filter(c => this.overloadResolver.signaturesMatch(c.signature, logicalLineOf(document, position.line).trim()));
             if (own.length === 1) repointAnchor(own[0], '[#989] Implementation header signature');
         }
 
