@@ -24,7 +24,7 @@ interface DllProjectLike {
 import { TokenHelper } from '../utils/TokenHelper';
 import { ChainedPropertyResolver, ChainedMemberInfo } from '../utils/ChainedPropertyResolver';
 import { documentLines, LineReader, textBeforeDot as receiverTextBeforeDot } from '../utils/ContinuedReceiver';
-import { classBodyNesting, countCallArgumentsAt, countParametersInCall, countParametersInDeclaration, isVirtualPrototype, logicalLine, logicalLineOf } from '../utils/ClassMemberScan';
+import { classBodyNesting, countCallArgumentsAt, countParametersInCall, countParametersInDeclaration, isVirtualPrototype, logicalLine, logicalLineOf, withContinuations } from '../utils/ClassMemberScan';
 import { MemberLocatorService } from '../services/MemberLocatorService';
 import { DottedAccessResolver } from '../services/DottedAccessResolver';
 import { resolveEnclosingClassName } from '../utils/EnclosingClassResolver';
@@ -836,10 +836,21 @@ export class ReferencesProvider {
         /** A declaration or implementation header of the overload asked about (any, for no overload). */
         const isTheOverload = (uri: string, line: number): boolean =>
             !overload || this.overloadResolver.signaturesMatch(overload.signature, logicalLine(linesOf(uri), line).trim());
-        /** A call the overload asked about takes, by its argument count (any, for no overload). */
-        const callsTheOverload = (loc: Location): boolean =>
-            !overload || acceptsArgCount(overload.arity,
-                countParametersInCall(logicalLine(linesOf(loc.uri), loc.range.start.line), methodName));
+        const callShape = new RegExp(`^${ReferencesProvider.escapeForRegExp(methodName)}\\s*\\(`, 'i');
+        /**
+         * A call the overload asked about takes, by its argument count (any, for no overload): the
+         * call at the reference's own column, read over its continuation lines, so two calls on one
+         * line are counted apart. A reference with no parentheses is no call, and passes.
+         */
+        const callsTheOverload = (loc: Location): boolean => {
+            if (!overload) return true;
+            const lines = linesOf(loc.uri);
+            const { line, character } = loc.range.start;
+            const call = [(lines[line] ?? '').slice(character)];
+            for (let l = line; l + 1 < lines.length && ClarionTokenizer.endsWithContinuation(lines[l]); l++) call.push(lines[l + 1]);
+            const text = withContinuations(call, 0);
+            return !callShape.test(text) || acceptsArgCount(overload.arity, countParametersInCall(text, methodName));
+        };
 
         // Collect all files to search: project files + current file
         const filesToSearch: string[] = [document.uri];

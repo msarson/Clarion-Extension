@@ -1503,7 +1503,8 @@ export class MemberLocatorService {
 
         // 2.5 (#1003): the MEMBER parent + its INCLUDE chain, as findMemberInClass searches them. An
         // INTERFACE declared in the PROGRAM file is reachable from its MEMBER modules only this way:
-        // the index below leaves a PROGRAM's data out (#483).
+        // the index below leaves a PROGRAM's data out (#483). Like tier 1.5 of findMemberInClass, it
+        // walks the parent's include chain unbounded and without a time slice (parity).
         const fromMemberParent = await this.searchMemberParent(tokens, docPath,
             (parent, parentPath) =>
                 this.findInterfaceMemberFromTokens(parent.tokens, parent.doc, parentPath, ifaceName, methodName, paramCount),

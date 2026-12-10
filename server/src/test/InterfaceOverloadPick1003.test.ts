@@ -123,7 +123,12 @@ function useSolution(files: { [rel: string]: string[] }) {
         const locs = await new ReferencesProvider().provideReferences(docs.get(file)!, { line, character }, { includeDeclaration: true });
         return [...new Set((locs ?? []).map(l => where(l.uri, l.range.start.line)))].sort();
     };
-    return { defined, implemented, linked, hoverText, refs };
+    /** Find All References' results as `file:line:column`, for two references on one line. */
+    const refsAt = async (file: string, line: number, character: number): Promise<string[]> => {
+        const locs = await new ReferencesProvider().provideReferences(docs.get(file)!, { line, character }, { includeDeclaration: true });
+        return [...new Set((locs ?? []).map(l => `${where(l.uri, l.range.start.line)}:${l.range.start.character}`))].sort();
+    };
+    return { defined, implemented, linked, hoverText, refs, refsAt };
 }
 
 const ONE = 'Shut           PROCEDURE(LONG n)';
@@ -219,3 +224,129 @@ for (const oneFirst of [true, false]) {
         });
     });
 }
+
+/** The PROGRAM's MAP naming the MEMBER module, then `rest`. */
+const programWith = (rest: string[]): string[] => [
+    '  PROGRAM',                                    // 0
+    '  MAP',                                        // 1
+    "    MODULE('v.clw')",                          // 2
+    '      V PROCEDURE()',                          // 3
+    '    END',                                      // 4
+    '  END',                                        // 5
+    ...rest,
+];
+
+suite('#1003 a method the interface declares once: Find All References from its prototype is unchanged', () => {
+    const fx = useSolution({
+        'app.clw': programWith([
+            'IShut        INTERFACE',                   // 6
+            ONE,                                        // 7
+            '             END',                         // 8
+            'Impl         CLASS,IMPLEMENTS(IShut)',     // 9
+            '             END',                         // 10
+            '  CODE',                                   // 11
+            '  V()',                                    // 12
+            BODY_ONE,                                   // 13
+            '  CODE',                                   // 14
+        ]),
+        'v.clw': [
+            "  MEMBER('app.clw')",                      // 0
+            'V            PROCEDURE()',                 // 1
+            'I              &IShut',                    // 2
+            '  CODE',                                   // 3
+            '  I &= Impl.IShut',                        // 4
+            '  I.Shut(1)',                              // 5
+        ],
+    });
+
+    test('the prototype, its body and the call', async () => {
+        assert.deepStrictEqual(await fx.refs('app.clw', 7, 1), ['app.clw:13', 'app.clw:7', 'v.clw:5']);
+    });
+});
+
+suite('#1003 an implementing class declaring its own same-named VIRTUAL methods', () => {
+    // Compiled and run on C10 and C12: Impl's own Shut methods are separate from IShut's, and a
+    // call through `I &IShut` runs the Impl.IShut.Shut bodies only.
+    const fx = useSolution({
+        'app.clw': programWith([
+            'IShut        INTERFACE',                   // 6
+            ONE,                                        // 7
+            TWO,                                        // 8
+            '             END',                         // 9
+            'Impl         CLASS,IMPLEMENTS(IShut)',     // 10
+            'Shut           PROCEDURE(LONG n),VIRTUAL', // 11
+            'Shut           PROCEDURE(LONG n, LONG m),VIRTUAL', // 12
+            '             END',                         // 13
+            '  CODE',                                   // 14
+            '  V()',                                    // 15
+            'Impl.Shut       PROCEDURE(LONG n)',        // 16
+            '  CODE',                                   // 17
+            'Impl.Shut       PROCEDURE(LONG n, LONG m)', // 18
+            '  CODE',                                   // 19
+            BODY_ONE,                                   // 20
+            '  CODE',                                   // 21
+            BODY_TWO,                                   // 22
+            '  CODE',                                   // 23
+        ]),
+        'v.clw': [
+            "  MEMBER('app.clw')",                      // 0
+            'V            PROCEDURE()',                 // 1
+            'I              &IShut',                    // 2
+            '  CODE',                                   // 3
+            '  I &= Impl.IShut',                        // 4
+            '  I.Shut(1, 2)',                           // 5
+        ],
+    });
+
+    // Only what #1003 adds is asserted: the other overload's VIRTUAL declaration is left out.
+    // Whether a class's own same-named method belongs in the list at all is #1010.
+    test("from the two-argument prototype, the class's one-argument declaration is left out", async () => {
+        const found = await fx.refs('app.clw', 8, 1);
+        assert.ok(!found.includes('app.clw:11'), `app.clw:11 wrongly in ${found.join(', ')}`);
+    });
+    test("from the one-argument prototype, the class's two-argument declaration is left out", async () => {
+        const found = await fx.refs('app.clw', 7, 1);
+        assert.ok(!found.includes('app.clw:12'), `app.clw:12 wrongly in ${found.join(', ')}`);
+    });
+});
+
+suite('#1003 two calls of an overloaded interface method on one line', () => {
+    const CALLS = '  I.Shut(1); I.Shut(1, 2)';
+    const first = CALLS.indexOf('Shut');
+    const second = CALLS.lastIndexOf('Shut');
+    const fx = useSolution({
+        'app.clw': programWith([
+            'IShut        INTERFACE',                   // 6
+            ONE,                                        // 7
+            TWO,                                        // 8
+            '             END',                         // 9
+            'Impl         CLASS,IMPLEMENTS(IShut)',     // 10
+            '             END',                         // 11
+            '  CODE',                                   // 12
+            '  V()',                                    // 13
+            BODY_ONE,                                   // 14
+            '  CODE',                                   // 15
+            BODY_TWO,                                   // 16
+            '  CODE',                                   // 17
+        ]),
+        'v.clw': [
+            "  MEMBER('app.clw')",                      // 0
+            'V            PROCEDURE()',                 // 1
+            'I              &IShut',                    // 2
+            '  CODE',                                   // 3
+            '  I &= Impl.IShut',                        // 4
+            CALLS,                                      // 5
+        ],
+    });
+
+    test('Find All References from the one-argument prototype lists the first call only', async () => {
+        const found = await fx.refsAt('app.clw', 7, 1);
+        assert.ok(found.includes(`v.clw:5:${first}`), `first call missing from ${found.join(', ')}`);
+        assert.ok(!found.includes(`v.clw:5:${second}`), `second call wrongly in ${found.join(', ')}`);
+    });
+    test('Find All References from the two-argument prototype lists the second call only', async () => {
+        const found = await fx.refsAt('app.clw', 8, 1);
+        assert.ok(found.includes(`v.clw:5:${second}`), `second call missing from ${found.join(', ')}`);
+        assert.ok(!found.includes(`v.clw:5:${first}`), `first call wrongly in ${found.join(', ')}`);
+    });
+});
