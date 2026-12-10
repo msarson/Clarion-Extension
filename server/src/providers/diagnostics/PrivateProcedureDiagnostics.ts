@@ -8,7 +8,8 @@ import { moduleTargetMatchesFile } from '../../utils/ClarionSourceNaming';
 import { pathToCanonicalUri } from '../../utils/UriUtils';
 import * as nodePath from 'path';
 import { resolveMemberHeaderTokenForUri } from '../../utils/MemberHeaderResolver';
-import { isAttributeNamedCall } from '../../utils/AttributePosition';
+// #990: the call test the unresolved-call check and the call hierarchy read, not a copy of it.
+import { isCall } from './UnresolvedProcedureCallDiagnostics';
 
 /**
  * Every prototype of one name in one MAP, as seen from the file being validated.
@@ -74,16 +75,20 @@ export async function validatePrivateProcedureCalls(
         .map(t => ({ start: t.line, end: t.finishesAt ?? t.line }));
     const inDeclaration = (line: number) => declarationRanges.some(r => line >= r.start && line <= r.end);
 
+    const fileLines = text.split(/\r?\n/);
+    const readLine = (n: number) => fileLines[n];
     const diagnostics: Diagnostic[] = [];
     for (let i = 0; i < tokens.length; i++) {
         const t = tokens[i];
         // #960: a procedure named First, Name or Type has its calls tokenized as Attribute.
-        if (t.type !== TokenType.Function && t.type !== TokenType.Variable && t.type !== TokenType.Attribute) continue;
+        // #990: a capitalised bare call ended by its period (`Proc.`) is a Class token.
+        if (t.type !== TokenType.Function && t.type !== TokenType.Variable && t.type !== TokenType.Attribute &&
+            t.type !== TokenType.Class) continue;
 
         const name = t.value.toUpperCase();
         const proto = scopes.find(s => s.prototypes.has(name) && (!s.lines || (t.line >= s.lines.start && t.line <= s.lines.end)))
             ?.prototypes.get(name);
-        if (!proto?.isPrivate || !isCall(tokens, i) || inDeclaration(t.line)) continue;
+        if (!proto?.isPrivate || !isCall(tokens, i, readLine) || inDeclaration(t.line)) continue;
 
         // With overloads in different modules the bound one is unknown, so any match counts.
         const ownModule = proto.moduleTargets.some(target => target === null
@@ -183,23 +188,4 @@ function collectMapScopes(fileTokens: Token[], fileLines: string[], inCurrentFil
         }
     }
     return [...scopes.values()];
-}
-
-/**
- * True when tokens[i] CALLS the procedure it names rather than referring to it.
- * `Proc(...)` tokenizes as Function in either statement or expression position. A
- * bare `Proc` statement is a Variable alone on its line. A Variable anywhere else —
- * `START(Proc)`, `ADDRESS(Proc)` — is a reference, which the compiler allows.
- */
-function isCall(tokens: Token[], i: number): boolean {
-    const t = tokens[i];
-    if (t.type === TokenType.Function) return true;
-    if (t.type === TokenType.Attribute) return isAttributeNamedCall(tokens, i); // #960
-    if (t.type !== TokenType.Variable) return false;
-
-    const prev = tokens[i - 1];
-    if (prev && prev.line === t.line) return false;
-    const next = tokens[i + 1];
-    if (!next || next.line !== t.line) return true;
-    return next.type === TokenType.EndStatement && (!tokens[i + 2] || tokens[i + 2].line !== t.line);
 }

@@ -14,6 +14,8 @@ import { CrossFileResolver } from '../../utils/CrossFileResolver';
 import { TokenCache } from '../../TokenCache';
 import LoggerManager from '../../logger';
 import { resolveMemberHeaderTokenForUri } from '../../utils/MemberHeaderResolver';
+import { LineReader } from '../../utils/ContinuedReceiver';
+import { isBareStatementAt, isCallAcrossBreakAt } from '../../utils/StatementPosition'; // #983
 
 const logger = LoggerManager.getLogger('UnresolvedProcedureCallDiagnostics');
 const perfLogger = LoggerManager.getLogger('UnresolvedProcedureCallDiagnostics.Perf', 'perf');
@@ -97,6 +99,7 @@ export async function validateUnresolvedProcedureCalls(
     const flags = CompilerFlagService.getInstance();
     const directives = DirectiveService.getInstance();
     const lines = document.getText().split(/\r?\n/);
+    const readLine: LineReader = n => lines[n];
 
     // One cross-file answer per name per pass: a generated module calls the same addon
     // procedure many times, and each fallback may load other files.
@@ -105,7 +108,7 @@ export async function validateUnresolvedProcedureCalls(
 
     for (let i = 0; i < tokens.length; i++) {
         const t = tokens[i];
-        if (!isCall(tokens, i)) continue;
+        if (!isCall(tokens, i, readLine)) continue;
         // Only executable code. A Function token in a DATA declaration —
         // `STRING(20),DIM(10)`, `KEY(...)`, `FILE,DRIVER('...')` — is an attribute,
         // not a call, and must never be flagged.
@@ -246,15 +249,16 @@ function collectCodeRanges(tokens: Token[]): { codeStart: number; end: number }[
 }
 
 /**
- * True when tokens[i] CALLS a procedure rather than referring to it. The PRIVATE-call
- * diagnostic (#481) keeps a copy of its own that does not read every shape below.
- * `Proc(...)` is a Function in statement or expression position; a bare `Proc`
- * statement is a Variable alone on its line, a comment or a `.` terminator after it
- * allowed; a capitalised word followed directly by `.` (`Proc.`, a Class token) is read
- * as such a bare call too; a Variable anywhere else — `START(Proc)`, `ADDRESS(Proc)` —
- * is a reference and not a call.
+ * True when tokens[i] CALLS a procedure rather than referring to it. The unresolved-call and
+ * PRIVATE checks and the call hierarchy read calls here. `Proc(...)` is a Function in
+ * statement or expression position, also with its argument list after a `|` (`Proc |` then
+ * `(1)`). A bare `Proc` is a call where it is a whole statement, as StatementPosition reads
+ * one (#983: after THEN, ELSE, `;` or a column-0 label too, and ELSE may follow it); a
+ * capitalised word followed directly by `.` (`Proc.`, a Class token) is such a bare call
+ * too. The first word of a line that continues the one above starts no statement (#990). A
+ * Variable anywhere else — `START(Proc)`, `ADDRESS(Proc)` — is a reference, not a call.
  */
-export function isCall(tokens: Token[], i: number): boolean {
+export function isCall(tokens: Token[], i: number, lineOf: LineReader): boolean {
     const t = tokens[i];
     if (t.type === TokenType.Function) return true;
     const next = tokens[i + 1];
@@ -270,19 +274,8 @@ export function isCall(tokens: Token[], i: number): boolean {
     const terminated = t.type === TokenType.Class && tokens[i + 1]?.type === TokenType.EndStatement &&
         tokens[i + 1].line === t.line && tokens[i + 1].start === t.start + t.value.length;
     if (t.type !== TokenType.Variable && !terminated) return false;
-    const prev = tokens[i - 1];
-    if (prev && prev.line === t.line) return false;
-    // A comment after a bare call (`Tidy  ! note`, `Tidy.  ! note`) leaves it a call.
-    const skipComments = (k: number) => {
-        while (tokens[k]?.line === t.line && tokens[k].type === TokenType.Comment) k++;
-        return k;
-    };
-    const n = skipComments(i + 1);
-    const after = tokens[n];
-    if (!after || after.line !== t.line) return true;
-    if (after.type !== TokenType.EndStatement) return false;
-    const rest = tokens[skipComments(n + 1)];
-    return !rest || rest.line !== t.line;
+    const end = t.start + t.value.length;
+    return isBareStatementAt(lineOf, t.line, t.start, end) || isCallAcrossBreakAt(lineOf, t.line, end);
 }
 
 /**

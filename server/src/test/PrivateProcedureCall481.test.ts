@@ -164,7 +164,7 @@ suite('#481 — a call to a PRIVATE MAP prototype from another module is reporte
     for (const [what, statements, line, character] of [
         ['after THEN, ELSE after it', ['  IF X THEN HiddenProc ELSE X = 1.'], 4, 12],
         ['after ELSE', ['  IF X THEN X = 1 ELSE HiddenProc.'], 4, 23],
-        ['after `OF 1;` in a one-line CASE', ['  CASE X; OF 1; HiddenProc; OF 2; X = 1.'], 4, 17],
+        ['after `OF 1;` in a one-line CASE', ['  CASE X; OF 1; HiddenProc; OF 2; X = 1.'], 4, 16],
         ['ended by the period that closes an IF', ['  IF X', '    HiddenProc.'], 5, 4],
         ['after a column-0 label', ['Lbl  HiddenProc'], 4, 5],
     ] as Array<[string, string[], number, number]>) {

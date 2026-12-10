@@ -93,13 +93,14 @@ function memberCallAt(tokens: Token[], i: number, lineOf: (n: number) => string)
         /^ELSE$/i.test(next.value);
     if (!endsStatement) return null;
     // ...and its receiver starts the statement (back over the chain, any `|` continuation and
-    // a comment beside it).
+    // a comment beside it), a column-0 label before it included (`Lbl  Obj.Reset`, #983).
     let head = i;
     while (head > 0 && (tokens[head].type === TokenType.LineContinuation || tokens[head].type === TokenType.Comment || dotBefore(head))) head--;
     const before = tokens[head - 1];
     const startsStatement = !before ||
         (before.line !== tokens[head].line && before.type !== TokenType.LineContinuation) ||
-        before.value === ';' || before.type === TokenType.EndStatement || /^(THEN|ELSE)$/i.test(before.value);
+        before.value === ';' || before.type === TokenType.EndStatement || /^(THEN|ELSE)$/i.test(before.value) ||
+        (before.type === TokenType.Label && before.start === 0 && before.line === tokens[head].line);
     return startsStatement ? { name, start } : null;
 }
 
@@ -175,7 +176,7 @@ export class CallHierarchyProvider {
                     const target = await this.resolveCallee(document, { line: at.line, character: member.start + 1 }, cancel);
                     if (target) return [target];
                 }
-            } else if (isCall(tokens, idx) || tokens[idx - 1]?.value === '.') {
+            } else if (isCall(tokens, idx, this.lineReader(document)) || tokens[idx - 1]?.value === '.') {
                 const target = await this.resolveCallee(document, { line: at.line, character: at.start + 1 }, cancel);
                 if (target) return [target];
             }
@@ -273,7 +274,7 @@ export class CallHierarchyProvider {
                     }
                     const idx = tokens.findIndex(t => t.line === line && t.start === character);
                     if (idx < 0) continue;
-                    if (!isCall(tokens, idx)) continue;
+                    if (!isCall(tokens, idx, lineOf)) continue;
                     const from = this.containerOf(tokens, loc.range.start.line);
                     const fromItem = from ? this.itemFor(uri, tokens, from) : this.programItem(uri, tokens);
                     if (fromItem) add(fromItem, this.rangeOf(tokens[idx]));
@@ -330,7 +331,7 @@ export class CallHierarchyProvider {
                 if (to) add(to, { start: { line: t.line, character: member.start }, end: { line: t.line, character: member.start + member.name.length } });
                 continue;
             }
-            if (!isCall(tokens, i)) continue;
+            if (!isCall(tokens, i, lineOf)) continue;
             const name = t.value;
             // #960: a call that arrived as an Attribute token is a procedure named like an
             // attribute; some of those words are built-ins too (NAME, TYPE), and the one the
