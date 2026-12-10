@@ -3697,19 +3697,16 @@ LocalVar LONG
     });
 
     suite('Non-LHS contexts — never flagged', () => {
-        test('IF / THEN expressions on the same line — condition flagged, trailing stmt deferred', () => {
+        test('IF / THEN expressions on the same line — condition and trailing stmt both flagged', () => {
             const code = `MyProc PROCEDURE()
   CODE
   IF Bogus > 1 THEN x = 1.
   RETURN`;
             // Sub-feature 2 (4a2ddc24) added condition checking — Bogus is
-            // now flagged. The trailing single-line statement (`x = 1.`)
-            // remains unchecked: it sits past THEN, which the condition
-            // scanner treats as a stop-token. Trailing-statement coverage
-            // is a separate follow-up if user demand surfaces.
+            // flagged. Since #984 the statement after THEN (`x = 1.`) is
+            // checked as on a line of its own, so the undeclared x is too.
             const diags = undeclaredDiags(code);
-            assert.strictEqual(diags.length, 1);
-            assert.ok(String(diags[0].message).includes("'Bogus'"));
+            assert.deepStrictEqual(diags.map(d => String(d.message).match(/'([^']+)'/)?.[1]).sort(), ['Bogus', 'x']);
         });
 
         test('BREAK Loop1 — first token is Keyword, not LHS', () => {
