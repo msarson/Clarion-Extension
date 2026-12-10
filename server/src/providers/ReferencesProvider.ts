@@ -45,6 +45,7 @@ import { getLocalMapScope, LocalMapScope } from '../utils/LocalMapScopeHelper';
 import { CrossFileResolver } from '../utils/CrossFileResolver';
 import { MapProcedureResolver } from '../utils/MapProcedureResolver';
 import { isBuiltinCallAt, mayBeBuiltinUse } from '../utils/BuiltinUse'; // #963
+import { isBareStatementAt, isCallAcrossBreakAt } from '../utils/StatementPosition'; // #983
 import { prototypeArity } from '../utils/BuiltinArity'; // #967
 import { resolveFileInNoSolutionMode } from '../solution/findFileNoSolution';
 import { buildIncDirsToScan } from './incDirsScope';
@@ -4231,26 +4232,23 @@ export class ReferencesProvider {
     /**
      * #925 — whether the name at `loc` is used as only a procedure can be (compiled, Clarion
      * 10: each form beside a local of that name builds with the procedure and fails with
-     * "Unknown procedure label" without it): `Name(...)`, the argument of `START(`, or a
-     * statement of the name alone. A statement starts at the line's first word or after
-     * THEN, ELSE or `;`, and ends at the line's end, a comment, `;`, a terminating `.` or a
-     * `|` continuation. `Name.Field`, `Name[1]`, `Name{...}`, `Name = 1` and `X = Name` are not.
+     * "Unknown procedure label" without it): `Name(...)`, also with its argument list after a
+     * `|` (`Name |` then `(1)`), the argument of `START(`, or a statement of the name alone, as
+     * StatementPosition reads one (#983: after THEN, ELSE, `;` or a column-0 label, ended by
+     * ELSE or `Name .` too). `Name.Field`, `Name[1]`, `Name{...}`, `Name = 1`, `X = Name` and
+     * a name continued by `|` into anything but its argument list are not. A word at column 0
+     * is a label being declared.
      */
     private usedAsProcedure(doc: TextDocument, loc: Location): boolean {
         const line = loc.range.start.line;
-        const lineText = doc.getText({ start: { line, character: 0 }, end: { line: line + 1, character: 0 } }).replace(/\r?\n$/, '');
-        const before = lineText.slice(0, loc.range.start.character);
-        const after = lineText.slice(loc.range.end.character);
-        if (/^\s*\(/.test(after)) return true;
-        if (/\bSTART\s*\(\s*$/i.test(before)) return true;
-        // The first word of a line that continues the one above (`... + |`) starts no statement.
-        const continued = line > 0 && /\|\s*(!.*)?$/.test(
-            doc.getText({ start: { line: line - 1, character: 0 }, end: { line, character: 0 } }).replace(/\r?\n$/, ''));
-        const starts = before.length > 0 && ((/^\s*$/.test(before) && !continued) || /;\s*$/.test(before) || /(^|[\s;.])(THEN|ELSE)\s+$/i.test(before));
-        if (!starts || !/^(\s*(!.*)?$|\s*[;|]|\.\s*($|[!;]))/.test(after)) return false;
-        // `Name |` continued by a line that starts with an assignment operator is a split assignment.
-        return !(/^\s*\|/.test(after) && /^\s*([-+*\/%^&]?=|:=:)/.test(
-            doc.getText({ start: { line: line + 1, character: 0 }, end: { line: line + 2, character: 0 } })));
+        const start = loc.range.start.character;
+        const end = loc.range.end.character;
+        const lineOf = documentLines(doc);
+        const lineText = lineOf(line) ?? '';
+        if (/^\s*\(/.test(lineText.slice(end))) return true;
+        if (/\bSTART\s*\(\s*$/i.test(lineText.slice(0, start))) return true;
+        if (start === 0) return false;
+        return isBareStatementAt(lineOf, line, start, end) || isCallAcrossBreakAt(lineOf, line, end);
     }
 
     /**
@@ -4283,9 +4281,10 @@ export class ReferencesProvider {
     /**
      * #982 — whether the hit at `loc` may be used as only a procedure can be, read from the
      * file's tokens: `(` after it, the argument of `START(`, or a word that may stand alone as a
-     * statement (nothing, `;`, THEN or ELSE before it on its line; nothing, `;`, `.` or a `|`
-     * continuation after it, `&|` not). A superset of usedAsProcedure, which decides from the
-     * text; a hit whose token is not found answers true, so the text decides.
+     * statement (nothing, `;`, THEN, ELSE or a column-0 label before it on its line; nothing,
+     * `;`, `.`, ELSE or a `|` continuation after it, `&|` not: #983). A superset of
+     * usedAsProcedure, which decides from the text; a hit whose token is not found answers
+     * true, so the text decides.
      */
     private static mayBeUsedAsProcedure(tokens: Token[], loc: Location): boolean {
         const line = loc.range.start.line;
@@ -4308,9 +4307,10 @@ export class ReferencesProvider {
         }
         if (next?.value === '(') return true;
         if (prev?.value === '(' && before?.value.toUpperCase() === 'START') return true;
-        const starts = !prev || prev.value === ';' || /^(?:THEN|ELSE)$/i.test(prev.value);
+        const starts = !prev || prev.value === ';' || /^(?:THEN|ELSE)$/i.test(prev.value)
+            || (prev.type === TokenType.Label && prev.start === 0);
         // A `|` continuation takes the rest of its line, a comment included, into one token (`| ! c`).
-        const ends = !next || next.value === ';' || next.value === '.' || next.value === '|'
+        const ends = !next || next.value === ';' || next.value === '.' || next.value === '|' || /^ELSE$/i.test(next.value)
             || (next.type === TokenType.LineContinuation && next.value.startsWith('|'));
         return starts && ends;
     }
