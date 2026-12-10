@@ -1685,11 +1685,13 @@ export class SymbolFinderService {
         // bare label to search). Answered as a global named `STK:Level`, Find All References
         // missed the `STK:Level` use itself and Rename left it under the old name. A label that
         // holds a colon of its own (`Glo:Var LONG`) carries no structure prefix and stays global.
+        // Taken only when it lands on this very label: findPrefixedFieldInTokens can also answer
+        // with the structure's own line when no field matched (#972 settles that answer).
         const colon = word.indexOf(':');
         if (colon > 0 && declared.structurePrefix?.toLowerCase() === word.substring(0, colon).toLowerCase()) {
             const asField = this.findPrefixedFieldInTokens(
                 word.substring(0, colon).toUpperCase(), word.substring(colon + 1), loaded.tokens, loaded.document.uri);
-            if (asField) return asField;
+            if (asField && asField.location.line === declared.line && asField.location.character === declared.start) return asField;
         }
 
         const typeInfo = SymbolFinderService.extractTypeInfo(declared, loaded.tokens);

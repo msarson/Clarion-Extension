@@ -48,6 +48,7 @@ const FILES: Record<string, string[]> = {
         '  Stk.Level = 2',               // 10
         '  LOC:Qty = 3',                 // 11
         '  Gv = 4',                      // 12
+        '  stk:LEVEL = 5',               // 13  the same field in other letter case
     ],
 };
 
@@ -92,19 +93,21 @@ suite('#1015 - a prefixed use of a field declared in an INCLUDE', () => {
         return out.sort();
     }
 
-    // The declaration, the prefixed use (the field after `STK:`) and the dotted use.
-    const LEVEL = ['defs.inc:1:0', 'main.clw:10:6', 'main.clw:9:6'];
+    // The declaration, the prefixed uses (the field after `STK:`, in either case) and the dotted use.
+    const LEVEL = ['defs.inc:1:0', 'main.clw:10:6', 'main.clw:13:6', 'main.clw:9:6'];
 
-    suite('Find All References lists the declaration and both uses', () => {
+    suite('Find All References lists the declaration and every use', () => {
         test('from STK:Level, cursor on the field', async () => assert.deepStrictEqual(await refs('main.clw', 9, 'Level'), LEVEL));
         test('from STK:Level, cursor on the prefix', async () => assert.deepStrictEqual(await refs('main.clw', 9, 'STK'), LEVEL));
+        test('from stk:LEVEL, the same field in other letter case', async () => assert.deepStrictEqual(await refs('main.clw', 13, 'LEVEL'), LEVEL));
         test('from Stk.Level', async () => assert.deepStrictEqual(await refs('main.clw', 10, 'Level'), LEVEL));
         test('from the declaration', async () => assert.deepStrictEqual(await refs('defs.inc', 1, 'Level'), LEVEL));
     });
 
-    suite('Rename rewrites the declaration and both uses', () => {
+    suite('Rename rewrites the declaration and every use', () => {
         test('from STK:Level, cursor on the field', async () => assert.deepStrictEqual(await renamed('main.clw', 9, 'Level'), LEVEL));
         test('from STK:Level, cursor on the prefix', async () => assert.deepStrictEqual(await renamed('main.clw', 9, 'STK'), LEVEL));
+        test('from stk:LEVEL, the same field in other letter case', async () => assert.deepStrictEqual(await renamed('main.clw', 13, 'LEVEL'), LEVEL));
         test('from Stk.Level', async () => assert.deepStrictEqual(await renamed('main.clw', 10, 'Level'), LEVEL));
     });
 
@@ -117,6 +120,12 @@ suite('#1015 - a prefixed use of a field declared in an INCLUDE', () => {
                 const hover = await new HoverProvider().provideHover(doc, position);
                 assert.ok(hover, 'a hover');
                 assert.deepStrictEqual(hoverLocations(hover!).map(l => `${fileOf(l.file)}:${l.line}`), ['defs.inc:1']);
+                // The card itself is the one the base gave: the field's name and type, the GROUP
+                // it belongs to, and its declaration line.
+                const md = String((hover as any).contents?.value ?? hover!.contents);
+                assert.ok(md.startsWith('**Level** — `LONG`'), md);
+                assert.ok(md.includes('🔷 `Stk` field'), md);
+                assert.ok(md.includes('```clarion\nLevel      LONG\n```'), md);
             });
         }
     });
@@ -127,4 +136,76 @@ suite('#1015 - a prefixed use of a field declared in an INCLUDE', () => {
         test('a plain INCLUDEd global: Gv lists the declaration and the use', async () =>
             assert.deepStrictEqual(await refs('main.clw', 12, 'Gv'), ['main.clw:12:2', 'plain.inc:0:0']));
     });
+});
+
+/**
+ * Other prefixed shapes in an INCLUDE: a FILE's RECORD field, a QUEUE field, a FILE whose RECORD
+ * carries an empty PRE() (#347's dictionary shape: the field takes the FILE's prefix) and an
+ * ITEMIZE equate (#615's ABC shape).
+ */
+const SHAPES: Record<string, string[]> = {
+    'shapes.inc': [
+        "Cust     FILE,DRIVER('TOPSPEED'),PRE(CUS),CREATE",     // 0
+        'Record     RECORD',                                    // 1
+        'Name         STRING(20)',                              // 2
+        '           END',                                       // 3
+        '         END',                                         // 4
+        'Que      QUEUE,PRE(QUE)',                              // 5
+        'Cnt        LONG',                                      // 6
+        '         END',                                         // 7
+        "JCMaster FILE,DRIVER('TOPSPEED'),PRE(JCA),CREATE",     // 8
+        'Record     RECORD,PRE()',                              // 9
+        'Started      LONG',                                    // 10
+        '           END',                                       // 11
+        '         END',                                         // 12
+        '  ITEMIZE(),PRE(MatchOption)',                         // 13
+        'NoCase    EQUATE',                                     // 14
+        '  END',                                                // 15
+    ],
+    'shapes.clw': [
+        '  PROGRAM',                                            // 0
+        '  MAP',                                                // 1
+        '  END',                                                // 2
+        "  INCLUDE('shapes.inc'),ONCE",                         // 3
+        '  CODE',                                               // 4
+        "  CUS:Name = 'a'",                                     // 5
+        '  QUE:Cnt = 1',                                        // 6
+        '  JCA:Started = 1',                                    // 7
+        '  X# = MatchOption:NoCase',                            // 8
+    ],
+};
+
+suite('#1015 - other prefixed shapes declared in an INCLUDE', () => {
+    let fx: ReferencesFixture;
+    let doc: TextDocument;
+
+    suiteSetup(async () => {
+        setServerInitialized(true);
+        fx = await createReferencesFixture(SHAPES);
+        doc = fx.open('shapes.clw');
+    });
+    suiteTeardown(async () => {
+        await fx.dispose();
+        setServerInitialized(false);
+    });
+
+    const CASES: Array<[string, number, string, number]> = [
+        ["a FILE's RECORD field (CUS:Name)", 5, 'Name', 2],
+        ['a QUEUE field (QUE:Cnt)', 6, 'Cnt', 6],
+        ['a field of a RECORD,PRE() in a FILE,PRE(JCA) (JCA:Started)', 7, 'Started', 10],
+        ['an ITEMIZE equate (MatchOption:NoCase)', 8, 'NoCase', 14],
+    ];
+    for (const [what, line, word, declLine] of CASES) {
+        const position = () => ({ line, character: SHAPES['shapes.clw'][line].indexOf(word) + 1 });
+        const use = `shapes.clw:${line}:${SHAPES['shapes.clw'][line].indexOf(word)}`;
+        test(`${what}: Find All References lists the declaration and the use`, async () => {
+            const locations = await new ReferencesProvider().provideReferences(doc, position(), { includeDeclaration: true });
+            assert.deepStrictEqual((locations ?? []).map(l => place(l.uri, l.range.start.line, l.range.start.character)).sort(),
+                [`shapes.inc:${declLine}:0`, use].sort());
+        });
+        test(`${what}: Go to Definition reaches the declaration`, async () => {
+            const def = definitionLocations(await new DefinitionProvider().provideDefinition(doc, position()));
+            assert.deepStrictEqual(def.map(l => `${fileOf(l.file)}:${l.line}`), [`shapes.inc:${declLine}`]);
+        });
+    }
 });
