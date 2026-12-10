@@ -508,7 +508,7 @@ suite('Call hierarchy: SELF calls are scoped by their method (#981 review)', () 
         const doc = open('overloads', OVERLOADS);
         assert.deepStrictEqual([await implementationLine(doc, 17, 8), await implementationLine(doc, 21, 8)], [10, 12], 'Ctrl+F12');
         // References is asked for both overloads' sites, as it gives them for a literal argument
-        // (here it leaves out line 21 when the argument is a local: a gap of its own); the call
+        // (here it leaves out line 21 when the argument is a local: #989); the call
         // hierarchy keeps each site whose call resolves to the method asked about.
         const both = new (class extends ReferencesProvider {
             async provideReferences() {

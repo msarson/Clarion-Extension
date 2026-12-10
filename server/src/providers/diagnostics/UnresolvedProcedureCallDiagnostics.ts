@@ -246,11 +246,13 @@ function collectCodeRanges(tokens: Token[]): { codeStart: number; end: number }[
 }
 
 /**
- * True when tokens[i] CALLS a procedure rather than referring to it — the same
- * classification the PRIVATE-call diagnostic uses (#481). `Proc(...)` is a
- * Function in statement or expression position; a bare `Proc` statement is a
- * Variable alone on its line; a Variable anywhere else — `START(Proc)`,
- * `ADDRESS(Proc)` — is a reference and not a call.
+ * True when tokens[i] CALLS a procedure rather than referring to it. The PRIVATE-call
+ * diagnostic (#481) keeps a copy of its own that does not read every shape below.
+ * `Proc(...)` is a Function in statement or expression position; a bare `Proc`
+ * statement is a Variable alone on its line, a comment or a `.` terminator after it
+ * allowed; a capitalised word followed directly by `.` (`Proc.`, a Class token) is read
+ * as such a bare call too; a Variable anywhere else — `START(Proc)`, `ADDRESS(Proc)` —
+ * is a reference and not a call.
  */
 export function isCall(tokens: Token[], i: number): boolean {
     const t = tokens[i];
