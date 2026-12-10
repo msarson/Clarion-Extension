@@ -100,6 +100,9 @@ function useSolution(files: { [rel: string]: string[] }) {
  *   override (#992).
  * - ThisW, a local class, declares `Shut PROCEDURE(|` / `LONG n)` over Base.Shut, which is not
  *   virtual: `ThisW.Shut(1)` reaches ThisW.Shut, so ThisW hides it (#994).
+ * - ThisX writes the implementation header of `Shut PROCEDURE(LONG n)` as `ThisX.Shut PROCEDURE(|` /
+ *   `LONG n)`, beside a one-line `Shut PROCEDURE(*STRING s)`: `ThisX.Shut(1)` reaches the LONG
+ *   overload and `ThisX.Shut(S)` the *STRING one (#989).
  */
 const FILES: { [rel: string]: string[] } = {
     'app.clw': [
@@ -168,6 +171,26 @@ const FILES: { [rel: string]: string[] } = {
         'ThisV.Shut   PROCEDURE(LONG n)',           // 16
         '  CODE',                                   // 17
     ],
+    'w3.clw': [
+        "  MEMBER('app.clw')",                      // 0
+        '  MAP',                                    // 1
+        '    X PROCEDURE()',                        // 2
+        '  END',                                    // 3
+        'ThisX        CLASS(Base)',                 // 4
+        'Shut           PROCEDURE(*STRING s)',      // 5
+        'Shut           PROCEDURE(LONG n)',         // 6
+        '             END',                         // 7
+        'X            PROCEDURE()',                 // 8
+        'S              STRING(10)',                // 9
+        '  CODE',                                   // 10
+        '  ThisX.Shut(1)',                          // 11
+        '  ThisX.Shut(S)',                          // 12
+        'ThisX.Shut   PROCEDURE(*STRING s)',        // 13
+        '  CODE',                                   // 14
+        'ThisX.Shut   PROCEDURE(|',                 // 15
+        '                 LONG n)',                 // 16
+        '  CODE',                                   // 17
+    ],
 };
 
 const OVERRIDE = 'Open overrides Base.Open: rename Base.Open to rename every override';
@@ -212,5 +235,17 @@ suite('References and Rename: a declaration continued with a bar (#998)', () => 
 
     test("from the continued overload's prototype, that overload's list", async () => {
         assert.deepStrictEqual(await refs('w2.clw', 6, 0), ['w2.clw:12', 'w2.clw:16', 'w2.clw:6']);
+    });
+
+    test("from an overload's implementation header continued with a bar, that overload's list", async () => {
+        assert.deepStrictEqual(await refs('w3.clw', 15, 6), ['w3.clw:11', 'w3.clw:15', 'w3.clw:6']);
+    });
+
+    test("from the other overload's one-line implementation header, its own list", async () => {
+        assert.deepStrictEqual(await refs('w3.clw', 13, 6), ['w3.clw:12', 'w3.clw:13', 'w3.clw:5']);
+    });
+
+    test("a rename from an overload's implementation header continued with a bar edits that overload", async () => {
+        assert.deepStrictEqual(await renamed('w3.clw', 15, 6), ['w3.clw:11', 'w3.clw:15', 'w3.clw:6']);
     });
 });
