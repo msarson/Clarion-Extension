@@ -68,6 +68,27 @@ export function logicalLineOf(doc: { getText(range: { start: { line: number; cha
 }
 
 /**
+ * How one line of a CLASS body moves the nesting of its member structures. `code` is the line's
+ * code part, trimmed (TokenCache.codePart, so a `!` in a string hides no END):
+ * - 'open': a GROUP, QUEUE or RECORD member that opens a structure; its own END does not close
+ *   the class.
+ * - 'close': an END or a lone `.`, closing the innermost open structure (or the class).
+ * - 'other': anything else. That includes a structure ended on its own line (`Pt GROUP(T) END`,
+ *   or with a `.`), and a prototype: a member whose next word after its label is PROCEDURE or
+ *   FUNCTION, even one named Queue, Group or Record (#993).
+ * A label may carry a prefix (`Pre:G GROUP`). Shared by the class-body scans of
+ * MethodOverloadResolver and Find All References (#994).
+ */
+export function classBodyNesting(code: string): 'open' | 'close' | 'other' {
+    if (/^(END|\.)$/i.test(code)) return 'close';
+    if (/^[\w:]+\s+(?:PROCEDURE|FUNCTION)\b/i.test(code)) return 'other';
+    if (!/^([\w:]+\s+)?(GROUP|QUEUE|RECORD)\b/i.test(code)) return 'other';
+    // Checked apart from the opener match, so attributes between the type argument and the
+    // terminator cannot swallow it; `.` closes any structure as END does.
+    return /(\bEND|\.)$/i.test(code) ? 'other' : 'open';
+}
+
+/**
  * A declaration without its comment: cut at the first `!` outside a string, the string text
  * kept, so the type text read from `Bang STRING(5),NAME('a!b'),PRIVATE` is all of
  * `STRING(5),NAME('a!b'),PRIVATE`. Trailing whitespace, a '\r' included, is dropped.

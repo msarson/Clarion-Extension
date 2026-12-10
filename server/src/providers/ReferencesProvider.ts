@@ -24,7 +24,7 @@ interface DllProjectLike {
 import { TokenHelper } from '../utils/TokenHelper';
 import { ChainedPropertyResolver, ChainedMemberInfo } from '../utils/ChainedPropertyResolver';
 import { documentLines, LineReader, textBeforeDot as receiverTextBeforeDot } from '../utils/ContinuedReceiver';
-import { countParametersInCall, countParametersInDeclaration, getDeclarationLineText, isVirtualPrototype, logicalLine } from '../utils/ClassMemberScan';
+import { classBodyNesting, countParametersInCall, countParametersInDeclaration, getDeclarationLineText, isVirtualPrototype, logicalLine } from '../utils/ClassMemberScan';
 import { MemberLocatorService } from '../services/MemberLocatorService';
 import { DottedAccessResolver } from '../services/DottedAccessResolver';
 import { resolveEnclosingClassName } from '../utils/EnclosingClassResolver';
@@ -2594,9 +2594,9 @@ export class ReferencesProvider {
      * #994 — whether the CLASS whose declaration starts at `classIndex` of `text` declares a
      * method `memberRe` names with a signature matching `signature`: its body's column-0
      * prototypes, each read whole (logicalLine, so one continued with `|` is compared entire),
-     * up to the END (or `.`) that closes the class. A GROUP, QUEUE or RECORD data member opens
-     * a structure whose own END does not close the class (the nesting of
-     * scanClassBodyForAllMembers).
+     * up to the END (or `.`) that closes the class. A GROUP data member opens a structure whose
+     * own END does not close the class, and a method named Queue, Group or Record opens none
+     * (classBodyNesting, shared with MethodOverloadResolver).
      */
     private classBodyDeclares(text: string, classIndex: number, memberRe: RegExp, signature: string): boolean {
         const eol = text.indexOf('\n', classIndex);
@@ -2612,12 +2612,9 @@ export class ReferencesProvider {
         let depth = 0;
         for (let k = 0; k < lines.length; k++) {
             if (k > 0 && ClarionTokenizer.endsWithContinuation(lines[k - 1])) continue; // read with the line it continues
-            const code = TokenCache.codePart(lines[k]).trim();
-            if (/^(\w+\s+)?(GROUP|QUEUE|RECORD)\b/i.test(code)) {
-                if (!/(\bEND|\.)$/i.test(code)) depth++; // a one-line `G GROUP(T) END` opens nothing
-                continue;
-            }
-            if (/^(END|\.)$/i.test(code)) {
+            const nesting = classBodyNesting(TokenCache.codePart(lines[k]).trim());
+            if (nesting === 'open') { depth++; continue; }
+            if (nesting === 'close') {
                 if (depth === 0) return false;
                 depth--;
                 continue;
