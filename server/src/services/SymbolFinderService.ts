@@ -1680,6 +1680,18 @@ export class SymbolFinderService {
             tok.start === decl.character);
         if (!declared) return null;
 
+        // #1015 - a `pre:label` entry (#347) is a field of a PRE'd structure, not a global named
+        // with a colon: answer it as findPrefixedField does (scope 'field', the structure, the
+        // bare label to search). Answered as a global named `STK:Level`, Find All References
+        // missed the `STK:Level` use itself and Rename left it under the old name. A label that
+        // holds a colon of its own (`Glo:Var LONG`) carries no structure prefix and stays global.
+        const colon = word.indexOf(':');
+        if (colon > 0 && declared.structurePrefix?.toLowerCase() === word.substring(0, colon).toLowerCase()) {
+            const asField = this.findPrefixedFieldInTokens(
+                word.substring(0, colon).toUpperCase(), word.substring(colon + 1), loaded.tokens, loaded.document.uri);
+            if (asField) return asField;
+        }
+
         const typeInfo = SymbolFinderService.extractTypeInfo(declared, loaded.tokens);
         const lineTokens = loaded.tokens.filter(tok => tok.line === declared.line);
         return {
