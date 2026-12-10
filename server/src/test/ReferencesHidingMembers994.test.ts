@@ -451,3 +451,82 @@ suite('References: which declarations hide a method that is not virtual (#994)',
         assert.deepStrictEqual(gone, [], `ThisV runs its own Shut: ${list.join(', ')}`);
     });
 });
+
+/**
+ * #994 — a local class label declared in several modules may derive from different classes, as a
+ * generated app's ThisWindow does from WindowManager in one procedure and from a subclass of it
+ * in another. Every parent of the label counts: `PARENT.Open` inside a ThisW derived from VMid
+ * reaches VMid.Open (a VIRTUAL method, so its overrides are its references too, #992), whichever
+ * module declared ThisW last.
+ */
+const LOCAL_PARENTS: { [rel: string]: string[] } = {
+    'app.clw': [
+        '  PROGRAM',                                // 0
+        "  INCLUDE('v.inc'),ONCE",                  // 1
+        '  MAP',                                    // 2
+        '  END',                                    // 3
+        '  CODE',                                   // 4
+    ],
+    'v.inc': [
+        "VBase     CLASS,TYPE,MODULE('v.clw'),LINK('v.clw')",                  // 0
+        'Open        PROCEDURE(),VIRTUAL',                                     // 1
+        '          END',                                                       // 2
+        "VMid      CLASS(VBase),TYPE,MODULE('v.clw'),LINK('v.clw')",           // 3
+        'Open        PROCEDURE(),DERIVED',                                     // 4
+        '          END',                                                       // 5
+    ],
+    'v.clw': [
+        "  MEMBER('app.clw')",                      // 0
+        '  MAP',                                    // 1
+        '  END',                                    // 2
+        'VBase.Open     PROCEDURE()',               // 3
+        '  CODE',                                   // 4
+        'VMid.Open      PROCEDURE()',               // 5
+        '  CODE',                                   // 6
+        '  PARENT.Open()',                          // 7
+    ],
+    'a.clw': [
+        "  MEMBER('app.clw')",                      // 0
+        '  MAP',                                    // 1
+        '  END',                                    // 2
+        'ThisW        CLASS(VMid)',                 // 3
+        'Open           PROCEDURE(),DERIVED',       // 4
+        '             END',                         // 5
+        'ThisW.Open   PROCEDURE()',                 // 6
+        '  CODE',                                   // 7
+        '  PARENT.Open()',                          // 8
+    ],
+    'b.clw': [
+        "  MEMBER('app.clw')",                      // 0
+        '  MAP',                                    // 1
+        '  END',                                    // 2
+        'ThisW        CLASS(VMid)',                 // 3
+        'Open           PROCEDURE(),DERIVED',       // 4
+        '             END',                         // 5
+        'ThisW.Open   PROCEDURE()',                 // 6
+        '  CODE',                                   // 7
+        '  PARENT.Open()',                          // 8
+    ],
+    // Declared last: ThisW derived from VBase.
+    'z.clw': [
+        "  MEMBER('app.clw')",                      // 0
+        '  MAP',                                    // 1
+        '  END',                                    // 2
+        'ThisW        CLASS(VBase)',                // 3
+        'Open           PROCEDURE(),DERIVED',       // 4
+        '             END',                         // 5
+        'ThisW.Open   PROCEDURE()',                 // 6
+        '  CODE',                                   // 7
+        '  PARENT.Open()',                          // 8
+    ],
+};
+
+suite('References: a local class label derived from different classes (#994)', () => {
+    const { refs } = useSolution(LOCAL_PARENTS);
+
+    test("PARENT.Open in an override lists every override's PARENT call and prototype", async () => {
+        const list = await refs('a.clw', 8, 9);
+        const want = ['v.inc:4', 'v.clw:5', 'a.clw:4', 'a.clw:6', 'a.clw:8', 'b.clw:4', 'b.clw:6', 'b.clw:8'];
+        assert.deepStrictEqual(want.filter(w => !list.includes(w)), [], `VMid.Open: ${list.join(', ')}`);
+    });
+});
