@@ -535,6 +535,18 @@ export class ImplementationProvider {
         line: string,
         token?: CancellationToken
     ): Promise<Location | null> {
+        // #995: on the method name of an implementation header (`Base.Open PROCEDURE(*STRING s)`)
+        // the body is this one. The member-access branch below read it as `Base.Open` with no
+        // arguments, and opened the first overload's body.
+        const header = ClarionPatterns.METHOD_IMPLEMENTATION_STRICT.test(line) ? ClarionPatterns.getMethodImplParts(line) : null;
+        if (header) {
+            const label = /^\S*/.exec(line)![0];               // Class.Method or Class.Interface.Method
+            const methodStart = label.length - header.methodName.length;
+            if (position.character >= methodStart && position.character <= label.length) {
+                return Location.create(document.uri, labelRange(position.line, label));
+            }
+        }
+
         // #654 — a member access, `receiver.member` or a chain of them (`SELF.a.b`, `obj.a.b`), names
         // its declaration through DottedAccessResolver: the one call hover and Go to Definition make
         // (#651, #652), so Ctrl+F12 opens the body of the declaration F12 goes to and cannot pick

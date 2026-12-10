@@ -229,12 +229,15 @@ export class MethodHoverResolver {
             );
         } else {
             // Search for implementation using cross-file lookup
+            // #995: the prototype's own parameters pick its overload's body.
             implLocation = await this.findMethodImplementationCrossFile(
                 className,
                 currentToken.label,
                 document,
                 paramCount,
-                moduleFile
+                moduleFile,
+                line,
+                { file: document.uri, line: position.line }
             );
         }
         

@@ -71,6 +71,7 @@ All notable changes to the Clarion Extension are documented here.
 - **Find All References and Rename on a virtual method include every override's prototype.** The list held each override's implementation but not its `DERIVED` prototype in the derived class, so a rename left those prototypes under the old name. A rename started on an override is now refused with a message naming the method at the top, for example "Open overrides Base.Open: rename Base.Open to rename every override". [#992](https://github.com/msarson/Clarion-Extension/issues/992)
 - **Go to Definition on a method's implementation header opens its own class's prototype.** With the class in an include file and the body in a MEMBER module, it opened the first prototype of that name in the include, a parent's or another overload's, and hover showed the first overload. [#993](https://github.com/msarson/Clarion-Extension/issues/993)
 - **The call hierarchy starts from a method's prototype in its class.** On the prototype in an include file it gave no item; it now gives the method, as from its implementation header, with its calls. [#991](https://github.com/msarson/Clarion-Extension/issues/991)
+- **Go to Implementation and hover keep to an overloaded method's own body.** On the implementation header of a second overload, Go to Implementation opened the first overload's body, and hover on a prototype linked the first body of that name. [#995](https://github.com/msarson/Clarion-Extension/issues/995)
 
 #### Diagnostics
 
