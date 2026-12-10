@@ -1,4 +1,4 @@
-import { ClarionTokenizer } from '../ClarionTokenizer';
+import { ClarionTokenizer, Token, TokenType } from '../ClarionTokenizer';
 import { LineReader } from './ContinuedReceiver';
 
 /**
@@ -39,7 +39,8 @@ export function continuesLineAbove(lineReader: LineReader, lineNo: number): bool
  * True when a statement starts at `start` on line `lineNo`: nothing before it on a line that does
  * not continue the one above, or a column-0 label there; a `;` ending the statement before; or
  * THEN or ELSE. Column 0 itself counts as a start: the callers that read a word there as a label
- * decide that themselves.
+ * decide that themselves. So does a caller with tokens for the label start: in a data section a
+ * column-0 label declares (`Thing  SomeClass`), which `isDataLineAt` tells.
  */
 export function startsStatementAt(lineReader: LineReader, lineNo: number, start: number): boolean {
     const before = withoutStrings((lineReader(lineNo) ?? '').slice(0, start));
@@ -54,6 +55,38 @@ export function startsStatementAt(lineReader: LineReader, lineNo: number, start:
  */
 export function endsStatementAt(lineReader: LineReader, lineNo: number, end: number): boolean {
     return /^\s*(?:[;!]|\.(?![A-Za-z0-9_:])|ELSE\b|$)/i.test((lineReader(lineNo) ?? '').slice(end));
+}
+
+/** True when the word at `start` on line `lineNo` follows a column-0 label and nothing else. */
+export function followsColumn0Label(lineReader: LineReader, lineNo: number, start: number): boolean {
+    return /^[A-Za-z_][A-Za-z0-9_:]*\s+$/.test((lineReader(lineNo) ?? '').slice(0, start));
+}
+
+/**
+ * True when line `lineNo` lies in a data section, where a column-0 label declares rather than
+ * labels a statement: a procedure's or method's data (its header to its CODE), a ROUTINE's DATA
+ * (DATA to CODE), and anything outside every procedure body. Walks back from the line to the
+ * nearest CODE or DATA marker or procedure, method or ROUTINE header: a section's length, no more.
+ */
+export function isDataLineAt(tokens: Token[], lineNo: number): boolean {
+    let lo = 0, hi = tokens.length;
+    while (lo < hi) {
+        const mid = (lo + hi) >> 1;
+        if (tokens[mid].line < lineNo) lo = mid + 1; else hi = mid;
+    }
+    for (let i = lo - 1; i >= 0; i--) {
+        const t = tokens[i];
+        // CODE and DATA stand first on their line; a field or variable named Code is no marker.
+        if (t.type === TokenType.ExecutionMarker && (i === 0 || tokens[i - 1].line !== t.line)) {
+            return t.value.toUpperCase() === 'DATA';
+        }
+        if (t.subType === TokenType.Routine) return false; // a ROUTINE without DATA is all code
+        if ((t.type === TokenType.Procedure || t.type === TokenType.Function) &&
+            (t.subType === TokenType.GlobalProcedure || t.subType === TokenType.MethodImplementation)) {
+            return true; // its header, before its CODE
+        }
+    }
+    return true;
 }
 
 /** True when the bare word from `start` to `end` on line `lineNo` is a whole statement. */

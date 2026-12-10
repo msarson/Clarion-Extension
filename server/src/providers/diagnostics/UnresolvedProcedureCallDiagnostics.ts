@@ -15,7 +15,7 @@ import { TokenCache } from '../../TokenCache';
 import LoggerManager from '../../logger';
 import { resolveMemberHeaderTokenForUri } from '../../utils/MemberHeaderResolver';
 import { LineReader } from '../../utils/ContinuedReceiver';
-import { isBareStatementAt, isCallAcrossBreakAt } from '../../utils/StatementPosition'; // #983
+import { followsColumn0Label, isBareStatementAt, isCallAcrossBreakAt, isDataLineAt } from '../../utils/StatementPosition'; // #983
 
 const logger = LoggerManager.getLogger('UnresolvedProcedureCallDiagnostics');
 const perfLogger = LoggerManager.getLogger('UnresolvedProcedureCallDiagnostics.Perf', 'perf');
@@ -274,6 +274,8 @@ export function isCall(tokens: Token[], i: number, lineOf: LineReader): boolean 
     const terminated = t.type === TokenType.Class && tokens[i + 1]?.type === TokenType.EndStatement &&
         tokens[i + 1].line === t.line && tokens[i + 1].start === t.start + t.value.length;
     if (t.type !== TokenType.Variable && !terminated) return false;
+    // A column-0 label in a data section declares (`Thing  SomeClass`): the word is its type.
+    if (followsColumn0Label(lineOf, t.line, t.start) && isDataLineAt(tokens, t.line)) return false;
     const end = t.start + t.value.length;
     return isBareStatementAt(lineOf, t.line, t.start, end) || isCallAcrossBreakAt(lineOf, t.line, end);
 }

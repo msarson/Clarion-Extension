@@ -3,7 +3,7 @@ import { TokenCache } from '../../TokenCache';
 import type { TextDocument as CachedDocument } from 'vscode-languageserver-textdocument';
 import { isAttributeUseAt } from '../../utils/AttributePosition';
 import { documentLines } from '../../utils/ContinuedReceiver';
-import { isBareStatementAt, isCallAcrossBreakAt } from '../../utils/StatementPosition'; // #983
+import { followsColumn0Label, isBareStatementAt, isCallAcrossBreakAt, isDataLineAt } from '../../utils/StatementPosition'; // #983
 
 /**
  * Utility class for detecting procedure calls and references in code.
@@ -64,9 +64,12 @@ export class ProcedureCallDetector {
         // list opens the next line (`Main |` then `(1)`). Not the first word of a line that
         // continues the one above (#990).
         const lineOf = documentLines(document as CachedDocument);
-        const isStandaloneCall =
+        // A column-0 label in a data section declares (`Thing  SomeClass`): the word is its type.
+        const isDeclaredType = followsColumn0Label(lineOf, position.line, wordRange.start.character) &&
+            isDataLineAt(tokens, position.line);
+        const isStandaloneCall = !isDeclaredType && (
             isBareStatementAt(lineOf, position.line, wordRange.start.character, wordRange.end.character) ||
-            isCallAcrossBreakAt(lineOf, position.line, wordRange.end.character);
+            isCallAcrossBreakAt(lineOf, position.line, wordRange.end.character));
 
         // A procedure passed BY NAME as an argument — `SORT(Queue, CompareProc)`, a
         // procedure-typed parameter, any callback. Such a reference carries no '(' of
