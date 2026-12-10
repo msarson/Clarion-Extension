@@ -247,3 +247,64 @@ suite('#951 - a member access with a space before the dot, through the five navi
         });
     }
 });
+
+/**
+ * A TAB before the dot is white space as a space is: `SELF<TAB>.Total = 5` sets SELF.Total and
+ * `Obj<TAB>.Apply(4)` runs Thing.Apply (compiled and run on Clarion 10 and 12).
+ */
+const TABBED = [
+    '  PROGRAM',                              // 0
+    '  MAP',                                  // 1
+    '  END',                                  // 2
+    'Thing    CLASS,TYPE',                    // 3
+    'Total      LONG',                        // 4
+    'Apply      PROCEDURE(LONG pValue)',      // 5
+    '         END',                           // 6
+    '  CODE',                                 // 7
+    '',                                       // 8
+    'Thing.Apply PROCEDURE(LONG pValue)',     // 9
+    'Obj      Thing',                         // 10
+    '  CODE',                                 // 11
+    '  SELF.Total = 1',                       // 12
+    '  SELF\t.Total = 5',                     // 13
+    '  Obj.Apply(3)',                         // 14
+    '  Obj\t.Apply(4)',                       // 15
+];
+
+suite('#951 - a TAB before the dot, through Find All References and Rename', () => {
+    let fx: ReferencesFixture;
+    let doc: TextDocument;
+
+    suiteSetup(async () => {
+        setServerInitialized(true);
+        fx = await createReferencesFixture({ 'tabbed.clw': TABBED });
+        doc = fx.open('tabbed.clw');
+    });
+    suiteTeardown(async () => {
+        await fx.dispose();
+        setServerInitialized(false);
+    });
+
+    const at = (line: number, word: string) => ({ line, character: TABBED[line].lastIndexOf(word) + 1 });
+    const refs = async (line: number, word: string) =>
+        ((await new ReferencesProvider().provideReferences(doc, at(line, word), { includeDeclaration: true })) ?? [])
+            .map(l => `${l.range.start.line}:${l.range.start.character}`).sort((a, b) => parseInt(a, 10) - parseInt(b, 10));
+    const renamed = async (line: number, word: string) => {
+        const edit = await new RenameProvider().provideRename(doc, at(line, word), 'Renamed');
+        const all = [...Object.values(edit?.changes ?? {}).flat(),
+            ...((edit?.documentChanges ?? []) as any[]).flatMap(c => c.edits ?? [])];
+        return all.map(e => `${e.range.start.line}:${e.range.start.character}-${e.range.end.character}`).sort((a, b) => parseInt(a, 10) - parseInt(b, 10));
+    };
+
+    for (const [what, twin, line, member, listed, edits] of [
+        ['SELF and a field', 12, 13, 'Total', ['4:0', '12:7', '13:8'], ['4:0-5', '12:7-12', '13:8-13']],
+        ['a procedure-local object and a call', 14, 15, 'Apply', ['5:0', '9:6', '14:6', '15:7'], ['5:0-5', '9:6-11', '14:6-11', '15:7-12']],
+    ] as Array<[string, number, number, string, string[], string[]]>) {
+        test(`${what}: References and Rename from the tabbed use answer as from the twin`, async () => {
+            assert.deepStrictEqual(await refs(twin, member), listed, 'References from the twin');
+            assert.deepStrictEqual(await refs(line, member), listed, 'References from the tabbed use');
+            assert.deepStrictEqual(await renamed(twin, member), edits, 'Rename from the twin');
+            assert.deepStrictEqual(await renamed(line, member), edits, 'Rename from the tabbed use');
+        });
+    }
+});
