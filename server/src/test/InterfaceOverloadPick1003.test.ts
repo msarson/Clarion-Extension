@@ -199,10 +199,8 @@ for (const oneFirst of [true, false]) {
             assert.ok(/Interface Method · IShut/.test(text), `card is not titled as an interface method: ${text}`);
         });
 
-        test('Go to Implementation from a call finds the picked overload (#1007)', async () => {
-            // #1008: today it stops at the prototype, as it does when everything is in one file;
-            // once #1008 is fixed this becomes the body, bodyTwo.
-            assert.deepStrictEqual(await fx.implemented('v.clw', 5, 4), [protoTwo]);
+        test('Go to Implementation from a call opens the picked overload\'s body (#1007, #1008)', async () => {
+            assert.deepStrictEqual(await fx.implemented('v.clw', 5, 4), [bodyTwo]);
         });
 
         test('Find All References from a two-argument call lists that overload and its calls only (#1007)', async () => {
