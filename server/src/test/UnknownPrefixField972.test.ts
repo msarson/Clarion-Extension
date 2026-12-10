@@ -22,10 +22,13 @@
 import * as assert from 'assert';
 import { TextDocument } from 'vscode-languageserver-textdocument';
 import { DefinitionProvider } from '../providers/DefinitionProvider';
+import { HoverProvider } from '../providers/HoverProvider';
 import { ReferencesProvider } from '../providers/ReferencesProvider';
 import { RenameProvider } from '../providers/RenameProvider';
 import { setServerInitialized } from '../serverState';
-import { definitionLocations } from './support/hoverDefinitionAgreement';
+import { SolutionManager } from '../solution/solutionManager';
+import { TokenCache } from '../TokenCache';
+import { definitionLocations, hoverLocations } from './support/hoverDefinitionAgreement';
 import { createReferencesFixture, ReferencesFixture } from './support/referencesFixture';
 
 const FILES: Record<string, string[]> = {
@@ -168,4 +171,182 @@ suite('#972 - a PRE:Name naming no field of the structure', () => {
         test('Nope, the plain local, from its procedure', async () =>
             assert.deepStrictEqual(await definition(40, 'Nope'), ['prog.clw:35']));
     });
+});
+
+/**
+ * A label that is literally `PRE:Name` beside a PRE'd structure with no field Name: the use is
+ * that label. Compiled and run on Clarion 10 and 12: `X = REC:Nope` gives the EQUATE's 3 (or
+ * the variable's value), and `X = COLOR:Red` beside `Cg GROUP,PRE(COLOR)` gives the built-in
+ * equate's 255.
+ */
+const LABELLED: Record<string, string[]> = {
+    'equates.clw': [
+        'COLOR:Red        EQUATE(0FFh)',                        // 0
+    ],
+    'eq.clw': [
+        '  PROGRAM',                                            // 0
+        '  MAP',                                                // 1
+        'Work       PROCEDURE()',                               // 2
+        '  END',                                                // 3
+        'Rec      GROUP,PRE(REC)',                              // 4
+        'Qty        LONG',                                      // 5
+        '         END',                                         // 6
+        'REC:Nope EQUATE(3)',                                   // 7
+        'Cg       GROUP,PRE(COLOR)',                            // 8
+        'Fc         LONG',                                      // 9
+        '         END',                                         // 10
+        'X        LONG',                                        // 11
+        '  CODE',                                               // 12
+        '  X = REC:Nope',                                       // 13
+        '  X = COLOR:Red',                                      // 14
+        'Work     PROCEDURE()',                                 // 15
+        'Nope       LONG',                                      // 16
+        '  CODE',                                               // 17
+        '  X = REC:Nope',                                       // 18
+        '  X = COLOR:Red',                                      // 19
+    ],
+    'var.clw': [
+        '  PROGRAM',                                            // 0
+        '  MAP',                                                // 1
+        'Work       PROCEDURE()',                               // 2
+        '  END',                                                // 3
+        'Rec      GROUP,PRE(REC)',                              // 4
+        'Qty        LONG',                                      // 5
+        '         END',                                         // 6
+        'REC:Nope LONG',                                        // 7
+        '  CODE',                                               // 8
+        '  REC:Nope = 7',                                       // 9
+        'Work     PROCEDURE()',                                 // 10
+        'Nope       LONG',                                      // 11
+        '  CODE',                                               // 12
+        '  REC:Nope = 8',                                       // 13
+    ],
+    'lib.inc': [
+        "    MODULE('libmod.clw')",                             // 0
+        'REC:Lib      PROCEDURE()',                             // 1
+        '    END',                                              // 2
+    ],
+    'libmod.clw': [
+        '  MEMBER()',                                           // 0
+        '  MAP',                                                // 1
+        '  END',                                                // 2
+        'REC:Lib  PROCEDURE()',                                 // 3
+        '  CODE',                                               // 4
+    ],
+    'proc.clw': [
+        '  PROGRAM',                                            // 0
+        '  MAP',                                                // 1
+        'Work       PROCEDURE()',                               // 2
+        'REC:Run    PROCEDURE()',                               // 3
+        "    INCLUDE('lib.inc'),ONCE",                          // 4
+        '  END',                                                // 5
+        'Rec      GROUP,PRE(REC)',                              // 6
+        'Qty        LONG',                                      // 7
+        '         END',                                         // 8
+        '  CODE',                                               // 9
+        '  REC:Run()',                                          // 10
+        '  REC:Lib()',                                          // 11
+        'Work     PROCEDURE()',                                 // 12
+        'Run        LONG',                                      // 13
+        '  CODE',                                               // 14
+        '  REC:Run()',                                          // 15
+        '  REC:Lib()',                                          // 16
+        'REC:Run  PROCEDURE()',                                 // 17
+        '  CODE',                                               // 18
+    ],
+};
+
+suite('#972 - a label written PRE:Name beside a PRE\'d structure without that field', () => {
+    let fx: ReferencesFixture;
+
+    suiteSetup(async () => {
+        setServerInitialized(true);
+        fx = await createReferencesFixture(LABELLED, { app: ['eq.clw', 'var.clw', 'proc.clw', 'libmod.clw'] });
+        // equates.clw, as a Clarion install's: implicitly global in every program.
+        const equates = fx.open('equates.clw');
+        const sm = SolutionManager.getInstance() as unknown as { getEquatesPath: () => string; getEquatesTokens: () => unknown };
+        sm.getEquatesPath = () => decodeURIComponent(equates.uri.replace(/^file:\/\/\//, '')).replace(/\//g, '\\');
+        sm.getEquatesTokens = () => TokenCache.getInstance().getTokens(equates);
+    });
+    suiteTeardown(async () => {
+        await fx.dispose();
+        setServerInitialized(false);
+    });
+
+    const at = (file: string, line: number, text: string) => {
+        const i = LABELLED[file][line].indexOf(text);
+        assert.ok(i >= 0, `no "${text}" on ${file}:${line}`);
+        return { line, character: i + 1 };
+    };
+    async function definition(file: string, line: number, text: string): Promise<string[]> {
+        const def = definitionLocations(await new DefinitionProvider().provideDefinition(fx.open(file), at(file, line, text)));
+        return def.map(l => `${fileOf(l.file)}:${l.line}`).sort();
+    }
+    async function hovered(file: string, line: number, text: string): Promise<string[]> {
+        const hover = await new HoverProvider().provideHover(fx.open(file), at(file, line, text));
+        return hover ? hoverLocations(hover).map(l => `${fileOf(l.file)}:${l.line}`).sort() : [];
+    }
+    async function refs(file: string, line: number, text: string): Promise<string[]> {
+        const locations = await new ReferencesProvider().provideReferences(fx.open(file), at(file, line, text), { includeDeclaration: true });
+        return (locations ?? []).map(l => place(l.uri, l.range.start.line, l.range.start.character)).sort();
+    }
+    async function renamed(file: string, line: number, text: string): Promise<string[]> {
+        const edit = await new RenameProvider().provideRename(fx.open(file), at(file, line, text), 'Renamed');
+        const out: string[] = [];
+        for (const change of (edit?.documentChanges ?? []) as any[]) {
+            for (const e of change.edits) out.push(place(change.textDocument.uri, e.range.start.line, e.range.start.character));
+        }
+        for (const [uri, edits] of Object.entries(edit?.changes ?? {})) {
+            for (const e of edits) out.push(place(uri, e.range.start.line, e.range.start.character));
+        }
+        return out.sort();
+    }
+
+    // [what, file, use line, declaration, every place the label is written]
+    const CASES: Array<[string, string, number, string, string[]]> = [
+        ['REC:Nope EQUATE, from PROGRAM code', 'eq.clw', 13, 'eq.clw:7', ['eq.clw:13:6', 'eq.clw:18:6', 'eq.clw:7:0']],
+        ['REC:Nope EQUATE, from a procedure with a local Nope', 'eq.clw', 18, 'eq.clw:7', ['eq.clw:13:6', 'eq.clw:18:6', 'eq.clw:7:0']],
+        ['REC:Nope LONG, from PROGRAM code', 'var.clw', 9, 'var.clw:7', ['var.clw:13:2', 'var.clw:7:0', 'var.clw:9:2']],
+        ['REC:Nope LONG, from a procedure with a local Nope', 'var.clw', 13, 'var.clw:7', ['var.clw:13:2', 'var.clw:7:0', 'var.clw:9:2']],
+    ];
+    for (const [what, file, line, decl, places] of CASES) {
+        for (const [where, cursor] of [['the name', 'Nope'], ['the prefix', 'REC']]) {
+            test(`${what}, cursor on ${where}: Go to Definition`, async () =>
+                assert.deepStrictEqual(await definition(file, line, cursor), [decl]));
+            test(`${what}, cursor on ${where}: hover`, async () =>
+                assert.deepStrictEqual(await hovered(file, line, cursor), [decl]));
+            test(`${what}, cursor on ${where}: Find All References`, async () =>
+                assert.deepStrictEqual(await refs(file, line, cursor), places));
+            test(`${what}, cursor on ${where}: Rename`, async () =>
+                assert.deepStrictEqual(await renamed(file, line, cursor), places));
+        }
+    }
+
+    for (const [where, line] of [['PROGRAM code', 14], ['a procedure', 19]] as Array<[string, number]>) {
+        test(`the built-in COLOR:Red beside Cg GROUP,PRE(COLOR), from ${where}: Go to Definition reaches equates.clw`, async () =>
+            assert.deepStrictEqual(await definition('eq.clw', line, 'Red'), ['equates.clw:0']));
+        test(`the built-in COLOR:Red beside Cg GROUP,PRE(COLOR), from ${where}: hover reaches equates.clw`, async () =>
+            assert.deepStrictEqual(await hovered('eq.clw', line, 'Red'), ['equates.clw:0']));
+    }
+
+    // A procedure named REC:Run (prototyped in the MAP) or REC:Lib (a MODULE prototype in an
+    // INCLUDEd file), called beside Rec GROUP,PRE(REC): F12 reaches the procedure - its
+    // prototype or its body - and never the GROUP; References lists every call.
+    const PROCS: Array<[string, number, string[], string[]]> = [
+        ['REC:Run, prototyped in the MAP, from PROGRAM code', 10, ['proc.clw:17', 'proc.clw:3'], ['proc.clw:10:2', 'proc.clw:15:2']],
+        ['REC:Run, prototyped in the MAP, from a procedure with a local Run', 15, ['proc.clw:17', 'proc.clw:3'], ['proc.clw:10:2', 'proc.clw:15:2']],
+        ['REC:Lib, a MODULE prototype in an INCLUDE, from PROGRAM code', 11, ['lib.inc:1', 'libmod.clw:3'], ['proc.clw:11:2', 'proc.clw:16:2']],
+        ['REC:Lib, a MODULE prototype in an INCLUDE, from a procedure', 16, ['lib.inc:1', 'libmod.clw:3'], ['proc.clw:11:2', 'proc.clw:16:2']],
+    ];
+    for (const [what, line, targets, calls] of PROCS) {
+        const word = LABELLED['proc.clw'][line].trim().replace('()', '').split(':')[1];
+        test(`${what}: Go to Definition reaches the procedure`, async () => {
+            const found = await definition('proc.clw', line, word);
+            assert.ok(found.length > 0 && found.every(f => targets.includes(f)), JSON.stringify(found));
+        });
+        test(`${what}: Find All References lists every call`, async () => {
+            const found = await refs('proc.clw', line, word);
+            for (const call of calls) assert.ok(found.includes(call), `${call} missing from ${JSON.stringify(found)}`);
+        });
+    }
 });

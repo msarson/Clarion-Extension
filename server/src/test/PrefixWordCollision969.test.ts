@@ -238,8 +238,9 @@ suite('#969 - a PRE named like a window control, keyword, marker, property or di
         assert.deepStrictEqual(a.rename, []);
     });
     // COLOR:Red is a built-in equate, and Cg's PRE is COLOR too. Cg declares no Red, so since
-    // #972 the word names no field of Cg: Go to Definition no longer goes to Cg's line, and
-    // hover still has no card.
+    // #972 the word is no field of Cg and Go to Definition no longer goes to Cg's line (the
+    // program builds, and COLOR:Red is the built-in 255: Clarion 10 and 12). This fixture has no
+    // equates.clw, so nothing answers; with one, F12 and hover reach it (UnknownPrefixField972).
     test('the built-in COLOR:Red is not taken for a field of Cg', async () => {
         const a = await ask(69, 'Red');
         assert.deepStrictEqual(a.f12, []);
