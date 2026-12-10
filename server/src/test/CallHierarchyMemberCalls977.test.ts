@@ -1,10 +1,11 @@
 import * as assert from 'assert';
 import { TextDocument } from 'vscode-languageserver-textdocument';
-import { CallHierarchyIncomingCall, CallHierarchyItem, CallHierarchyOutgoingCall, CancellationToken, Position } from 'vscode-languageserver/node';
+import { CallHierarchyIncomingCall, CallHierarchyItem, CallHierarchyOutgoingCall, CancellationToken, Location, Position } from 'vscode-languageserver/node';
 import { TokenCache } from '../TokenCache';
 import { setServerInitialized } from '../serverState';
 import { CallHierarchyProvider } from '../providers/CallHierarchyProvider';
 import { ImplementationProvider } from '../providers/ImplementationProvider';
+import { ReferencesProvider } from '../providers/ReferencesProvider';
 import { createDiskSolution, DiskSolution } from './support/diskSolutionFixture';
 
 /**
@@ -412,6 +413,144 @@ suite('Call hierarchy: a built-in call after a `.` terminator (#967 rule, #977 r
         // Go to Implementation reads it the same way: the built-in has no body to open.
         const impl = await new ImplementationProvider().provideImplementation(doc, { line: 7, character: LINES[7].indexOf('Clip') + 1 });
         assert.strictEqual(impl, null, `Ctrl+F12 on the built-in: ${JSON.stringify(impl)}`);
+    });
+});
+
+/**
+ * Review of #981's memo: a SELF / PARENT call means one class only within a method. A generated
+ * app declares a local `ThisWindow CLASS` in nearly every procedure, several in one module, and
+ * a call's overload can be picked by the type of a local each method declares for itself.
+ */
+suite('Call hierarchy: SELF calls are scoped by their method (#981 review)', () => {
+    const LOCAL_CLASSES = [
+        '  PROGRAM',                 // 0
+        '  MAP',                     // 1
+        'ProcA   PROCEDURE()',       // 2
+        'ProcB   PROCEDURE()',       // 3
+        '  END',                     // 4
+        '  CODE',                    // 5
+        'ProcA   PROCEDURE()',       // 6
+        'ThisWindow CLASS',          // 7
+        'Ask          PROCEDURE()',  // 8
+        'Run          PROCEDURE()',  // 9
+        '           END',            // 10
+        '  CODE',                    // 11
+        'ThisWindow.Ask PROCEDURE()', // 12
+        '  CODE',                    // 13
+        'ThisWindow.Run PROCEDURE()', // 14
+        '  CODE',                    // 15
+        '  SELF.Ask()',              // 16
+        'ProcB   PROCEDURE()',       // 17
+        'ThisWindow CLASS',          // 18
+        'Ask          PROCEDURE()',  // 19
+        'Run          PROCEDURE()',  // 20
+        '           END',            // 21
+        '  CODE',                    // 22
+        'ThisWindow.Ask PROCEDURE()', // 23
+        '  CODE',                    // 24
+        'ThisWindow.Run PROCEDURE()', // 25
+        '  CODE',                    // 26
+        '  SELF.Ask()',              // 27
+    ];
+    const OVERLOADS = [
+        '  PROGRAM',                         // 0
+        '  MAP',                             // 1
+        '  END',                             // 2
+        'ObjType     CLASS,TYPE',            // 3
+        'Log           PROCEDURE(LONG a)',   // 4
+        'Log           PROCEDURE(STRING s)', // 5
+        'First         PROCEDURE()',         // 6
+        'Second        PROCEDURE()',         // 7
+        '          END',                     // 8
+        '  CODE',                            // 9
+        'ObjType.Log PROCEDURE(LONG a)',     // 10
+        '  CODE',                            // 11
+        'ObjType.Log PROCEDURE(STRING s)',   // 12
+        '  CODE',                            // 13
+        'ObjType.First PROCEDURE()',         // 14
+        'X             LONG',                // 15
+        '  CODE',                            // 16
+        '  SELF.Log(X)',                     // 17
+        'ObjType.Second PROCEDURE()',        // 18
+        'X             STRING(20)',          // 19
+        '  CODE',                            // 20
+        '  SELF.Log(X)',                     // 21
+    ];
+    const callers = (calls: CallHierarchyIncomingCall[]) => calls.map(c =>
+        `${c.from.name}@${c.from.range.start.line}: ${c.fromRanges.map(r => `${r.start.line}:${r.start.character}`).join(' ')}`).sort();
+
+    function open(name: string, lines: string[]): TextDocument {
+        setServerInitialized(true);
+        TokenCache.getInstance().clearAllTokens();
+        const doc = TextDocument.create(`file:///c:/callhierscope/${name}.clw`, 'clarion', 1, lines.join('\r\n'));
+        TokenCache.getInstance().getTokens(doc);
+        return doc;
+    }
+    async function incomingOf(doc: TextDocument, line: number, references?: ReferencesProvider): Promise<string[]> {
+        const provider = new CallHierarchyProvider(undefined, undefined, references);
+        const items = await provider.prepare(doc, { line, character: 1 });
+        assert.ok(items?.length, `an item at ${line}`);
+        return callers(await provider.incomingCalls(items![0]));
+    }
+    async function implementationLine(doc: TextDocument, line: number, character: number): Promise<number | undefined> {
+        const x = await new ImplementationProvider().provideImplementation(doc, { line, character });
+        return (Array.isArray(x) ? x[0] : x)?.range.start.line;
+    }
+
+    test('two procedures each with a local ThisWindow: each Ask is called by its own Run', async () => {
+        const doc = open('locals', LOCAL_CLASSES);
+        assert.deepStrictEqual([await implementationLine(doc, 16, 8), await implementationLine(doc, 27, 8)], [12, 23], 'Ctrl+F12');
+        assert.deepStrictEqual(await incomingOf(doc, 12), ['ThisWindow.Run@14: 16:7']);
+        assert.deepStrictEqual(await incomingOf(doc, 23), ['ThisWindow.Run@25: 27:7']);
+    });
+
+    test('SELF.Log(X) picks its overload by the type of each method\'s own X', async () => {
+        const doc = open('overloads', OVERLOADS);
+        assert.deepStrictEqual([await implementationLine(doc, 17, 8), await implementationLine(doc, 21, 8)], [10, 12], 'Ctrl+F12');
+        // References is asked for both overloads' sites, as it gives them for a literal argument
+        // (here it leaves out line 21 when the argument is a local: a gap of its own); the call
+        // hierarchy keeps each site whose call resolves to the method asked about.
+        const both = new (class extends ReferencesProvider {
+            async provideReferences() {
+                return [17, 21].map(line => Location.create(doc.uri, { start: { line, character: 7 }, end: { line, character: 10 } }));
+            }
+        })();
+        assert.deepStrictEqual(await incomingOf(doc, 10, both), ['ObjType.First@14: 17:7']);
+        assert.deepStrictEqual(await incomingOf(doc, 12, both), ['ObjType.Second@18: 21:7']);
+    });
+});
+
+suite('Call hierarchy: brackets inside a string argument (#977 review)', () => {
+    const LINES = [
+        '  PROGRAM',                                 // 0
+        '  MAP',                                     // 1
+        '  END',                                     // 2
+        'ObjType     CLASS,TYPE',                    // 3
+        'Log           PROCEDURE(STRING s)',         // 4
+        'Log           PROCEDURE(STRING s, LONG n)', // 5
+        '          END',                             // 6
+        'Obj         ObjType',                       // 7
+        '  CODE',                                    // 8
+        "  Obj.Log(')')",                            // 9
+        "  Obj.Log(')', 1)",                         // 10
+        'ObjType.Log PROCEDURE(STRING s)',           // 11
+        '  CODE',                                    // 12
+        'ObjType.Log PROCEDURE(STRING s, LONG n)',   // 13
+        '  CODE',                                    // 14
+    ];
+
+    test("Obj.Log(')') and Obj.Log(')', 1) are resolved each to its own overload", async () => {
+        setServerInitialized(true);
+        TokenCache.getInstance().clearAllTokens();
+        const doc = TextDocument.create('file:///c:/callhierquote/main.clw', 'clarion', 1, LINES.join('\r\n'));
+        TokenCache.getInstance().getTokens(doc);
+        const impl = new ImplementationProvider();
+        const at = async (line: number) => { const x = await impl.provideImplementation(doc, { line, character: 7 }); return (Array.isArray(x) ? x[0] : x)?.range.start.line; };
+        assert.deepStrictEqual([await at(9), await at(10)], [11, 13], 'Ctrl+F12');
+        const provider = new CallHierarchyProvider();
+        const items = await provider.prepare(doc, { line: 8, character: 1 });
+        assert.ok(items?.length, 'the PROGRAM item');
+        assert.deepStrictEqual(shape(await provider.outgoingCalls(items![0])), ['ObjType.Log@11: 9:6', 'ObjType.Log@13: 10:6']);
     });
 });
 

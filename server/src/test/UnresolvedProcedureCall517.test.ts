@@ -41,6 +41,17 @@ suite('#517 unresolved procedure calls', () => {
         assert.deepStrictEqual(flagged(d), ['MissingProc']);
     });
 
+    test('a bare call statement ended by `.` is flagged (#977 review)', async () => {
+        // A capitalised word right before a dot is read as a class name (`MissingProc.`).
+        const d = await run(['MyProc PROCEDURE()', '  CODE', '  MissingProc.', '  RETURN'].join('\n'));
+        assert.deepStrictEqual(flagged(d), ['MissingProc']);
+    });
+
+    test('a bare call statement ended by `.` and followed by a comment is flagged (#977 review)', async () => {
+        const d = await run(['MyProc PROCEDURE()', '  CODE', '  MissingProc.  ! note', '  RETURN'].join('\n'));
+        assert.deepStrictEqual(flagged(d), ['MissingProc']);
+    });
+
     test('a call to a procedure declared in this file\'s MAP is NOT flagged', async () => {
         const d = await run([
             '  PROGRAM',
