@@ -4250,8 +4250,8 @@ export class ReferencesProvider {
      * #982 — whether the hit at `loc` may be used as only a procedure can be, read from the
      * file's tokens: `(` after it, the argument of `START(`, or a word that may stand alone as a
      * statement (nothing, `;`, THEN or ELSE before it on its line; nothing, `;`, `.` or a `|`
-     * continuation after it, `&|` not). A superset of usedAsProcedure, which decides from the text; a hit whose token is not
-     * found answers true, so the text decides.
+     * continuation after it, `&|` not). A superset of usedAsProcedure, which decides from the
+     * text; a hit whose token is not found answers true, so the text decides.
      */
     private static mayBeUsedAsProcedure(tokens: Token[], loc: Location): boolean {
         const line = loc.range.start.line;

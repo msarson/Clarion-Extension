@@ -203,6 +203,8 @@ suite('#982 the token pre-check is a superset of the text test', () => {
         ['  Foo = 1'],
         ['  X = Foo'],
         ['  X = Foo &|'],
+        ['  Foo &|'],
+        ["  Foo 'a|b'"],
         ['  Foo.Field = 1'],
         ['  IF Foo THEN X = 1.'],
     ];
