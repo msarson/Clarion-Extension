@@ -31,7 +31,7 @@ import LoggerManager from '../logger';
 import { ProcedureCallDetector } from './utils/ProcedureCallDetector';
 import { findBodyOnlyProcedure } from '../utils/BodyOnlyProcedure';
 import { CrossFileCache } from './hover/CrossFileCache';
-import { countCallArgumentsAt, countParametersInCall, logicalLineOf } from '../utils/ClassMemberScan';
+import { countCallArgumentsAt, logicalLineOf } from '../utils/ClassMemberScan';
 import { ChainedPropertyResolver } from '../utils/ChainedPropertyResolver';
 import { documentLines, isContinuedMemberDot, textBeforeDot } from '../utils/ContinuedReceiver';
 import { getLocalMapScope } from '../utils/LocalMapScopeHelper';

@@ -451,7 +451,9 @@ export class RenameProvider {
             receiverTextBeforeDot(documentLines(document), position.line, memberStart - 1));
         if (!/^[A-Za-z_][\w:]*(?:\.[A-Za-z_][\w:]*)*$/.test(receiver)) return null;
         const escaped = member.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-        const argCount = new RegExp(`\\b${escaped}\\s*\\(`, 'i').test(cursorLine) ? countParametersInCall(logicalLine(lines, position.line), member) : undefined; // #999: the whole call
+        // #999: the whole call. logicalLine over `lines`, which methodAt has already split, gives
+        // what countCallArgumentsAt reads by range, without reading the document a second time.
+        const argCount = new RegExp(`\\b${escaped}\\s*\\(`, 'i').test(cursorLine) ? countParametersInCall(logicalLine(lines, position.line), member) : undefined;
         const access = await new DottedAccessResolver(this.memberLocator)
             .resolve(receiver, member, document, position.line, argCount).catch(() => null);
         if (!access || access.structureField) return null;

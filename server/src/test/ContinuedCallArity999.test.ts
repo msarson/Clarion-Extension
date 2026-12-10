@@ -14,10 +14,12 @@ import { RenameProvider } from '../providers/RenameProvider';
 import { DefinitionProvider } from '../providers/DefinitionProvider';
 import { HoverProvider } from '../providers/HoverProvider';
 import { ImplementationProvider } from '../providers/ImplementationProvider';
+import { StructureFieldResolver } from '../providers/hover/StructureFieldResolver';
 import { ClarionProjectServer } from '../solution/clarionProjectServer';
 import { ClarionSourcerFileServer } from '../solution/clarionSourceFileServer';
 import { SolutionManager } from '../solution/solutionManager';
 import { StructureDeclarationIndexer } from '../utils/StructureDeclarationIndexer';
+import { countCallArgumentsAt } from '../utils/ClassMemberScan';
 import { serverSettings } from '../serverSettings';
 
 /** A one-project solution on disk holding `files`, set up before each test. */
@@ -184,5 +186,94 @@ suite('A method call continued with a bar picks its overload from the whole call
         assert.deepStrictEqual(await defined('w.clw', 11, 8), ['w.clw:7']);
         assert.deepStrictEqual(await defined('w.clw', 14, 8), ['w.clw:4']);
         assert.deepStrictEqual(await refs('w.clw', 14, 8), ['w.clw:14', 'w.clw:15', 'w.clw:4']);
+    });
+});
+
+/**
+ * #999 - an interface reference's member hover takes the structure-field path of
+ * StructureFieldResolver (the receiver's type read by resolveVariableType), which counts the call's
+ * arguments itself. Compiled and run on C10 and C12: two Shut methods in one INTERFACE are
+ * overloads, and `I.Shut(|` / `1, 2)` reaches Shut(LONG n, LONG m), as `I.Shut(1, 2)` does.
+ */
+const IFACE_FILES: { [rel: string]: string[] } = {
+    'app.clw': [
+        '  PROGRAM',                                // 0
+        '  MAP',                                    // 1
+        "    MODULE('v.clw')",                      // 2
+        '      V PROCEDURE()',                      // 3
+        '    END',                                  // 4
+        '  END',                                    // 5
+        'IShut        INTERFACE',                   // 6
+        'Shut           PROCEDURE(LONG n)',         // 7
+        'Shut           PROCEDURE(LONG n, LONG m)', // 8
+        '             END',                         // 9
+        'Impl         CLASS,IMPLEMENTS(IShut)',     // 10
+        '             END',                         // 11
+        '  CODE',                                   // 12
+        '  V()',                                    // 13
+        'Impl.IShut.Shut PROCEDURE(LONG n)',        // 14
+        '  CODE',                                   // 15
+        'Impl.IShut.Shut PROCEDURE(LONG n, LONG m)', // 16
+        '  CODE',                                   // 17
+    ],
+    'v.clw': [
+        "  MEMBER('app.clw')",                      // 0
+        'V            PROCEDURE()',                 // 1
+        'I              &IShut',                    // 2
+        '  CODE',                                   // 3
+        '  I &= Impl.IShut',                        // 4
+        '  I.Shut(1, 2)',                           // 5
+        '  I.Shut(|',                               // 6
+        '         1, 2)',                           // 7
+    ],
+};
+
+suite('Hover on an interface call continued with a bar (#999)', () => {
+    const { hovered } = useSolution(IFACE_FILES);
+
+    test("the split call's card is the one-line call's, through the structure-field path", async () => {
+        const proto = StructureFieldResolver.prototype as unknown as { memberHoverInClass: (...a: unknown[]) => unknown };
+        const original = proto.memberHoverInClass;
+        const counts: unknown[] = [];
+        proto.memberHoverInClass = function (this: unknown, ...a: unknown[]) { counts.push(a[4]); return original.apply(this, a); };
+        try {
+            const oneLine = await hovered('v.clw', 5, 4);
+            const split = await hovered('v.clw', 6, 4);
+            assert.deepStrictEqual(counts, [2, 2], 'each hover reaches memberHoverInClass with two arguments');
+            assert.ok(/Shut/.test(split), split);
+            assert.strictEqual(split, oneLine);
+        } finally {
+            proto.memberHoverInClass = original;
+        }
+    });
+});
+
+/** The arguments countCallArgumentsAt counts for `name` at `line` of `lines`. */
+const countAt = (lines: string[], line: number, name: string): number =>
+    countCallArgumentsAt(TextDocument.create('file:///u.clw', 'clarion', 1, lines.join('\r\n')), line, name);
+
+suite('countCallArgumentsAt counts a call over its continuation lines (#999)', () => {
+    test('a nested call in the first argument is one argument', () => {
+        assert.strictEqual(countAt(['  ThisX.Shut(f(a,b),|', '             c)'], 0, 'Shut'), 2);
+    });
+
+    test('a comment after the bar is no argument', () => {
+        assert.strictEqual(countAt(['  ThisX.Shut(1, | ! first, second', '             2)'], 0, 'Shut'), 2);
+    });
+
+    test('empty parentheses are no arguments', () => {
+        assert.strictEqual(countAt(['  ThisX.Shut()'], 0, 'Shut'), 0);
+    });
+
+    test('an omitted argument keeps its place', () => {
+        assert.strictEqual(countAt(['  ThisX.Shut(1,,3)'], 0, 'Shut'), 3);
+    });
+
+    test('the name twice in one statement: the first call is counted', () => {
+        assert.strictEqual(countAt(['  ThisX.Shut(ThisX.Shut(1), |', '             2)'], 0, 'Shut'), 2);
+    });
+
+    test("a call that starts on a statement's second physical line is counted from there", () => {
+        assert.strictEqual(countAt(['  T = 1 + |', '      ThisX.Shut(1, |', '                 2)'], 1, 'Shut'), 2);
     });
 });
