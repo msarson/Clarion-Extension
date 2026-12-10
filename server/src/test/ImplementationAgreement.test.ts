@@ -371,6 +371,42 @@ suite('A member call named like a MAP procedure (#976)', () => {
     });
 });
 
+suite('A dot right after `)` ends a statement; the word after it is no member (#976 review)', () => {
+    const LINES = [
+        '  PROGRAM',                          // 0
+        '  MAP',                              // 1
+        'Shut        PROCEDURE(LONG)',        // 2
+        'Tidy        PROCEDURE()',            // 3
+        '  END',                              // 4
+        'ObjType     CLASS,TYPE',             // 5
+        'Shut          PROCEDURE(LONG)',      // 6
+        '            END',                    // 7
+        'x           LONG',                   // 8
+        '  CODE',                             // 9
+        '  IF x THEN Tidy().Shut(1)',         // 10
+        'Shut        PROCEDURE(LONG n)',      // 11
+        '  CODE',                             // 12
+        'Tidy        PROCEDURE()',            // 13
+        '  CODE',                             // 14
+        'ObjType.Shut PROCEDURE(LONG n)',     // 15
+        '  CODE',                             // 16
+    ];
+
+    test('IF x THEN Tidy().Shut(1): hover, F12 and Ctrl+F12 name the MAP procedure Shut', async () => {
+        setServerInitialized(true);
+        TokenCache.getInstance().clearAllTokens();
+        const doc = TextDocument.create('file:///c:/test976rev/Dot.clw', 'clarion', 1, LINES.join('\r\n'));
+        const position = { line: 10, character: LINES[10].indexOf('Shut') + 1 };
+        const hover = await new HoverProvider().provideHover(doc, position);
+        const def = await new DefinitionProvider().provideDefinition(doc, position);
+        const impl = await new ImplementationProvider().provideImplementation(doc, position);
+        const detail = JSON.stringify({ f12: definitionLocations(def).map(l => l.line), ctrlF12: definitionLocations(impl).map(l => l.line) });
+        assert.deepStrictEqual(definitionLocations(def).map(l => l.line), [2], `F12 names the prototype: ${detail}`);
+        assert.deepStrictEqual(definitionLocations(impl).map(l => l.line), [11], `Ctrl+F12 opens the procedure: ${detail}`);
+        assert.strictEqual(classifyAgreement(hover, def), 'agree', `hover vs F12: ${detail}`);
+    });
+});
+
 suite('A member call named like a MAP procedure, each declared in another file (#976)', () => {
     // The class is declared in an include and implemented in its MODULE; the procedure is
     // prototyped in the caller's MAP and implemented in another member module. Only the

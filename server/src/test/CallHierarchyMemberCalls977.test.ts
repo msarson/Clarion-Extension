@@ -1,9 +1,10 @@
 import * as assert from 'assert';
 import { TextDocument } from 'vscode-languageserver-textdocument';
-import { CallHierarchyIncomingCall, CallHierarchyItem, CallHierarchyOutgoingCall } from 'vscode-languageserver/node';
+import { CallHierarchyIncomingCall, CallHierarchyItem, CallHierarchyOutgoingCall, CancellationToken, Position } from 'vscode-languageserver/node';
 import { TokenCache } from '../TokenCache';
 import { setServerInitialized } from '../serverState';
 import { CallHierarchyProvider } from '../providers/CallHierarchyProvider';
+import { ImplementationProvider } from '../providers/ImplementationProvider';
 import { createDiskSolution, DiskSolution } from './support/diskSolutionFixture';
 
 /**
@@ -225,6 +226,161 @@ suite('Call hierarchy: incoming calls of a method, and prepare on a member call 
             assert.strictEqual(`${item.name}@${item.range.start.line}`, expected);
         });
     }
+});
+
+/**
+ * Review of #977/#981: statement shapes a member call (and a bare procedure call) can take,
+ * and what incoming / outgoing calls spend on them.
+ */
+const REV = [
+    '  PROGRAM',                              // 0
+    '  MAP',                                  // 1
+    'Open        PROCEDURE(LONG)',            // 2
+    'Shut        PROCEDURE(LONG)',            // 3
+    'Tidy        PROCEDURE()',                // 4
+    '  END',                                  // 5
+    'ObjType     CLASS,TYPE',                 // 6
+    'Open          PROCEDURE(LONG)',          // 7
+    'Reset         PROCEDURE()',              // 8
+    'Log           PROCEDURE(LONG a)',        // 9
+    'Log           PROCEDURE(LONG a, LONG b)', // 10
+    'Shut          PROCEDURE(LONG)',          // 11
+    '          END',                          // 12
+    'Obj         ObjType',                    // 13
+    'x           LONG',                       // 14
+    '  CODE',                                 // 15
+    '  Obj.Reset  ! tidy',                    // 16  a bare member call with a comment
+    '  Tidy  ! bare procedure call',          // 17  a bare procedure call with a comment
+    '  IF x THEN Obj.Reset. ELSE Obj.Open(1).', // 18
+    '  Obj |  ! continued',                   // 19
+    '    .Reset',                             // 20
+    '  Obj.Log( |',                           // 21  the argument list closes on the next line
+    '    1)',                                 // 22
+    '  Obj.Log( |',                           // 23
+    '    1, 2)',                              // 24
+    '  IF x THEN Tidy().Shut(1)',             // 25  `).` ends the IF: Shut is the procedure
+    '  Obj.Reset ; x = 1',                    // 26
+    'ObjType.Open PROCEDURE(LONG n)',         // 27
+    '  CODE',                                 // 28
+    'ObjType.Reset PROCEDURE()',              // 29
+    '  CODE',                                 // 30
+    'ObjType.Log PROCEDURE(LONG a)',          // 31
+    '  CODE',                                 // 32
+    'ObjType.Log PROCEDURE(LONG a, LONG b)',  // 33
+    '  CODE',                                 // 34
+    'ObjType.Shut PROCEDURE(LONG n)',         // 35
+    '  CODE',                                 // 36
+    '  SELF.Log(1)',                          // 37
+    '  SELF.Log(2)',                          // 38
+    '  SELF.Log(3)',                          // 39
+    '  SELF.Reset()',                         // 40
+    '  SELF.Reset()',                         // 41
+    'Open        PROCEDURE(LONG n)',          // 42
+    '  CODE',                                 // 43
+    '  Obj.Reset()',                          // 44
+    '  Obj.Reset()',                          // 45
+    'Shut        PROCEDURE(LONG n)',          // 46
+    '  CODE',                                 // 47
+    'Tidy        PROCEDURE()',                // 48
+    '  CODE',                                 // 49
+];
+
+/** An implementation provider that counts its lookups, and can cancel a token on the first. */
+class CountingImplementation extends ImplementationProvider {
+    calls = 0;
+    cancelOnFirst?: { isCancellationRequested: boolean };
+    async provideImplementation(document: TextDocument, position: Position, token?: CancellationToken) {
+        this.calls++;
+        if (this.cancelOnFirst) this.cancelOnFirst.isCancellationRequested = true;
+        return super.provideImplementation(document, position, token);
+    }
+}
+
+suite('Call hierarchy: statement shapes and cost (#977/#981 review)', () => {
+    let doc: TextDocument;
+
+    setup(() => {
+        setServerInitialized(true);
+        TokenCache.getInstance().clearAllTokens();
+        doc = TextDocument.create('file:///c:/callhierrev/main.clw', 'clarion', 1, REV.join('\r\n'));
+        TokenCache.getInstance().getTokens(doc);
+    });
+
+    async function outgoingOf(line: number, provider = new CallHierarchyProvider()): Promise<string[]> {
+        const items = await provider.prepare(doc, { line, character: 1 });
+        assert.ok(items?.length, `an item at ${line}`);
+        return shape(await provider.outgoingCalls(items![0]));
+    }
+    const sitesOf = (calls: string[], callee: string) =>
+        calls.filter(c => c.startsWith(`${callee}: `) || c.startsWith(`${callee}@`)).flatMap(c => c.split(': ')[1].split(' '));
+
+    test('a bare member call followed by a comment is a call', async () => {
+        assert.ok(sitesOf(await outgoingOf(15), 'ObjType.Reset@29').includes('16:6'));
+    });
+
+    test('a bare procedure call followed by a comment is a call', async () => {
+        assert.ok(sitesOf(await outgoingOf(15), 'Tidy@48').includes('17:2'));
+    });
+
+    test('a bare member call ended by `.` before ELSE is a call', async () => {
+        assert.ok(sitesOf(await outgoingOf(15), 'ObjType.Reset@29').includes('18:16'));
+        assert.ok(sitesOf(await outgoingOf(15), 'ObjType.Open@27').includes('18:32'));
+    });
+
+    test('a bare member continued from a line whose `|` carries a comment is a call', async () => {
+        assert.ok(sitesOf(await outgoingOf(15), 'ObjType.Reset@29').includes('20:5'));
+    });
+
+    test('a bare member call ended by `;` is a call', async () => {
+        assert.ok(sitesOf(await outgoingOf(15), 'ObjType.Reset@29').includes('26:6'));
+    });
+
+    test('two calls whose argument lists close on the next line are resolved each on its own', async () => {
+        const calls = await outgoingOf(15);
+        assert.deepStrictEqual([sitesOf(calls, 'ObjType.Log@31'), sitesOf(calls, 'ObjType.Log@33')], [['21:6'], ['23:6']], calls.join('; '));
+    });
+
+    test('`).` ends a statement: Shut after it is the MAP procedure, not a member', async () => {
+        const calls = await outgoingOf(15);
+        assert.deepStrictEqual(sitesOf(calls, 'Shut@46'), ['25:19'], calls.join('; '));
+        assert.deepStrictEqual(sitesOf(calls, 'ObjType.Shut@35'), [], calls.join('; '));
+    });
+
+    test('incoming: one lookup per receiver, member and arguments in a file and class', async () => {
+        const impl = new CountingImplementation();
+        const provider = new CallHierarchyProvider(undefined, impl);
+        const items = await provider.prepare(doc, { line: 29, character: 1 });
+        impl.calls = 0;
+        const calls = await provider.incomingCalls(items![0]);
+        assert.deepStrictEqual(incomingShape(calls).filter(s => /^(ObjType\.Shut|Open):/.test(s)),
+            ['ObjType.Shut: 40:7 41:7', 'Open: 44:6 45:6']);
+        // One lookup for each of: Obj.Reset in the PROGRAM (lines 16, 18 and 26, alike), the
+        // continued `.Reset` (by its place), SELF.Reset() in ObjType.Shut (twice) and
+        // Obj.Reset() in Open (twice).
+        assert.strictEqual(impl.calls, 4, `lookups: ${incomingShape(calls).join('; ')}`);
+    });
+
+    test('incoming stops resolving once the request is cancelled', async () => {
+        const impl = new CountingImplementation();
+        const provider = new CallHierarchyProvider(undefined, impl);
+        const items = await provider.prepare(doc, { line: 31, character: 1 });
+        impl.calls = 0;
+        const token = { isCancellationRequested: false, onCancellationRequested: () => ({ dispose() { /* */ } }) };
+        impl.cancelOnFirst = token;
+        await provider.incomingCalls(items![0], token as unknown as CancellationToken);
+        assert.strictEqual(impl.calls, 1, 'SELF.Log(1), (2) and (3) are three lookups; cancelled after the first');
+    });
+
+    test('outgoing stops resolving once the request is cancelled', async () => {
+        const impl = new CountingImplementation();
+        const provider = new CallHierarchyProvider(undefined, impl);
+        const items = await provider.prepare(doc, { line: 35, character: 1 });
+        impl.calls = 0;
+        const token = { isCancellationRequested: false, onCancellationRequested: () => ({ dispose() { /* */ } }) };
+        impl.cancelOnFirst = token;
+        await provider.outgoingCalls(items![0], token as unknown as CancellationToken);
+        assert.strictEqual(impl.calls, 1, 'SELF.Log(1), (2), (3) and SELF.Reset() are four lookups; cancelled after the first');
+    });
 });
 
 suite('Call hierarchy: a member call whose class is in another file (#977)', () => {
