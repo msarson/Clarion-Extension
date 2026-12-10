@@ -601,36 +601,16 @@ export class MemberLocatorService {
         }
 
         // 1.5 MEMBER parent file + its INCLUDE chain (common libsrc .clw layout)
-        const memberToken = await this.resolveMemberHeaderToken(tokens, path.dirname(docPath), docPath);
-        if (memberToken?.referencedFile) {
-            const parentPath = this.resolveFilePath(this.normalizeMemberFilename(memberToken.referencedFile), path.dirname(docPath), docPath);
-            if (parentPath) {
-                const parentData = await this.loadDocument(parentPath);
-                if (parentData) {
-                    const fromMemberParent =
-                        this.findMemberFromTokens(parentData.tokens, parentData.doc, parentPath, className, memberName, paramCount, 'CLASS') ??
-                        this.findMemberFromTokens(parentData.tokens, parentData.doc, parentPath, className, memberName, paramCount, 'GROUP') ??
-                        this.findMemberFromTokens(parentData.tokens, parentData.doc, parentPath, className, memberName, paramCount, 'QUEUE');
-                    if (fromMemberParent) {
-                        this.trace(`findMemberInClass hit MEMBER parent file="${fromMemberParent.file}" line=${fromMemberParent.line}`);
-                        return fromMemberParent;
-                    }
-
-                    const fromMemberIncludes = await this.findInIncludeChain(
-                        className,
-                        memberName,
-                        parentData.tokens,
-                        path.dirname(parentPath),
-                        paramCount,
-                        new Set([docPath.toLowerCase(), parentPath.toLowerCase()]),
-                        docPath
-                    );
-                    if (fromMemberIncludes) {
-                        this.trace(`findMemberInClass hit MEMBER include chain file="${fromMemberIncludes.file}" line=${fromMemberIncludes.line}`);
-                        return fromMemberIncludes;
-                    }
-                }
-            }
+        const fromMemberParent = await this.searchMemberParent(tokens, docPath,
+            (parent, parentPath) =>
+                this.findMemberFromTokens(parent.tokens, parent.doc, parentPath, className, memberName, paramCount, 'CLASS') ??
+                this.findMemberFromTokens(parent.tokens, parent.doc, parentPath, className, memberName, paramCount, 'GROUP') ??
+                this.findMemberFromTokens(parent.tokens, parent.doc, parentPath, className, memberName, paramCount, 'QUEUE'),
+            (parentTokens, parentDir, visited) =>
+                this.findInIncludeChain(className, memberName, parentTokens, parentDir, paramCount, visited, docPath));
+        if (fromMemberParent) {
+            this.trace(`findMemberInClass hit MEMBER ${fromMemberParent.where} file="${fromMemberParent.hit.file}" line=${fromMemberParent.hit.line}`);
+            return fromMemberParent.hit;
         }
 
         // 2. Resolve through declaration + parent chain (current doc / INCLUDE chain / index)
@@ -1439,6 +1419,31 @@ export class MemberLocatorService {
         return { type: best.type, className: ifaceName, line: best.line, file: fileUri, signature: best.signature, isInterface: true, structureType: 'INTERFACE' };
     }
 
+    /**
+     * The MEMBER('...') parent of the requesting file (`tokens`, `docPath`), searched with `inParent`
+     * and then through the parent's own INCLUDE chain with `inIncludes`: the tier 1.5 of
+     * findMemberInClass, shared with findMemberInInterface (#1003). It reads the parent and its
+     * INCLUDEs only, never the solution. Null for a file with no MEMBER parent, or a miss.
+     */
+    private async searchMemberParent(
+        tokens: Token[],
+        docPath: string,
+        inParent: (parent: { doc: TextDocument; tokens: Token[] }, parentPath: string) => MemberInfo | null,
+        inIncludes: (parentTokens: Token[], parentDir: string, visited: Set<string>) => Promise<MemberInfo | null>
+    ): Promise<{ hit: MemberInfo; where: 'parent' | 'include chain' } | null> {
+        const memberToken = await this.resolveMemberHeaderToken(tokens, path.dirname(docPath), docPath);
+        if (!memberToken?.referencedFile) return null;
+        const parentPath = this.resolveFilePath(this.normalizeMemberFilename(memberToken.referencedFile), path.dirname(docPath), docPath);
+        if (!parentPath) return null;
+        const parent = await this.loadDocument(parentPath);
+        if (!parent) return null;
+        const inFile = inParent(parent, parentPath);
+        if (inFile) return { hit: inFile, where: 'parent' };
+        const viaIncludes = await inIncludes(parent.tokens, path.dirname(parentPath),
+            new Set([docPath.toLowerCase(), parentPath.toLowerCase()]));
+        return viaIncludes ? { hit: viaIncludes, where: 'include chain' } : null;
+    }
+
     /** Walks the INCLUDE chain searching for an INTERFACE method declaration. */
     private async findInterfaceInIncludeChain(
         ifaceName: string,
@@ -1495,6 +1500,16 @@ export class MemberLocatorService {
             new Set([docPath.toLowerCase()]), undefined, docPath
         );
         if (fromInclude) return fromInclude;
+
+        // 2.5 (#1003): the MEMBER parent + its INCLUDE chain, as findMemberInClass searches them. An
+        // INTERFACE declared in the PROGRAM file is reachable from its MEMBER modules only this way:
+        // the index below leaves a PROGRAM's data out (#483).
+        const fromMemberParent = await this.searchMemberParent(tokens, docPath,
+            (parent, parentPath) =>
+                this.findInterfaceMemberFromTokens(parent.tokens, parent.doc, parentPath, ifaceName, methodName, paramCount),
+            (parentTokens, parentDir, visited) =>
+                this.findInterfaceInIncludeChain(ifaceName, methodName, parentTokens, parentDir, paramCount, visited, undefined, docPath));
+        if (fromMemberParent) return fromMemberParent.hit;
 
         // 3. StructureDeclarationIndexer (covers libsrc / accessory paths)
         await this.ensureIndexBuilt();

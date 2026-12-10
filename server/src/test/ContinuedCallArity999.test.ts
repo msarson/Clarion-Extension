@@ -14,7 +14,7 @@ import { RenameProvider } from '../providers/RenameProvider';
 import { DefinitionProvider } from '../providers/DefinitionProvider';
 import { HoverProvider } from '../providers/HoverProvider';
 import { ImplementationProvider } from '../providers/ImplementationProvider';
-import { StructureFieldResolver } from '../providers/hover/StructureFieldResolver';
+import { DottedAccessResolver } from '../services/DottedAccessResolver';
 import { ClarionProjectServer } from '../solution/clarionProjectServer';
 import { ClarionSourcerFileServer } from '../solution/clarionSourceFileServer';
 import { SolutionManager } from '../solution/solutionManager';
@@ -190,10 +190,11 @@ suite('A method call continued with a bar picks its overload from the whole call
 });
 
 /**
- * #999 - an interface reference's member hover takes the structure-field path of
- * StructureFieldResolver (the receiver's type read by resolveVariableType), which counts the call's
- * arguments itself. Compiled and run on C10 and C12: two Shut methods in one INTERFACE are
+ * #999 - an interface reference's member hover counts the call's arguments itself, over the whole
+ * continued call. Compiled and run on C10 and C12: two Shut methods in one INTERFACE are
  * overloads, and `I.Shut(|` / `1, 2)` reaches Shut(LONG n, LONG m), as `I.Shut(1, 2)` does.
+ * #1003: the interface, declared in the PROGRAM file, is now found from the MEMBER file, so the
+ * hover is answered by DottedAccessResolver (as Go to Definition is), not the structure-field path.
  */
 const IFACE_FILES: { [rel: string]: string[] } = {
     'app.clw': [
@@ -231,19 +232,19 @@ const IFACE_FILES: { [rel: string]: string[] } = {
 suite('Hover on an interface call continued with a bar (#999)', () => {
     const { hovered } = useSolution(IFACE_FILES);
 
-    test("the split call's card is the one-line call's, through the structure-field path", async () => {
-        const proto = StructureFieldResolver.prototype as unknown as { memberHoverInClass: (...a: unknown[]) => unknown };
-        const original = proto.memberHoverInClass;
+    test("the split call's card is the one-line call's, picked with two arguments", async () => {
+        const proto = DottedAccessResolver.prototype as unknown as { resolve: (...a: unknown[]) => unknown };
+        const original = proto.resolve;
         const counts: unknown[] = [];
-        proto.memberHoverInClass = function (this: unknown, ...a: unknown[]) { counts.push(a[4]); return original.apply(this, a); };
+        proto.resolve = function (this: unknown, ...a: unknown[]) { if (a[1] === 'Shut') counts.push(a[4]); return original.apply(this, a); };
         try {
             const oneLine = await hovered('v.clw', 5, 4);
             const split = await hovered('v.clw', 6, 4);
-            assert.deepStrictEqual(counts, [2, 2], 'each hover reaches memberHoverInClass with two arguments');
+            assert.deepStrictEqual(counts, [2, 2], 'each hover asks for Shut with two arguments');
             assert.ok(/Shut/.test(split), split);
             assert.strictEqual(split, oneLine);
         } finally {
-            proto.memberHoverInClass = original;
+            proto.resolve = original;
         }
     });
 });

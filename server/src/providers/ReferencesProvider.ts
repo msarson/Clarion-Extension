@@ -24,7 +24,7 @@ interface DllProjectLike {
 import { TokenHelper } from '../utils/TokenHelper';
 import { ChainedPropertyResolver, ChainedMemberInfo } from '../utils/ChainedPropertyResolver';
 import { documentLines, LineReader, textBeforeDot as receiverTextBeforeDot } from '../utils/ContinuedReceiver';
-import { classBodyNesting, countCallArgumentsAt, countParametersInDeclaration, isVirtualPrototype, logicalLine, logicalLineOf } from '../utils/ClassMemberScan';
+import { classBodyNesting, countCallArgumentsAt, countParametersInCall, countParametersInDeclaration, isVirtualPrototype, logicalLine, logicalLineOf } from '../utils/ClassMemberScan';
 import { MemberLocatorService } from '../services/MemberLocatorService';
 import { DottedAccessResolver } from '../services/DottedAccessResolver';
 import { resolveEnclosingClassName } from '../utils/EnclosingClassResolver';
@@ -46,7 +46,7 @@ import { CrossFileResolver } from '../utils/CrossFileResolver';
 import { MapProcedureResolver } from '../utils/MapProcedureResolver';
 import { isBuiltinCallAt, mayBeBuiltinUse } from '../utils/BuiltinUse'; // #963
 import { isBareStatementAt, isCallAcrossBreakAt } from '../utils/StatementPosition'; // #983
-import { prototypeArity } from '../utils/BuiltinArity'; // #967
+import { Arity, acceptsArgCount, prototypeArity } from '../utils/BuiltinArity'; // #967
 import { resolveFileInNoSolutionMode } from '../solution/findFileNoSolution';
 import { buildIncDirsToScan } from './incDirsScope';
 import { cooperativeCheckpoint } from '../utils/cooperativeScan';
@@ -598,7 +598,8 @@ export class ReferencesProvider {
         );
         if (enclosingInterface) {
             logger.test(`🔌 [FAR] Route: INTERFACE body (iface=${enclosingInterface.label ?? '?'}) → interface-method path`);
-            return this.provideInterfaceMethodReferences(word, enclosingInterface.label ?? word, document, context.includeDeclaration, token);
+            const overload = this.interfaceOverloadAt(tokens, enclosingInterface, word, document, position.line);
+            return this.provideInterfaceMethodReferences(word, enclosingInterface.label ?? word, document, context.includeDeclaration, token, overload);
         }
 
         // ── Route C: cursor on interface name IN the declaration line itself ──
@@ -783,20 +784,62 @@ export class ReferencesProvider {
     // ─── Member access (SELF.Order, mgr.Order) ───────────────────────────────
 
     /**
+     * #1003 — the overload the cursor is on, when it is on the prototype of a method the INTERFACE
+     * declares more than once: its signature (read whole) and the argument counts it takes.
+     * Undefined for a method declared once, or a cursor elsewhere in the body.
+     */
+    private interfaceOverloadAt(
+        tokens: Token[],
+        iface: Token,
+        methodName: string,
+        document: TextDocument,
+        line: number
+    ): { signature: string; arity: Arity } | undefined {
+        const methodLower = methodName.toLowerCase();
+        const prototypes = tokens.filter(t =>
+            t.subType === TokenType.InterfaceMethod &&
+            t.line > iface.line && t.line < (iface.finishesAt ?? -1) &&
+            t.label?.toLowerCase() === methodLower);
+        if (prototypes.length < 2 || !prototypes.some(t => t.line === line)) return undefined;
+        const signature = logicalLineOf(document, line).trim();
+        return { signature, arity: prototypeArity(signature) };
+    }
+
+    /**
      * Handle Find All References for a method declared inside an INTERFACE body.
      * Finds: the declaration, 3-part implementations (Class.IFace.Method), VIRTUAL declarations
      * in implementing classes, and call sites across all project files.
+     * #1003: from one of several overloads (`overload`), only that overload's declarations,
+     * implementations and the calls whose argument count it takes.
      */
     private async provideInterfaceMethodReferences(
         methodName: string,
         ifaceName: string,
         document: TextDocument,
         includeDeclaration: boolean,
-        token?: CancellationToken
+        token?: CancellationToken,
+        overload?: { signature: string; arity: Arity }
     ): Promise<Location[] | null> {
         const methodLower = methodName.toLowerCase();
         const ifaceLower = ifaceName.toLowerCase();
         const locations: Location[] = [];
+        // #1003: a file's lines, read once, for the overload checks below.
+        const linesByUri = new Map<string, string[]>();
+        const linesOf = (uri: string): string[] => {
+            let lines = linesByUri.get(uri);
+            if (!lines) {
+                lines = (uri === document.uri ? document.getText() : (this.getFileContent(uri) ?? '')).split(/\r?\n/);
+                linesByUri.set(uri, lines);
+            }
+            return lines;
+        };
+        /** A declaration or implementation header of the overload asked about (any, for no overload). */
+        const isTheOverload = (uri: string, line: number): boolean =>
+            !overload || this.overloadResolver.signaturesMatch(overload.signature, logicalLine(linesOf(uri), line).trim());
+        /** A call the overload asked about takes, by its argument count (any, for no overload). */
+        const callsTheOverload = (loc: Location): boolean =>
+            !overload || acceptsArgCount(overload.arity,
+                countParametersInCall(logicalLine(linesOf(loc.uri), loc.range.start.line), methodName));
 
         // Collect all files to search: project files + current file
         const filesToSearch: string[] = [document.uri];
@@ -964,7 +1007,7 @@ export class ReferencesProvider {
                     // #939 — a method of the same name in another interface is another method.
                     const owner = token.parent?.label?.toLowerCase();
                     if (owner !== undefined && !owners.has(owner)) continue;
-                    if (includeDeclaration) {
+                    if (includeDeclaration && isTheOverload(fileUri, token.line)) {
                         // Find the preceding Variable/Label token on this line for exact position
                         const labelTok = fileTokens.find(t2 => t2.line === token.line && t2.value.toLowerCase() === methodLower);
                         const col = labelTok ? labelTok.start : token.start;
@@ -977,6 +1020,7 @@ export class ReferencesProvider {
                 if (token.subType === TokenType.MethodImplementation) {
                     const parts = labelLower.split('.');
                     if (parts.length === 3 && parts[1] === ifaceLower && parts[2] === methodLower) {
+                        if (!isTheOverload(fileUri, token.line)) continue;
                         // Point at the method-name segment, not the PROCEDURE keyword
                         const dotPos = (token.label ?? '').lastIndexOf('.');
                         const methodCol = dotPos >= 0 ? dotPos + 1 : token.start;
@@ -991,7 +1035,7 @@ export class ReferencesProvider {
                 if (token.subType === TokenType.MethodDeclaration && labelLower === methodLower) {
                     const implementors = implementingClassesByFile.get(fileUri) ?? new Set<string>();
                     const parentClass = (token.parent?.label ?? '').toLowerCase();
-                    if (implementors.has(parentClass)) {
+                    if (implementors.has(parentClass) && isTheOverload(fileUri, token.line)) {
                         const labelTok = fileTokens.find(t2 => t2.line === token.line && t2.value.toLowerCase() === methodLower);
                         const col = labelTok ? labelTok.start : token.start;
                         locations.push(Location.create(fileUri, Range.create(token.line, col, token.line, col + methodName.length)));
@@ -1020,12 +1064,12 @@ export class ReferencesProvider {
                 byName.push(...this.findMemberReferencesInFile(fileUri, methodName, undefined, undefined, varName, undefined, false));
             }
             if (!ReferencesProvider.lineHoldsNameAndMember(ft, referenceNames, methodLower)) {
-                locations.push(...byName);
+                locations.push(...byName.filter(callsTheOverload));
                 continue;
             }
             const calls = await this.interfaceCallsInFile(fileUri, document, methodName, referenceNames, owners, byName, token);
             if (calls === null) return null;
-            locations.push(...calls);
+            locations.push(...calls.filter(callsTheOverload));
         }
 
         // Deduplicate by uri+line+column — canonicalize the uri so mixed encodings
