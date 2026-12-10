@@ -373,6 +373,17 @@ export class ReferencesProvider {
 
         let word = document.getText(wordRange);
         if (!word || word.length === 0) return null;
+        // #951: with white space before the dot (`SELF .Total`) the word arrives as `.Total`, its
+        // receiver unread. The member alone is the word; the receiver is read below, as on a
+        // continuation line. Only with a name before the space on this line: a line that opens
+        // with the dot and continues nothing has no receiver (#940).
+        let memberStart = wordRange.start.character;
+        const lineBeforeWord = document.getText({ start: { line: position.line, character: 0 }, end: wordRange.start });
+        if (word.startsWith('.') && /[A-Za-z0-9_][ \t]+$/.test(lineBeforeWord)) {
+            word = word.substring(1);
+            memberStart++;
+            if (!word) return null;
+        }
 
         // Don't search references for words inside comments or after line-continuation markers
         const tokens = this.tokenCache.getTokens(document);
@@ -399,14 +410,15 @@ export class ReferencesProvider {
         // Detect this by checking whether the character immediately before the word
         // is a dot, then walk back to find the SELF/PARENT anchor and reconstruct
         // the full chain (e.g. "Sort.Thumb" → "SELF.Sort.Thumb").
-        if (wordRange.start.character > 0) {
+        if (memberStart > 0) {
             const charBefore = document.getText({
-                start: { line: position.line, character: wordRange.start.character - 1 },
-                end: { line: position.line, character: wordRange.start.character }
+                start: { line: position.line, character: memberStart - 1 },
+                end: { line: position.line, character: memberStart }
             });
             if (charBefore === '.') {
                 // #940: for a member that opens a continuation line, what the line above ends with.
-                const textBeforeDot = receiverTextBeforeDot(documentLines(document), position.line, wordRange.start.character - 1);
+                // #951: white space may stand before the dot (`SELF .Total`), and is no part of the receiver.
+                const textBeforeDot = receiverTextBeforeDot(documentLines(document), position.line, memberStart - 1).trimEnd();
                 // Match SELF/PARENT anchor with optional intermediate segments
                 const anchorMatch = textBeforeDot.match(/\b(SELF|PARENT)(?:\.[A-Za-z0-9_:]+)*$/i);
                 if (anchorMatch) {
@@ -3163,7 +3175,7 @@ export class ReferencesProvider {
      *   1. StructureField  "SELF.Order"       — penultimate is SELF/PARENT, filtered by enclosing method class
      *   2. StructureField  "SELF.Sort.Thumb"  — 3+ segments; filtered by chainPrefix when known
      *   3. StructureField  "Order.Something"  — first segment matches (chain continuation token)
-     *   4. Variable        "Order"            — terminal access preceded by Delimiter '.' or StructureField
+     *   4. Variable        "Order"            — terminal access preceded by a StructureField
      *   4b. Variable / Function "Order"       — after StructurePrefix "Glo:Obj" (`Glo:Obj.Order`, no '.' token)
      *   5. Label (col 0)   "Order"            — declaration inside a CLASS body of the right class
      *
@@ -3397,6 +3409,17 @@ export class ReferencesProvider {
         };
 
         /**
+         * #951 - `member` follows `prev` across the dot the tokenizer drops: right after it, or
+         * with white space before the dot (`SELF.In .Apply()`), which the line's text settles.
+         */
+        const joinedByDot = (prev: Token, member: Token): boolean => {
+            const end = prev.start + prev.value.length;
+            if (prev.line !== member.line || member.start <= end) return false;
+            if (member.start === end + 1) return true;
+            return /^[ \t]+\.$/.test(lineTextOf(member.line).substring(end, member.start));
+        };
+
+        /**
          * #940 — what a member written at the start of a continuation line hangs off
          * (`SELF |` / `.Total`): the chain that ends the line above, read from its tokens. The
          * tokenizer marks such a member (afterContinuedDot), since no token stands for its dot.
@@ -3463,7 +3486,9 @@ export class ReferencesProvider {
             }
 
             if (token.type === TokenType.StructureField) {
-                const parts = token.value.split('.');
+                // #951: white space may stand before the dot (`SELF .Total`); the segments are read without it.
+                const dotted = token.value.replace(/[ \t]+\./g, '.');
+                const parts = dotted.split('.');
                 const lastSeg = parts[parts.length - 1].toLowerCase();
 
                 if (lastSeg === memberLower) {
@@ -3490,13 +3515,13 @@ export class ReferencesProvider {
                                (parts[0].toLowerCase() === 'self' || parts[0].toLowerCase() === 'parent') &&
                                penultimate !== memberLower) {
                         // 3+ segment all-in-one: SELF.X.Member (e.g. SELF.Sort.Thumb tokenized as one token)
-                        const prefixOfToken = token.value.substring(0, token.value.lastIndexOf('.')).toLowerCase();
+                        const prefixOfToken = dotted.substring(0, dotted.lastIndexOf('.')).toLowerCase();
                         if (chainReceiverMayMatch(prefixOfToken)) {
                             if (isCompatibleCallSite(i)) {
                                 addChainHit(Location.create(fileUri,
                                     Range.create(token.line, token.start + token.value.lastIndexOf('.') + 1,
                                                  token.line, token.start + token.value.length)),
-                                    token.value.substring(0, token.value.lastIndexOf('.')));
+                                    dotted.substring(0, dotted.lastIndexOf('.')));
                             }
                         }
 
@@ -3573,8 +3598,7 @@ export class ReferencesProvider {
                         // `Sub.Deep`): the member hangs off that chain, which may be an inline
                         // GROUP's field rather than the class's, so its receiver is checked.
                         const prev = i > 0 ? tokens[i - 1] : null;
-                        if (prev && prev.type === TokenType.StructureField && prev.line === token.line &&
-                            prev.start + prev.value.length + 1 === token.start) {
+                        if (prev && prev.type === TokenType.StructureField && joinedByDot(prev, token)) {
                             addChainHit(location, prev.value);
                         } else {
                             locations.push(location);
@@ -3593,8 +3617,7 @@ export class ReferencesProvider {
             if ((token.type === TokenType.Variable || token.type === TokenType.Function) &&
                 token.value.toLowerCase() === memberLower) {
                 const prev = i > 0 ? tokens[i - 1] : null;
-                if (prev && prev.type === TokenType.StructurePrefix && prev.line === token.line &&
-                    prev.start + prev.value.length + 1 === token.start &&
+                if (prev && prev.type === TokenType.StructurePrefix && joinedByDot(prev, token) &&
                     lineTextOf(token.line).charAt(token.start - 1) === '.') {
                     const receiver = resolvePrefixedName(tokens, i - 1).name;
                     if (isTargetVariableReceiver(receiver.toLowerCase(), token.line) &&
@@ -3617,8 +3640,7 @@ export class ReferencesProvider {
             if ((token.type === TokenType.Variable || token.type === TokenType.Function) &&
                 token.value.toLowerCase() === memberLower && classLower && pendingChains) {
                 const prev = i > 0 ? tokens[i - 1] : null;
-                if (prev && prev.type === TokenType.StructureField && prev.line === token.line &&
-                    prev.start + prev.value.length + 1 === token.start &&
+                if (prev && prev.type === TokenType.StructureField && joinedByDot(prev, token) &&
                     !/^(self|parent)\./i.test(prev.value)) {
                     if (isCompatibleCallSite(i)) {
                         pendingChains.push({
@@ -3662,7 +3684,7 @@ export class ReferencesProvider {
                         }
                     }
                     if (token.type === TokenType.Function && typeChecksChains &&
-                        prev.start + prev.value.length + 1 === token.start &&
+                        joinedByDot(prev, token) &&
                         /^(self|parent)\./i.test(prev.value) &&
                         !prev.value.toLowerCase().endsWith('.' + memberLower)) {
                         if (isCompatibleCallSite(i)) {
@@ -3678,54 +3700,12 @@ export class ReferencesProvider {
             if (token.type === TokenType.Variable && token.value.toLowerCase() === memberLower) {
                 const prev = tokens[i - 1];
                 if (prev && prev.line === token.line) {
-                    if (prev.type === TokenType.Delimiter && prev.value === '.') {
-                        // Check for typed variable access first: INIMgr.Init
-                        // where the token before the dot is the variable name matching chainPrefixLower.
-                        if (chainPrefixLower && i >= 2) {
-                            const beforeDotToken = tokens[i - 2];
-                            if (beforeDotToken && beforeDotToken.line === token.line &&
-                                beforeDotToken.value.toLowerCase() === chainPrefixLower) {
-                                if (isCompatibleCallSite(i)) {
-                                    locations.push(Location.create(fileUri,
-                                        Range.create(token.line, token.start, token.line, token.start + token.value.length)));
-                                }
-                            } else if (isInTargetClass(token.line, i >= 2 && /^parent$/i.test(tokens[i - 2].value))) {
-                                const preDot = i >= 2 ? tokens[i - 2] : undefined;
-                                if (preDot && /^parent$/i.test(preDot.value) && classLower) {
-                                    // PARENT.Member: only include from subclass methods, not from
-                                    // the declaring class itself (that would be a grandparent call).
-                                    const scope = methodScopes.find(s => token.line >= s.startLine && token.line <= s.endLine);
-                                    if (!scope || scope.classLower !== classLower) {
-                                        if (isCompatibleCallSite(i)) {
-                                            locations.push(Location.create(fileUri,
-                                                Range.create(token.line, token.start, token.line, token.start + token.value.length)));
-                                        }
-                                    }
-                                } else if (isCompatibleCallSite(i)) {
-                                    locations.push(Location.create(fileUri,
-                                        Range.create(token.line, token.start, token.line, token.start + token.value.length)));
-                                }
-                            }
-                        } else if (isInTargetClass(token.line, i >= 2 && /^parent$/i.test(tokens[i - 2].value))) {
-                            // Explicit dot: e.g. var.Thumb where var is resolved to the right class
-                            const preDot = i >= 2 ? tokens[i - 2] : undefined;
-                            if (preDot && /^parent$/i.test(preDot.value) && classLower) {
-                                const scope = methodScopes.find(s => token.line >= s.startLine && token.line <= s.endLine);
-                                if (!scope || scope.classLower !== classLower) {
-                                    if (isCompatibleCallSite(i)) {
-                                        locations.push(Location.create(fileUri,
-                                            Range.create(token.line, token.start, token.line, token.start + token.value.length)));
-                                    }
-                                }
-                            } else if (isCompatibleCallSite(i)) {
-                                locations.push(Location.create(fileUri,
-                                    Range.create(token.line, token.start, token.line, token.start + token.value.length)));
-                            }
-                        }
-                    } else if (prev.type === TokenType.StructureField &&
-                               prev.line === token.line &&
-                               /^(self|parent)\b/i.test(prev.value) &&
-                               !prev.value.toLowerCase().endsWith('.' + memberLower)) {
+                    // #951: no token is a lone dot (the Delimiter pattern has none, and the tokenizer
+                    // drops the dot of a member access), so a member reaches here only as the Variable
+                    // after a StructureField chain; `Var.Member` is a StructureField of its own.
+                    if (prev.type === TokenType.StructureField &&
+                        /^(self|parent)\b/i.test(prev.value) &&
+                        !prev.value.toLowerCase().endsWith('.' + memberLower)) {
                         // Implicit dot: StructureField "SELF.Sort" immediately before Variable "Thumb"
                         // (tokenizer splits SELF.Sort.Thumb into StructureField + Variable).
                         // If we know the exact chain prefix, verify the StructureField value matches it.
