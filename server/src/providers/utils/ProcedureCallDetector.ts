@@ -42,6 +42,13 @@ export class ProcedureCallDetector {
         const afterWord = line.substring(wordRange.end.character).trimStart();
         const beforeWord = line.substring(0, wordRange.start.character);
 
+        // #976: a member (`Obj.Open(1)`, `SELF.Open(1)`, a continued `.Open(1)`) is never a
+        // procedure, whatever MAP procedure shares its name. Only a dot directly against the
+        // word is a member's: `IF x THEN y. Open(1)` ends the IF and then calls Open.
+        if (beforeWord.endsWith('.')) {
+            return { isProcedure: false, isStartCall: false, isArgumentReference: false };
+        }
+
         // Check for direct procedure call: word followed by (
         const hasParenthesesAfter = afterWord.startsWith('(');
 
