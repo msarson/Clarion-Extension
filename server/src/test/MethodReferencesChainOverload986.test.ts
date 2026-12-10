@@ -116,10 +116,8 @@ function useSolution(files: { [rel: string]: string[] }) {
  * whose Open overrides Base.Open) is kept as the declaration route keeps it, and a reference to an
  * unrelated class with its own Open (`SELF.Str`) stays out from every start point.
  *
- * The class family: References of Base.Open list Kid.Open's implementation header but not Kid's
- * `Open ... DERIVED` declaration. The scan matches an implementation header against the whole
- * family (the declaring class and its subclasses) and a class-body declaration against the
- * declaring class only. That predates #986; these lists pin it as the declaration route has it.
+ * The class family: References of Base.Open, which is VIRTUAL, list Kid.Open's implementation
+ * header and its `Open ... DERIVED` declaration, the override (#992).
  */
 suite('References: method calls through a chain (#986)', () => {
     const fx = useSolution({
@@ -175,10 +173,10 @@ suite('References: method calls through a chain (#986)', () => {
         ],
     });
 
-    // The declaration, the implementation, the family's override (Kid.Open's implementation, which
-    // the declaration route lists today), and the calls through a reference to Base or to the
-    // derived Kid. Stranger's Open is another method.
-    const BASE_OPEN = ['base.clw:3', 'base.clw:5', 'base.inc:1', 'outer.clw:5', 'outer.clw:6', 'outer.clw:7'];
+    // The declaration, the implementation, the family's override (Kid.Open's declaration and
+    // implementation, #992), and the calls through a reference to Base or to the derived Kid.
+    // Stranger's Open is another method.
+    const BASE_OPEN = ['base.clw:3', 'base.clw:5', 'base.inc:1', 'base.inc:4', 'outer.clw:5', 'outer.clw:6', 'outer.clw:7'];
 
     test('from the declaration, the chain calls in another module are listed', async () => {
         assert.deepStrictEqual(await fx.refs('base.inc', 1, 0), BASE_OPEN);
@@ -291,7 +289,7 @@ suite('References: which chain receivers are kept (#986)', () => {
         ],
     });
 
-    const BASE_OPEN = ['base.clw:3', 'base.clw:5', 'base.inc:1', 'holder.clw:10', 'holder.clw:11', 'holder.clw:14'];
+    const BASE_OPEN = ['base.clw:3', 'base.clw:5', 'base.inc:1', 'base.inc:4', 'holder.clw:10', 'holder.clw:11', 'holder.clw:14'];
 
     test('from the declaration: the long chain, the unresolved receiver and the module\'s own family field', async () => {
         assert.deepStrictEqual(await fx.refs('base.inc', 1, 0), BASE_OPEN);

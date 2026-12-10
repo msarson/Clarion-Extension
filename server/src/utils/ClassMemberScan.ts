@@ -453,3 +453,12 @@ export function getDeclarationLineText(fileUri: string, line: number): string | 
         return null;
     }
 }
+
+/**
+ * #992 — true when a method prototype carries VIRTUAL or DERIVED. A same-signature method of a
+ * derived class then overrides it, and must itself be VIRTUAL or DERIVED (the compiler refuses
+ * the class otherwise). The trailing `!` comment is not read.
+ */
+export function isVirtualPrototype(line: string): boolean {
+    return /,\s*(VIRTUAL|DERIVED)\b/i.test(line.replace(/!.*$/, ''));
+}

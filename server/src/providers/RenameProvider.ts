@@ -12,6 +12,12 @@ import { TokenHelper } from '../utils/TokenHelper';
 import { ReferencesProvider } from './ReferencesProvider';
 import { MemberLocatorService } from '../services/MemberLocatorService';
 import { DefinitionProvider } from './DefinitionProvider';
+import { DottedAccessResolver } from '../services/DottedAccessResolver';
+import { MethodOverloadResolver } from '../utils/MethodOverloadResolver';
+import { countParametersInCall, countParametersInDeclaration, getDeclarationLineText, isVirtualPrototype } from '../utils/ClassMemberScan';
+import { toCanonicalUri } from '../utils/UriUtils';
+import { ChainedPropertyResolver } from '../utils/ChainedPropertyResolver';
+import { documentLines, textBeforeDot as receiverTextBeforeDot } from '../utils/ContinuedReceiver';
 import LoggerManager from '../logger';
 import { projectOf, isGeneratedIn } from '../utils/GeneratedFile';
 import { readSourceText } from '../utils/SourceText'; // #879
@@ -42,6 +48,7 @@ export class RenameProvider {
     private referencesProvider: ReferencesProvider;
     private memberLocator: MemberLocatorService; // #547
     private definitionProvider: DefinitionProvider; // #553
+    private overloadResolver = new MethodOverloadResolver(); // #992
 
     /**
      * #527 — what the last rename left alone: occurrences in generated files outside
@@ -97,6 +104,12 @@ export class RenameProvider {
         const derivedReason = this.derivedFieldEquateRefusal(document, position);
         if (derivedReason) {
             throw new ResponseError(ErrorCodes.InvalidRequest, derivedReason);
+        }
+
+        // #992 - an override of a virtual method is renamed from the method at the top.
+        const overrideReason = await this.overrideRefusal(document, position, word);
+        if (overrideReason) {
+            throw new ResponseError(ErrorCodes.InvalidRequest, overrideReason);
         }
 
         // #547 — a dotted `Receiver.Method` resolves through the receiver's class first
@@ -198,6 +211,12 @@ export class RenameProvider {
         const derivedReason = this.derivedFieldEquateRefusal(document, position);
         if (derivedReason) {
             throw new ResponseError(ErrorCodes.InvalidRequest, derivedReason);
+        }
+
+        // #992 - as in prepareRename, in case the client skipped it.
+        const overrideReason = await this.overrideRefusal(document, position, oldName);
+        if (overrideReason) {
+            throw new ResponseError(ErrorCodes.InvalidRequest, overrideReason);
         }
 
         // Gather all reference locations (include declaration so it gets renamed too).
@@ -333,6 +352,108 @@ export class RenameProvider {
         } catch {
             return null;
         }
+    }
+
+    /**
+     * #992 — a method that overrides a virtual one is renamed from the method at the top of the
+     * chain. A rename of one level would leave the levels above it under the old name, and an
+     * override must match a VIRTUAL of its parent or the class does not compile. Null when the
+     * cursor is not on a method, the method is not VIRTUAL or DERIVED, or no ancestor declares
+     * the same signature as virtual. A same-name method over one that is not virtual hides it
+     * (#994): not an override, not refused.
+     */
+    private async overrideRefusal(
+        document: TextDocument,
+        position: { line: number; character: number },
+        word: string
+    ): Promise<string | null> {
+        const member = word.slice(word.lastIndexOf('.') + 1);
+        if (!/^[A-Za-z_][\w:]*$/.test(member)) return null;
+        const own = await this.methodAt(document, position, word, member);        if (!own || !isVirtualPrototype(own.signature)) return null;
+
+        const arity = countParametersInDeclaration(own.signature);
+        const seen = new Set<string>([own.className.toLowerCase()]);
+        let current = own.className;
+        let root: string | null = null;
+        for (;;) {
+            const parent = await this.memberLocator.resolveParentName(current, document).catch(() => null);
+            if (!parent || seen.has(parent.toLowerCase())) break;
+            // The nearest ancestor that declares the member (findMemberInClass walks up).
+            const info = await this.memberLocator.findMemberInClass(parent, member, document, arity).catch(() => null);            if (!info?.className || seen.has(info.className.toLowerCase())) break;
+            const signature = this.lineOf(info.file, info.line, document);
+            if (!signature || !isVirtualPrototype(signature) ||
+                !this.overloadResolver.signaturesMatch(own.signature, signature)) break;
+            root = info.className;
+            current = info.className;
+            seen.add(current.toLowerCase());
+        }
+        return root ? `${member} overrides ${root}.${member}: rename ${root}.${member} to rename every override` : null;
+    }
+
+    /**
+     * #992 — the method under the cursor: its class and its prototype line. Read from the cursor's
+     * own line (a prototype in a class body, an implementation header) or from the dotted access
+     * the way hover names it; not from Go to Definition, which takes an override's implementation
+     * header to the base's prototype (#993).
+     */
+    private async methodAt(
+        document: TextDocument,
+        position: { line: number; character: number },
+        word: string,
+        member: string
+    ): Promise<{ className: string; signature: string } | null> {
+        const tokens = this.tokenCache.getTokens(document);
+        const memberLower = member.toLowerCase();
+        const cursorLine = document.getText().split(/\r?\n/)[position.line] ?? '';
+        const onLine = tokens.filter(t => t.line === position.line);
+
+        // `Class.Method PROCEDURE(...)`: the class it names declares the prototype.
+        const impl = onLine.find(t => t.subType === TokenType.MethodImplementation && t.label);
+        const implParts = impl?.label?.split('.') ?? [];
+        if (implParts.length === 2 && implParts[1].toLowerCase() === memberLower) {
+            const info = await this.memberLocator.findMemberInClass(
+                implParts[0], member, document, countParametersInDeclaration(cursorLine), position.line).catch(() => null);
+            if (!info || info.className.toLowerCase() !== implParts[0].toLowerCase()) return null;
+            const signature = this.lineOf(info.file, info.line, document);
+            return signature ? { className: info.className, signature } : null;
+        }
+
+        // A prototype in a class body: the innermost CLASS around the line.
+        const label = onLine.find(t => t.type === TokenType.Label && t.start === 0 && t.value.toLowerCase() === memberLower);
+        if (label) {
+            const owner = tokens.filter(t =>
+                t.type === TokenType.Structure && t.line < label.line &&
+                t.finishesAt !== undefined && t.finishesAt >= label.line).pop();
+            return owner?.subType === TokenType.Class && owner.label ? { className: owner.label, signature: cursorLine } : null;
+        }
+
+        // A dotted access: `SELF.Open(...)`, `SELF.Ref.Open(...)`, `obj.Open`.
+        // The word stops at the first segment the word finder takes (`KidRef.Open` of
+        // `SELF.KidRef.Open`); the receiver is the whole chain before the member's dot, read as
+        // References reads it (#940: from the line above for a continued statement).
+        const wordStart = cursorLine.lastIndexOf(word, position.character);
+        const memberStart = wordStart >= 0 ? wordStart + word.length - member.length : -1;
+        if (memberStart <= 0 || cursorLine[memberStart - 1] !== '.') return null;
+        const receiver = ChainedPropertyResolver.extractChain(
+            receiverTextBeforeDot(documentLines(document), position.line, memberStart - 1));
+        if (!/^[A-Za-z_][\w:]*(?:\.[A-Za-z_][\w:]*)*$/.test(receiver)) return null;
+        const escaped = member.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        const argCount = new RegExp(`\\b${escaped}\\s*\\(`, 'i').test(cursorLine) ? countParametersInCall(cursorLine, member) : undefined;
+        const access = await new DottedAccessResolver(this.memberLocator)
+            .resolve(receiver, member, document, position.line, argCount).catch(() => null);
+        if (!access || access.structureField) return null;
+        const signature = this.lineOf(access.member.file, access.member.line, document);
+        return signature ? { className: access.member.className, signature } : null;
+    }
+
+    /** A line of a file: the open document's text, a cached buffer, else the file on disk. */
+    private lineOf(file: string, line: number, document: TextDocument): string | null {
+        const uri = /^file:/i.test(file) ? file : 'file:///' + file.replace(/\\/g, '/');
+        const text = toCanonicalUri(uri).toLowerCase() === toCanonicalUri(document.uri).toLowerCase()
+            ? document.getText()
+            : this.tokenCache.getDocumentTextByUriCaseInsensitive(uri);
+        if (text) return text.split(/\r?\n/)[line] ?? null;
+        return getDeclarationLineText(file, line);
     }
 
     /** #528 — the reference set gathered by the last pre-flight, reused by provideRename. */

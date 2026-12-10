@@ -24,7 +24,7 @@ interface DllProjectLike {
 import { TokenHelper } from '../utils/TokenHelper';
 import { ChainedPropertyResolver, ChainedMemberInfo } from '../utils/ChainedPropertyResolver';
 import { documentLines, LineReader, textBeforeDot as receiverTextBeforeDot } from '../utils/ContinuedReceiver';
-import { countParametersInCall, countParametersInDeclaration, getDeclarationLineText } from '../utils/ClassMemberScan';
+import { countParametersInCall, countParametersInDeclaration, getDeclarationLineText, isVirtualPrototype } from '../utils/ClassMemberScan';
 import { MemberLocatorService } from '../services/MemberLocatorService';
 import { DottedAccessResolver } from '../services/DottedAccessResolver';
 import { resolveEnclosingClassName } from '../utils/EnclosingClassResolver';
@@ -134,6 +134,9 @@ type OverloadFilter = {
      *  file (the full overload set), so call sites can be classified against
      *  them. Populated only when there is more than one overload. */
     candidates?: Array<{ signature: string; declarationLine: number }>;
+    /** #992 — the anchor's prototype is VIRTUAL or DERIVED: a subclass's same-signature
+     *  prototype overrides it, and is one of its references. */
+    anchorVirtual?: boolean;
 };
 
 /**
@@ -1453,7 +1456,8 @@ export class ReferencesProvider {
                     maxArgs,
                     declarationLine: filterDeclLine,
                     declarationFileNorm: filterDeclFile.toLowerCase(),
-                    declSignature: declLineText.trim()
+                    declSignature: declLineText.trim(),
+                    anchorVirtual: isVirtualPrototype(declLineText)
                 };
                 logger.info(`🎯 Overload filter: args ${minArgs}–${maxArgs}, sig="${overloadFilter.declSignature}" (decl at line ${filterDeclLine})`);
             }
@@ -1477,7 +1481,8 @@ export class ReferencesProvider {
                 maxArgs,
                 declarationLine: matched.declarationLine,
                 declarationFileNorm: overloadFilter.declarationFileNorm,
-                declSignature: matched.signature
+                declSignature: matched.signature,
+                anchorVirtual: isVirtualPrototype(matched.signature)
             };
         };
 
@@ -3435,8 +3440,14 @@ export class ReferencesProvider {
                     t.finishesAt >= token.line
                 );
                 if (enclosingStruct && enclosingStruct.subType === TokenType.Class) {
-                    // When className is known, verify the label of the CLASS matches
-                    if (!classLower || (enclosingStruct.label ?? '').toLowerCase() === classLower) {
+                    // When className is known, verify the label of the CLASS matches.
+                    // #992: an override of a VIRTUAL anchor is a reference too, at every level of
+                    // the family below it (valid code makes a same-signature prototype there VIRTUAL
+                    // or DERIVED). Only by signature: the line/file fallback names the anchor alone.
+                    const enclosingLower = (enclosingStruct.label ?? '').toLowerCase();
+                    const isOverride = !!overloadFilter?.anchorVirtual && !!overloadFilter.declSignature &&
+                        !!classFamily?.has(enclosingLower);
+                    if (!classLower || enclosingLower === classLower || isOverride) {
                         // Type-aware overload distinction (fe254d6f Phase A B-extension):
                         // when the cursor's decl signature is known, only include this
                         // candidate decl when its signature matches via signaturesMatch.
