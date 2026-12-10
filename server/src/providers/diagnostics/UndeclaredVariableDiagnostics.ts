@@ -6,7 +6,7 @@ import { KeywordService } from '../../utils/KeywordService';
 import { BuiltinFunctionService } from '../../utils/BuiltinFunctionService';
 import { isBuiltinCallOrStatementAt } from '../../utils/BuiltinUse'; // #967, #974
 import { documentLines, LineReader } from '../../utils/ContinuedReceiver';
-import { continuesLineAbove } from '../../utils/StatementPosition'; // #984
+import { continuesLineAbove, isBareStatementAt } from '../../utils/StatementPosition'; // #984
 import { CompilerFlagService } from '../../utils/CompilerFlagService'; // #420
 import { SymbolFinderService, resetSymbolFinderPerfStats, readSymbolFinderPerfStats } from '../../services/SymbolFinderService';
 import { StructureDeclarationIndexer } from '../../utils/StructureDeclarationIndexer';
@@ -248,6 +248,8 @@ async function augmentDeclaredViaSymbolFinder(
         if (t.type !== TokenType.Variable && t.type !== TokenType.StructureField && t.type !== TokenType.Property &&
             t.type !== TokenType.Class) continue; // #984: `Amount2.` (detectCheckableName decides)
         if (!ctx.isInsideCode(t.line)) continue;
+        // A bare call closed by its period (`IF X THEN Tidy.`) is no value: nothing to look up.
+        if (t.type === TokenType.Class && isBareStatementAt(documentLines(document), t.line, t.start, t.start + t.value.length)) continue;
         const candidate = detectCheckableName(t, document);
         if (!candidate) continue;
         const upper = candidate.name.toUpperCase();
@@ -428,7 +430,8 @@ function collectUndeclaredDiagnostics(ctx: ScopeContext, document: TextDocument)
  * #984 - the statements of the code lines, each as its tokens in order. A line splits at `;`,
  * THEN and ELSE (`IF X THEN B = 1 ELSE B = 2.` is the condition and two statements), and a
  * line that continues the one above (`B = |` then `Amount2`) joins the statement that line
- * ends with. The `|` itself and comments are left out.
+ * ends with. The `|` itself and comments are left out. The split points are where
+ * utils/StatementPosition starts a statement (#983): change one, change the other.
  */
 function codeStatements(tokensByLine: Map<number, Token[]>, isInsideCode: (line: number) => boolean, lineOf: LineReader): Token[][] {
     const statements: Token[][] = [];

@@ -4284,7 +4284,8 @@ export class ReferencesProvider {
      * statement (nothing, `;`, THEN, ELSE or a column-0 label before it on its line; nothing,
      * `;`, `.`, ELSE or a `|` continuation after it, `&|` not: #983). A superset of
      * usedAsProcedure, which decides from the text; a hit whose token is not found answers
-     * true, so the text decides.
+     * true, so the text decides. Its starts and ends are utils/StatementPosition's, read loosely
+     * from tokens: it must stay a superset of them.
      */
     private static mayBeUsedAsProcedure(tokens: Token[], loc: Location): boolean {
         const line = loc.range.start.line;

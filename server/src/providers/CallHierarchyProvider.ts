@@ -59,6 +59,9 @@ function isCallable(t: Token): boolean {
  *
  * The tokenizer gives `Obj.Open` as one StructureField token, and the tail of a chain or a
  * continued member as a Function or Variable token right after a dot the tokens leave out.
+ *
+ * Its statement start and end are those of utils/StatementPosition (#983), read from tokens
+ * over a chain: change one, change the other.
  */
 function memberCallAt(tokens: Token[], i: number, lineOf: (n: number) => string): { name: string; start: number } | null {
     const t = tokens[i];
