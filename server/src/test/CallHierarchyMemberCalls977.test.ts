@@ -383,6 +383,35 @@ suite('Call hierarchy: statement shapes and cost (#977/#981 review)', () => {
     });
 });
 
+suite('Call hierarchy: a built-in call after a `.` terminator (#967 rule, #977 review)', () => {
+    // `CLIP(s)` beside a program procedure `Clip(STRING,LONG)` is the built-in by its argument
+    // count (#967), after an IF's `.` terminator on the same line as anywhere else.
+    const LINES = [
+        '  PROGRAM',                              // 0
+        '  MAP',                                  // 1
+        'Clip        PROCEDURE(STRING s, LONG n)', // 2
+        '  END',                                  // 3
+        's           STRING(20)',                 // 4
+        'x           LONG',                       // 5
+        '  CODE',                                 // 6
+        '  IF x THEN x = 1. Clip(s)',             // 7  the built-in
+        '  Clip(s, 2)',                           // 8  the procedure
+        'Clip        PROCEDURE(STRING s, LONG n)', // 9
+        '  CODE',                                 // 10
+    ];
+
+    test('outgoing lists Clip(s, 2) under the procedure and not Clip(s) after the terminator', async () => {
+        setServerInitialized(true);
+        TokenCache.getInstance().clearAllTokens();
+        const doc = TextDocument.create('file:///c:/callhier967dot/main.clw', 'clarion', 1, LINES.join('\r\n'));
+        TokenCache.getInstance().getTokens(doc);
+        const provider = new CallHierarchyProvider();
+        const items = await provider.prepare(doc, { line: 6, character: 1 });
+        assert.ok(items?.length, 'the PROGRAM item');
+        assert.deepStrictEqual(shape(await provider.outgoingCalls(items![0])), ['Clip@9: 8:2']);
+    });
+});
+
 suite('Call hierarchy: a member call whose class is in another file (#977)', () => {
     // The class is declared in an include and implemented in its MODULE; the caller's MAP
     // prototypes a procedure Open implemented in another module. Only the caller is open.
