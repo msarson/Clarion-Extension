@@ -252,14 +252,14 @@ const REV = [
     '  CODE',                                 // 15
     '  Obj.Reset  ! tidy',                    // 16  a bare member call with a comment
     '  Tidy  ! bare procedure call',          // 17  a bare procedure call with a comment
-    '  IF x THEN Obj.Reset. ELSE Obj.Open(1).', // 18
+    '  IF x THEN Obj.Reset ELSE Obj.Open(1).', // 18  no `.` before ELSE: it would close the IF
     '  Obj |  ! continued',                   // 19
     '    .Reset',                             // 20
     '  Obj.Log( |',                           // 21  the argument list closes on the next line
     '    1)',                                 // 22
     '  Obj.Log( |',                           // 23
     '    1, 2)',                              // 24
-    '  IF x THEN Tidy().Shut(1)',             // 25  `).` ends the IF: Shut is the procedure
+    '  IF x THEN Tidy().; Shut(1)',           // 25  `.` ends the IF: Shut is the procedure
     '  Obj.Reset ; x = 1',                    // 26
     'ObjType.Open PROCEDURE(LONG n)',         // 27
     '  CODE',                                 // 28
@@ -323,9 +323,9 @@ suite('Call hierarchy: statement shapes and cost (#977/#981 review)', () => {
         assert.ok(sitesOf(await outgoingOf(15), 'Tidy@48').includes('17:2'));
     });
 
-    test('a bare member call ended by `.` before ELSE is a call', async () => {
+    test('a bare member call ended by ELSE is a call', async () => {
         assert.ok(sitesOf(await outgoingOf(15), 'ObjType.Reset@29').includes('18:16'));
-        assert.ok(sitesOf(await outgoingOf(15), 'ObjType.Open@27').includes('18:32'));
+        assert.ok(sitesOf(await outgoingOf(15), 'ObjType.Open@27').includes('18:31'));
     });
 
     test('a bare member continued from a line whose `|` carries a comment is a call', async () => {
@@ -336,14 +336,25 @@ suite('Call hierarchy: statement shapes and cost (#977/#981 review)', () => {
         assert.ok(sitesOf(await outgoingOf(15), 'ObjType.Reset@29').includes('26:6'));
     });
 
+    // A guard: OF needs a `;` before it on one line (C10/C12), and so read already.
+    test('a bare member call in a one-line CASE is a call', async () => {
+        const edited = [...REV];
+        edited[26] = '  CASE x; OF 1; Obj.Reset; OF 2; Obj.Open(1).';
+        doc = TextDocument.create('file:///c:/callhierrev/case.clw', 'clarion', 1, edited.join('\r\n'));
+        TokenCache.getInstance().getTokens(doc);
+        const calls = await outgoingOf(15);
+        assert.ok(sitesOf(calls, 'ObjType.Reset@29').includes('26:20'), calls.join('; '));
+        assert.ok(sitesOf(calls, 'ObjType.Open@27').includes('26:37'), calls.join('; '));
+    });
+
     test('two calls whose argument lists close on the next line are resolved each on its own', async () => {
         const calls = await outgoingOf(15);
         assert.deepStrictEqual([sitesOf(calls, 'ObjType.Log@31'), sitesOf(calls, 'ObjType.Log@33')], [['21:6'], ['23:6']], calls.join('; '));
     });
 
-    test('`).` ends a statement: Shut after it is the MAP procedure, not a member', async () => {
+    test('`.` then `;` after `Tidy()`: Shut is the MAP procedure, not a member', async () => {
         const calls = await outgoingOf(15);
-        assert.deepStrictEqual(sitesOf(calls, 'Shut@46'), ['25:19'], calls.join('; '));
+        assert.deepStrictEqual(sitesOf(calls, 'Shut@46'), ['25:21'], calls.join('; '));
         assert.deepStrictEqual(sitesOf(calls, 'ObjType.Shut@35'), [], calls.join('; '));
     });
 
@@ -395,7 +406,7 @@ suite('Call hierarchy: a built-in call after a `.` terminator (#967 rule, #977 r
         's           STRING(20)',                 // 4
         'x           LONG',                       // 5
         '  CODE',                                 // 6
-        '  IF x THEN x = 1. Clip(s)',             // 7  the built-in
+        '  IF x THEN x = 1.; Clip(s)',            // 7  the built-in
         '  Clip(s, 2)',                           // 8  the procedure
         'Clip        PROCEDURE(STRING s, LONG n)', // 9
         '  CODE',                                 // 10
@@ -419,7 +430,8 @@ suite('Call hierarchy: a built-in call after a `.` terminator (#967 rule, #977 r
 /**
  * Review of #981's memo: a SELF / PARENT call means one class only within a method. A generated
  * app declares a local `ThisWindow CLASS` in nearly every procedure, several in one module, and
- * a call's overload can be picked by the type of a local each method declares for itself.
+ * a call's overload can be picked by the type of a local each method declares for itself
+ * (`Log(LONG)` beside `Log(*STRING)`).
  */
 suite('Call hierarchy: SELF calls are scoped by their method (#981 review)', () => {
     const LOCAL_CLASSES = [
@@ -458,14 +470,14 @@ suite('Call hierarchy: SELF calls are scoped by their method (#981 review)', () 
         '  END',                             // 2
         'ObjType     CLASS,TYPE',            // 3
         'Log           PROCEDURE(LONG a)',   // 4
-        'Log           PROCEDURE(STRING s)', // 5
+        'Log           PROCEDURE(*STRING s)', // 5
         'First         PROCEDURE()',         // 6
         'Second        PROCEDURE()',         // 7
         '          END',                     // 8
         '  CODE',                            // 9
         'ObjType.Log PROCEDURE(LONG a)',     // 10
         '  CODE',                            // 11
-        'ObjType.Log PROCEDURE(STRING s)',   // 12
+        'ObjType.Log PROCEDURE(*STRING s)',  // 12
         '  CODE',                            // 13
         'ObjType.First PROCEDURE()',         // 14
         'X             LONG',                // 15
@@ -504,12 +516,14 @@ suite('Call hierarchy: SELF calls are scoped by their method (#981 review)', () 
         assert.deepStrictEqual(await incomingOf(doc, 23), ['ThisWindow.Run@25: 27:7']);
     });
 
-    test('SELF.Log(X) picks its overload by the type of each method\'s own X', async () => {
+    // Log(LONG) beside Log(*STRING) is a legal overload pair (C10 and C12: a LONG argument runs
+    // the LONG body, a STRING variable the *STRING one); Log(LONG) beside Log(STRING) is not, as
+    // value parameters all count as one type ("Indistinguishable new prototype").
+    test('SELF.Log(X) picks Log(LONG) or Log(*STRING) by the type of each method\'s own X', async () => {
         const doc = open('overloads', OVERLOADS);
         assert.deepStrictEqual([await implementationLine(doc, 17, 8), await implementationLine(doc, 21, 8)], [10, 12], 'Ctrl+F12');
-        // References is asked for both overloads' sites, as it gives them for a literal argument
-        // (here it leaves out line 21 when the argument is a local: #989); the call
-        // hierarchy keeps each site whose call resolves to the method asked about.
+        // References is stubbed to give both overloads' sites; the call hierarchy keeps each site
+        // whose call resolves to the method asked about. (Whether References gives both: #989.)
         const both = new (class extends ReferencesProvider {
             async provideReferences() {
                 return [17, 21].map(line => Location.create(doc.uri, { start: { line, character: 7 }, end: { line, character: 10 } }));

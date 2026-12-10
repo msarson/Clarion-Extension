@@ -273,7 +273,7 @@ const MEMBER_LINES = [
     '  Obj.Reset',                        // 18
     '  Open(1)',                          // 19
     '  Reset()',                          // 20
-    '  IF x THEN x = 1. Open(1)',         // 21  the IF's terminator, then a call
+    '  IF x THEN x = 1.; Open(1)',        // 21  the IF's terminator, then a call (`;` needed: C10/C12)
     '  IF x THEN x = 2.',                 // 22  a terminator ending the line
     '  Open(1)',                          // 23
     'Open        PROCEDURE(LONG n)',      // 24
@@ -312,7 +312,7 @@ const MEMBER_CALLS: Array<[string, number, string, number, number]> = [
 const PROCEDURE_CALLS: Array<[string, number, string, number, number]> = [
     ['Open(1)',                                   19, 'Open',  2, 24],
     ['Reset()',                                   20, 'Reset', 3, 26],
-    ['Open(1) after an IF terminator and a space', 21, 'Open',  2, 24],
+    ['Open(1) after an IF terminator and `;`',    21, 'Open',  2, 24],
     ['Open(1) on the line after a terminator',    23, 'Open',  2, 24],
 ];
 
@@ -383,7 +383,7 @@ suite('A dot right after `)` ends a statement; the word after it is no member (#
         '            END',                    // 7
         'x           LONG',                   // 8
         '  CODE',                             // 9
-        '  IF x THEN Tidy().Shut(1)',         // 10
+        '  IF x THEN Tidy().; Shut(1)',       // 10
         'Shut        PROCEDURE(LONG n)',      // 11
         '  CODE',                             // 12
         'Tidy        PROCEDURE()',            // 13
@@ -392,9 +392,11 @@ suite('A dot right after `)` ends a statement; the word after it is no member (#
         '  CODE',                             // 16
     ];
 
-    // F12 and hover are not asserted here: they read the word there as `.Shut`, dot included,
-    // and find nothing (#987); the detector's part is Ctrl+F12's answer.
-    test('IF x THEN Tidy().Shut(1): Ctrl+F12 opens the MAP procedure Shut, not the method', async () => {
+    // `Tidy().Shut(1)`, with or without a space after the dot, does not compile (C10/C12): a
+    // second statement on the line needs `;`, and a member of a returned value is no Clarion.
+    // This valid form is a regression guard: the detector reads it right with or without its
+    // `).` rule.
+    test('IF x THEN Tidy().; Shut(1): Ctrl+F12 opens the MAP procedure Shut, not the method', async () => {
         setServerInitialized(true);
         TokenCache.getInstance().clearAllTokens();
         const doc = TextDocument.create('file:///c:/test976rev/Dot.clw', 'clarion', 1, LINES.join('\r\n'));
