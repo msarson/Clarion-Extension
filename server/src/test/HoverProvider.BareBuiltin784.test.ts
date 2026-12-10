@@ -55,11 +55,27 @@ suite('A bare built-in that needs no arguments hovers as what it is (#784)', () 
         assert.ok(/Built-in statement/i.test(await hoverAt(8, 'HALT')), 'HALT (its parameters are optional)');
     });
 
-    test('a value-returning built-in written bare is a function, as with parentheses', async () => {
-        for (const [line, word] of [[6, 'TODAY'], [7, 'TODAY'], [8, 'ERRORCODE']] as [number, string][]) {
-            const text = await hoverAt(line, word);
-            assert.ok(!/constant/i.test(text), `${word} called a constant:\n${text}`);
-            assert.ok(/Built-in Function/i.test(text), `${word} on line ${line} is not captioned a function:\n${text}`);
+    test('a value-returning built-in called with parentheses is a function', async () => {
+        const text = await hoverAt(7, 'TODAY');
+        assert.ok(!/constant/i.test(text), `TODAY called a constant:\n${text}`);
+        assert.ok(/Built-in Function/i.test(text), `TODAY() is not captioned a function:\n${text}`);
+    });
+
+    test('#974: a value-returning built-in written bare as a value is not the built-in', async () => {
+        // `d = TODAY` and `IF ERRORCODE THEN` do not compile (Clarion 10 and 12: "Unknown
+        // identifier"): bare, the built-in is reached only as a whole statement. Nothing in this
+        // fixture declares TODAY or ERRORCODE, so neither has a card.
+        for (const [line, word] of [[6, 'TODAY'], [8, 'ERRORCODE']] as [number, string][]) {
+            const tokenCache = TokenCache.getInstance();
+            tokenCache.clearAllTokens();
+            const doc = TextDocument.create('test://bare784.clw', 'clarion', 1, code);
+            tokenCache.getTokens(doc);
+            const lineText = code.split('\n')[line];
+            const hover = await new HoverProvider().provideHover(doc, Position.create(line, lineText.indexOf(word) + 1));
+            tokenCache.clearAllTokens();
+            const c = hover?.contents as { value?: string } | string | undefined;
+            const text = typeof c === 'string' ? c : c?.value ?? '';
+            assert.ok(!/Built-in/i.test(text), `${word} on line ${line} has a built-in card:\n${text}`);
         }
     });
 
