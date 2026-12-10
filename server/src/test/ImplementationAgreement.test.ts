@@ -246,6 +246,131 @@ suite('Every ProcedureCallDetector shape through hover, F12 and Ctrl+F12 (#636)'
     }
 });
 
+/**
+ * #976 - a member call is never a call of a MAP procedure. `Obj.Open(1)` beside a MAP
+ * procedure `Open` read as the procedure for Ctrl+F12, which opened its body; hover and F12
+ * named the method. A plain `Open(1)` is still the procedure.
+ */
+const MEMBER_LINES = [
+    '  PROGRAM',                          // 0
+    '  MAP',                              // 1
+    'Open        PROCEDURE(LONG)',        // 2
+    'Reset       PROCEDURE()',            // 3
+    '  END',                              // 4
+    'Base        CLASS,TYPE',             // 5
+    'Open          PROCEDURE(LONG),VIRTUAL', // 6
+    '            END',                    // 7
+    'ObjType     CLASS(Base),TYPE',       // 8
+    'Open          PROCEDURE(LONG),DERIVED', // 9
+    'Reset         PROCEDURE()',          // 10
+    'Inner         &Base',                // 11
+    '            END',                    // 12
+    'Obj         ObjType',                // 13
+    'x           LONG',                   // 14
+    '  CODE',                             // 15
+    '  Obj.Open(1)',                      // 16
+    '  obj.OPEN(1)',                      // 17
+    '  Obj.Reset',                        // 18
+    '  Open(1)',                          // 19
+    '  Reset()',                          // 20
+    '  IF x THEN x = 1. Open(1)',         // 21  the IF's terminator, then a call
+    '  IF x THEN x = 2.',                 // 22  a terminator ending the line
+    '  Open(1)',                          // 23
+    'Open        PROCEDURE(LONG n)',      // 24
+    '  CODE',                             // 25
+    'Reset       PROCEDURE()',            // 26
+    '  CODE',                             // 27
+    'Base.Open   PROCEDURE(LONG n)',      // 28
+    '  CODE',                             // 29
+    'ObjType.Open PROCEDURE(LONG n)',     // 30
+    '  CODE',                             // 31
+    '  SELF.Open(1)',                     // 32
+    '  PARENT.Open(1)',                   // 33
+    '  SELF |',                           // 34
+    '    .Open(1)',                       // 35
+    '  SELF.Inner.Open(1)',               // 36
+    '  DO Tidy',                          // 37
+    'Tidy        ROUTINE',                // 38
+    '  SELF.Open(2)',                     // 39
+    'ObjType.Reset PROCEDURE()',          // 40
+    '  CODE',                             // 41
+];
+
+/** [what, line, the word, the declaration F12 names, the body Ctrl+F12 opens]. */
+const MEMBER_CALLS: Array<[string, number, string, number, number]> = [
+    ['Obj.Open(1)',                 16, 'Open',  9, 30],
+    ['obj.OPEN(1), another case',  17, 'OPEN',  9, 30],
+    ['Obj.Reset, no parentheses',   18, 'Reset', 10, 40],
+    ['SELF.Open(1) in a method',    32, 'Open',  9, 30],
+    ['PARENT.Open(1) in a method',  33, 'Open',  6, 28],
+    ['SELF | .Open(1), continued',  35, 'Open',  9, 30],
+    ['SELF.Inner.Open(1), a chain', 36, 'Open',  6, 28],
+    ['SELF.Open(2) in a ROUTINE',   39, 'Open',  9, 30],
+];
+
+/** [what, line, the word, the MAP prototype F12 names, the body Ctrl+F12 opens]. */
+const PROCEDURE_CALLS: Array<[string, number, string, number, number]> = [
+    ['Open(1)',                                   19, 'Open',  2, 24],
+    ['Reset()',                                   20, 'Reset', 3, 26],
+    ['Open(1) after an IF terminator and a space', 21, 'Open',  2, 24],
+    ['Open(1) on the line after a terminator',    23, 'Open',  2, 24],
+];
+
+suite('A member call named like a MAP procedure (#976)', () => {
+    let doc: TextDocument;
+
+    setup(() => {
+        setServerInitialized(true);
+        TokenCache.getInstance().clearAllTokens();
+        doc = TextDocument.create('file:///c:/test976/Members.clw', 'clarion', 1, MEMBER_LINES.join('\r\n'));
+    });
+
+    async function answers(line: number, word: string) {
+        const position = { line, character: MEMBER_LINES[line].indexOf(word) + 1 };
+        const hover = await new HoverProvider().provideHover(doc, position);
+        const def = await new DefinitionProvider().provideDefinition(doc, position);
+        const impl = await new ImplementationProvider().provideImplementation(doc, position);
+        const read = (f: string) => (f === normaliseFile(doc.uri) ? MEMBER_LINES : undefined);
+        return {
+            hover: classifyAgreement(hover, def),
+            impl: classifyImplementation(word, def, impl, read),
+            f12: definitionLocations(def).map(l => l.line),
+            ctrlF12: definitionLocations(impl).map(l => l.line),
+        };
+    }
+
+    for (const [what, line, word, declaration, body] of MEMBER_CALLS) {
+        test(`${what}: hover, F12 and Ctrl+F12 name the method, not the MAP procedure`, async () => {
+            const a = await answers(line, word);
+            const detail = JSON.stringify(a);
+            assert.deepStrictEqual(a.f12, [declaration], `F12 names the member: ${detail}`);
+            assert.deepStrictEqual(a.ctrlF12, [body], `Ctrl+F12 opens the method body: ${detail}`);
+            assert.strictEqual(a.hover, 'agree', `hover vs F12: ${detail}`);
+            assert.strictEqual(a.impl, 'agree', `Ctrl+F12 vs F12: ${detail}`);
+        });
+    }
+
+    for (const [what, line, word, prototype, body] of PROCEDURE_CALLS) {
+        test(`${what}: still the MAP procedure in all three`, async () => {
+            const a = await answers(line, word);
+            const detail = JSON.stringify(a);
+            assert.deepStrictEqual(a.f12, [prototype], `F12 names the prototype: ${detail}`);
+            assert.deepStrictEqual(a.ctrlF12, [body], `Ctrl+F12 opens the procedure body: ${detail}`);
+            assert.strictEqual(a.hover, 'agree', `hover vs F12: ${detail}`);
+            assert.strictEqual(a.impl, 'agree', `Ctrl+F12 vs F12: ${detail}`);
+        });
+    }
+
+    test('an edit that drops the receiver makes the call the procedure again', async () => {
+        assert.deepStrictEqual((await answers(16, 'Open')).ctrlF12, [30]);
+        const edited = [...MEMBER_LINES];
+        edited[16] = '  Open(1)';
+        doc = TextDocument.update(doc, [{ text: edited.join('\r\n') }], 2);
+        const impl = await new ImplementationProvider().provideImplementation(doc, { line: 16, character: 3 });
+        assert.deepStrictEqual(definitionLocations(impl).map(l => l.line), [24]);
+    });
+});
+
 suite('A call to a procedure prototyped in a nested INCLUDE (#809)', () => {
     // The caller includes a header in its global data; that header only includes a second
     // one, which carries the MAP / MODULE prototype of a procedure implemented elsewhere.
