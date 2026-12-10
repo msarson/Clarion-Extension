@@ -1171,6 +1171,8 @@ export class ReferencesProvider {
         // class body): its declaration, from the class-body route or the resolved access.
         let structureTarget: { file: string; line: number } | undefined =
             structureFieldLine !== undefined ? { file: document.uri, line: structureFieldLine } : undefined;
+        // #989 — the cursor is on the member's implementation header (`Class.Method PROCEDURE(...)`).
+        let cursorOnImplementationHeader = false;
         // --- Resolve the declaring class ---------------------------------
         const isSelfOrParent = /^(self|parent)$/i.test(beforeDot);
         // #654: the anchor is the declaration hover and F12 name - DottedAccessResolver (#651, #652),
@@ -1216,6 +1218,7 @@ export class ReferencesProvider {
                 const implClass = dotIdx > 0 ? implToken.label.substring(0, dotIdx) : null;
                 const implMethod = dotIdx > 0 ? implToken.label.substring(dotIdx + 1).toLowerCase() : '';
                 if (implClass && implMethod === memberName.toLowerCase()) {
+                    cursorOnImplementationHeader = true;
                     // Treat exactly like SELF.Member resolution but with a known class name
                     // #637 — the class the implementation line names, through the shared lookup.
                     const info = await this.memberLocator.findMemberInClass(implClass, memberName, document, callArgCount, position.line);
@@ -1462,6 +1465,30 @@ export class ReferencesProvider {
             ? this.gatherClassMemberOverloads(className, memberName, filterDeclFile, document)
             : [];
 
+        /** Re-points the anchor (and the overload filter) at another overload of the member. */
+        const repointAnchor = (matched: { signature: string; declarationLine: number }, why: string): void => {
+            if (!overloadFilter || matched.declarationLine === overloadFilter.declarationLine) return;
+            logger.info(`🎯 ${why} re-points the anchor: decl line ${overloadFilter.declarationLine} → ${matched.declarationLine}`);
+            declarationLine = matched.declarationLine;
+            const { minArgs, maxArgs } = prototypeArity(matched.signature);
+            overloadFilter = {
+                minArgs,
+                maxArgs,
+                declarationLine: matched.declarationLine,
+                declarationFileNorm: overloadFilter.declarationFileNorm,
+                declSignature: matched.signature
+            };
+        };
+
+        // #989: on an implementation header the anchor came from the member lookup, which picks
+        // an overload by arity alone - the first declared of `Log(LONG a)` and `Log(*STRING s)`.
+        // The header's own parameter list names its declaration, as Go to Definition matches it,
+        // with the decl/impl comparison the scan applies to every declaration and header.
+        if (cursorOnImplementationHeader && candidateOverloads.length > 1 && overloadFilter) {
+            const own = candidateOverloads.filter(c => this.overloadResolver.signaturesMatch(c.signature, cursorLineText.trim()));
+            if (own.length === 1) repointAnchor(own[0], '[#989] Implementation header signature');
+        }
+
         // #249: cursor-side anchor enrichment. findClassMemberInfo anchors by ARITY
         // only, so for same-arity different-type overloads the FIRST-DECLARED overload
         // won regardless of the cursor call's argument types — and the type-aware
@@ -1491,19 +1518,7 @@ export class ReferencesProvider {
                     const result = new MethodOverloadResolver().findOverloadByArgClassifications(
                         args, candidateOverloads.map(c => c.signature));
                     if (!result.matchedAll && result.matchedIndex >= 0) {
-                        const matched = candidateOverloads[result.matchedIndex];
-                        if (matched.declarationLine !== overloadFilter.declarationLine) {
-                            logger.info(`🎯 [#249] Cursor-call args re-point anchor: decl line ${overloadFilter.declarationLine} → ${matched.declarationLine}`);
-                            declarationLine = matched.declarationLine;
-                            const { minArgs, maxArgs } = prototypeArity(matched.signature);
-                            overloadFilter = {
-                                minArgs,
-                                maxArgs,
-                                declarationLine: matched.declarationLine,
-                                declarationFileNorm: overloadFilter.declarationFileNorm,
-                                declSignature: matched.signature
-                            };
-                        }
+                        repointAnchor(candidateOverloads[result.matchedIndex], '[#249] Cursor-call args');
                     }
                 }
             }
