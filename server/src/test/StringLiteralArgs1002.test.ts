@@ -50,6 +50,17 @@ suite('Call arguments are counted outside string literals (#1002)', () => {
     test('callArgumentTexts keeps a quoted comma, parenthesis and doubled quote in their argument', () => {
         assert.deepStrictEqual(MapProcedureResolver.callArgumentTexts('Shut', "  ThisX.Shut('a,b', 'x)', 'it''s')"), ["'a,b'", " 'x)'", " 'it''s'"]);
     });
+
+    // A subscript list separates its subscripts with commas inside brackets (DIM, Language
+    // Reference): `Grid[1,2]` is one argument.
+    test('countParametersInCall: a multi-dimension subscript is one argument', () => {
+        assert.strictEqual(countParametersInCall('  ThisX.Shut(Grid[1,2])', 'Shut'), 1);
+        assert.strictEqual(countParametersInCall('  ThisX.Shut(Grid[1,2], Grid[2,1])', 'Shut'), 2);
+    });
+
+    test('callArgumentTexts: a multi-dimension subscript is one argument', () => {
+        assert.deepStrictEqual(MapProcedureResolver.callArgumentTexts('Shut', "  Shut(Grid[1,2], 'x')"), ['Grid[1,2]', " 'x'"]);
+    });
 });
 
 /** A one-project solution on disk holding `files`, set up before each test (as in #999's test). */
