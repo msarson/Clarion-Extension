@@ -26,6 +26,10 @@ import { SolutionManager } from '../solution/solutionManager';
 import { StructureDeclarationIndexer } from '../utils/StructureDeclarationIndexer';
 import { serverSettings } from '../serverSettings';
 import { ReferencesProvider } from '../providers/ReferencesProvider';
+import { CancellationToken } from 'vscode-languageserver';
+
+/** A token already cancelled when the request starts. */
+const CANCELLED: CancellationToken = { isCancellationRequested: true, onCancellationRequested: () => ({ dispose: () => undefined }) };
 
 /** A one-project solution on disk holding `files`, set up before each test (as in #999's, #1001's and #1003's tests; a shared copy is #1005). */
 function useSolution(files: { [rel: string]: string[] }) {
@@ -90,8 +94,8 @@ function useSolution(files: { [rel: string]: string[] }) {
 
     const where = (uri: string, line: number) => `${path.basename(decodeURIComponent(uri)).toLowerCase()}:${line}`;
     /** Go to Implementation's targets, as `file:line`. */
-    const implemented = async (file: string, line: number, character: number): Promise<string[]> => {
-        const d = await new ImplementationProvider().provideImplementation(docs.get(file)!, { line, character });
+    const implemented = async (file: string, line: number, character: number, token?: CancellationToken): Promise<string[]> => {
+        const d = await new ImplementationProvider().provideImplementation(docs.get(file)!, { line, character }, token);
         return (d ? (Array.isArray(d) ? d : [d]) : []).map(l => where(l.uri, l.range.start.line));
     };
     /** Find All References' results as `file:line`, sorted. */
@@ -170,6 +174,11 @@ for (const oneFirst of [true, false]) {
 
         test('Find All References from a two-argument call lists the two-argument body', async () => {
             const found = await fx.refs('v.clw', 5, 4);
+            for (const want of [protoTwo, bodyTwo, 'v.clw:5', 'v.clw:6']) assert.ok(found.includes(want), `${want} missing from ${found.join(', ')}`);
+            for (const not of [protoOne, bodyOne, 'v.clw:8']) assert.ok(!found.includes(not), `${not} wrongly in ${found.join(', ')}`);
+        });
+        test('Find All References from a split two-argument call lists the two-argument body', async () => {
+            const found = await fx.refs('v.clw', 6, 4);
             for (const want of [protoTwo, bodyTwo, 'v.clw:5', 'v.clw:6']) assert.ok(found.includes(want), `${want} missing from ${found.join(', ')}`);
             for (const not of [protoOne, bodyOne, 'v.clw:8']) assert.ok(!found.includes(not), `${not} wrongly in ${found.join(', ')}`);
         });
@@ -291,6 +300,12 @@ suite('#1008 an implementing class declaring its own same-named VIRTUAL methods'
     test("Go to Implementation on an interface prototype opens the interface's body, not the class's own method", async () => {
         assert.deepStrictEqual(await fx.implemented('app.clw', 7, 1), ['app.clw:20']);
         assert.deepStrictEqual(await fx.implemented('app.clw', 8, 1), ['app.clw:22']);
+    });
+    test('a cancelled Go to Implementation from a call answers nothing, not another method', async () => {
+        assert.deepStrictEqual(await fx.implemented('v.clw', 5, 4, CANCELLED), []);
+    });
+    test('a cancelled Go to Implementation on an interface prototype answers nothing, not another method', async () => {
+        assert.deepStrictEqual(await fx.implemented('app.clw', 8, 1, CANCELLED), []);
     });
     test("control: Go to Implementation on the class's own prototype still opens the class's own body", async () => {
         assert.deepStrictEqual(await fx.implemented('app.clw', 11, 1), ['app.clw:16']);

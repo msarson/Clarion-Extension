@@ -833,13 +833,16 @@ export class ReferencesProvider {
      * is tokenized: `methodFiles` may hold the method (the #934 name-index prune), `interfaceFiles`
      * those of them that also name the interface, `referenceNames` the names declared `&ifaceName`
      * (#939). Null when cancelled. #1008: shared by Find All References from the INTERFACE body and
-     * Go to Implementation's search for the implementing bodies.
+     * Go to Implementation's search for the implementing bodies, which asks for `methodFiles` alone
+     * (`bodiesOnly`): `interfaceFiles` and `referenceNames` are then left empty, and no file is read
+     * for the names.
      */
     private async interfaceMethodFiles(
         methodName: string,
         ifaceName: string,
         document: TextDocument,
-        token?: CancellationToken
+        token?: CancellationToken,
+        bodiesOnly = false
     ): Promise<{ methodFiles: string[]; interfaceFiles: Set<string>; referenceNames: Set<string> } | null> {
         // Collect all files to search: project files + current file
         const filesToSearch: string[] = [document.uri];
@@ -909,7 +912,7 @@ export class ReferencesProvider {
                 logger.test(`[FAR] Found interface declaration in: ${inc.name}`);
             }
 
-            if (inc.refersToIt) {
+            if (inc.refersToIt && !bodiesOnly) {
                 for (const m of inc.text.matchAll(referenceDeclRe)) referenceNames.add(m[1].toLowerCase());
             }
         }
@@ -936,7 +939,7 @@ export class ReferencesProvider {
         for (const fileUri of filesToSearch) {
             if (await this.yieldIfNeeded(ycIfacePrune++, token)) return null;
             const isCursorFile = fileUri === document.uri;
-            const holdsInterface = isCursorFile || mayHoldInterface(fileUri);
+            const holdsInterface = !bodiesOnly && (isCursorFile || mayHoldInterface(fileUri));
             if (!isCursorFile && !mayHoldMethod(fileUri)) {
                 // #939 — nothing here can be a reference to the method, but a reference to the
                 // interface may be DECLARED here (a global in the PROGRAM, a class's member) and
@@ -974,7 +977,8 @@ export class ReferencesProvider {
      * (the declaration a call through an interface reference resolves to, or the cursor's own
      * line): the bodies the implementing classes write for it (`Impl.IFace.Method`), searched in
      * the files Find All References searches. Of several overloads, only that prototype's bodies.
-     * Null when no INTERFACE body holds the line.
+     * Null when no INTERFACE body holds the line; 'cancelled' when the token stopped the search,
+     * which is not the same as finding no body (the caller must not fall back to another answer).
      */
     public async findInterfaceMethodBodies(
         file: string,
@@ -982,18 +986,18 @@ export class ReferencesProvider {
         methodName: string,
         document: TextDocument,
         token?: CancellationToken
-    ): Promise<Location[] | null> {
+    ): Promise<Location[] | null | 'cancelled'> {
         const declared = await this.interfacePrototypeAt(file, line, methodName, document);
         if (!declared) return null;
-        const files = await this.interfaceMethodFiles(methodName, declared.ifaceName, declared.doc, token);
-        if (!files) return [];
+        const files = await this.interfaceMethodFiles(methodName, declared.ifaceName, declared.doc, token, true);
+        if (!files) return 'cancelled';
         const ifaceLower = declared.ifaceName.toLowerCase();
         const methodLower = methodName.toLowerCase();
         const signature = declared.overload?.signature;
         const bodies: Location[] = [];
         let yc = 0;
         for (const fileUri of files.methodFiles) {
-            if (await this.yieldIfNeeded(yc++, token)) return [];
+            if (await this.yieldIfNeeded(yc++, token)) return 'cancelled';
             let lines: string[] | undefined;
             for (const t of this.getTokensForUri(fileUri) ?? []) {
                 const body = ReferencesProvider.interfaceBodyAt(fileUri, t, ifaceLower, methodLower);

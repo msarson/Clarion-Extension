@@ -581,6 +581,9 @@ export class ImplementationProvider {
                             // implementing classes write for the interface's method.
                             if (access.receiverKind === 'interface') {
                                 const bodies = await this.interfaceMethodBodies(member.file, member.line, memberName, document, token);
+                                // Cancelled: no answer at all. The fallback below could name a
+                                // class's own method of the same name.
+                                if (bodies === 'cancelled') return null;
                                 if (bodies) return bodies;
                             }
                             if (ProcedureUtils.containsProcedureKeyword(member.type)) { // #247
@@ -615,7 +618,8 @@ export class ImplementationProvider {
         const prototypeLabel = /^[A-Za-z_][\w:]*/.exec(line)?.[0];
         if (prototypeLabel && position.character <= prototypeLabel.length &&
             tokens.some(t => t.line === position.line && t.subType === TokenType.InterfaceMethod)) {
-            return await this.interfaceMethodBodies(document.uri, position.line, prototypeLabel, document, token);
+            const bodies = await this.interfaceMethodBodies(document.uri, position.line, prototypeLabel, document, token);
+            return bodies === 'cancelled' ? null : bodies;
         }
         
         // First try to detect using subType
@@ -701,7 +705,8 @@ export class ImplementationProvider {
 
     /**
      * #1008 — the bodies of the interface method whose prototype is at `file`:`line`: one, several
-     * (each implementing class writes its own), or null for none, and for a line no INTERFACE holds.
+     * (each implementing class writes its own), or null for none, and for a line no INTERFACE holds;
+     * 'cancelled' when the token stopped the search.
      */
     private async interfaceMethodBodies(
         file: string,
@@ -709,9 +714,10 @@ export class ImplementationProvider {
         methodName: string,
         document: TextDocument,
         token?: CancellationToken
-    ): Promise<Location | Location[] | null> {
+    ): Promise<Location | Location[] | null | 'cancelled'> {
         this.referencesProvider ??= new ReferencesProvider();
         const bodies = await this.referencesProvider.findInterfaceMethodBodies(file, line, methodName, document, token);
+        if (bodies === 'cancelled') return bodies;
         if (!bodies?.length) return null;
         return bodies.length === 1 ? bodies[0] : bodies;
     }
