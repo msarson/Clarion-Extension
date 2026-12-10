@@ -32,7 +32,7 @@ import { CancellationToken } from 'vscode-languageserver';
 const CANCELLED: CancellationToken = { isCancellationRequested: true, onCancellationRequested: () => ({ dispose: () => undefined }) };
 
 /** A one-project solution on disk holding `files`, set up before each test (as in #999's, #1001's and #1003's tests; a shared copy is #1005). */
-function useSolution(files: { [rel: string]: string[] }) {
+function useSolution(files: { [rel: string]: string[] }, red = '[Common]\r\n*.clw = .\r\n*.inc = .\r\n') {
     let dir: string;
     let savedSm: SolutionManager | null;
     let savedLibsrc: string[] = [];
@@ -47,7 +47,7 @@ function useSolution(files: { [rel: string]: string[] }) {
         serverSettings.redirectionFile = 'Clarion110.red';
         serverSettings.libsrcPaths = [];
         dir = fs.mkdtempSync(path.join(os.tmpdir(), 'iface1008-'));
-        fs.writeFileSync(path.join(dir, 'Clarion110.red'), '[Common]\r\n*.clw = .\r\n*.inc = .\r\n');
+        fs.writeFileSync(path.join(dir, 'Clarion110.red'), red);
         const tc = TokenCache.getInstance();
         tc.clearAllTokens();
         ExpExportIndex.getInstance().reset();
@@ -57,8 +57,10 @@ function useSolution(files: { [rel: string]: string[] }) {
         for (const [rel, lines] of Object.entries(files)) {
             const content = lines.join('\r\n');
             const p = path.join(dir, rel);
+            fs.mkdirSync(path.dirname(p), { recursive: true });
             fs.writeFileSync(p, content);
-            project.sourceFiles.push(new ClarionSourcerFileServer(rel, rel, project));
+            // A project lists its .clw files; an .inc is reached through INCLUDE and MODULE.
+            if (rel.toLowerCase().endsWith('.clw')) project.sourceFiles.push(new ClarionSourcerFileServer(rel, rel, project));
             seedPaths.push(p);
             const doc = TextDocument.create(`file:///${p.replace(/\\/g, '/')}`, 'clarion', 1, content);
             tc.getTokens(doc);
@@ -433,5 +435,58 @@ suite('#1008 a call through a class member of interface type (SELF.I.Method), im
     test('Go to Implementation on each prototype opens its own body', async () => {
         assert.deepStrictEqual(await fx.implemented('ishut.inc', 1, 1), ['impl.clw:1']);
         assert.deepStrictEqual(await fx.implemented('ishut.inc', 2, 1), ['impl.clw:3']);
+    });
+});
+
+suite('#1008 Find All References from SELF.I.Method keeps the calls, the class that declares I in another directory', () => {
+    // The interface's .inc is in a directory of its own (on the redirection path); the calling
+    // class's .inc, which declares `I &IShut`, is INCLUDEd by a relative path from another one.
+    const fx = useSolution({
+        'app.clw': [
+            '  PROGRAM',                                        // 0
+            "  INCLUDE('ishut.inc'),ONCE",                      // 1
+            "  INCLUDE('cls\\calc.inc'),ONCE",                  // 2
+            "  INCLUDE('impl.inc'),ONCE",                       // 3
+            '  CODE',                                           // 4
+        ],
+        'iface/ishut.inc': [
+            'IShut        INTERFACE',                           // 0
+            'Shut           PROCEDURE(LONG n),LONG',            // 1
+            '             END',                                 // 2
+        ],
+        'cls/calc.inc': [
+            "Calc         CLASS,TYPE,MODULE('calc.clw')",       // 0
+            'I              &IShut',                            // 1
+            'Run            PROCEDURE()',                       // 2
+            'Stop           PROCEDURE()',                       // 3
+            '             END',                                 // 4
+        ],
+        'impl.inc': [
+            "Impl         CLASS,TYPE,IMPLEMENTS(IShut),MODULE('impl.clw')", // 0
+            '             END',                                 // 1
+        ],
+        'impl.clw': [
+            "  MEMBER('app.clw')",                              // 0
+            'Impl.IShut.Shut PROCEDURE(LONG n),LONG',           // 1
+            '  CODE',                                           // 2
+        ],
+        'calc.clw': [
+            "  MEMBER('app.clw')",                              // 0
+            'Calc.Run     PROCEDURE()',                         // 1
+            'Shut           LONG',                              // 2
+            '  CODE',                                           // 3
+            '  Shut = SELF.I.Shut(1)',                          // 4: a local of the method's name
+            'Calc.Stop    PROCEDURE()',                         // 5
+            '  CODE',                                           // 6
+            '  IF SELF.I.Shut(2) THEN END',                     // 7
+        ],
+    }, '[Common]\r\n*.clw = .\r\n*.inc = .;iface\r\n');
+
+    const at = '  Shut = SELF.I.Shut(1)'.lastIndexOf('Shut') + 1;
+    test('from the call: the call itself, the other call through I, the prototype and the body', async () => {
+        assert.deepStrictEqual(await fx.refs('calc.clw', 4, at), ['calc.clw:4', 'calc.clw:7', 'impl.clw:1', 'ishut.inc:1']);
+    });
+    test('from the prototype: both calls through I and the body', async () => {
+        assert.deepStrictEqual(await fx.refs('iface/ishut.inc', 1, 1), ['calc.clw:4', 'calc.clw:7', 'impl.clw:1', 'ishut.inc:1']);
     });
 });
