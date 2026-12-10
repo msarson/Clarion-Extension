@@ -29,9 +29,10 @@ export function scanCallArguments(text: string, from: number): CallArgumentScan 
         }
         if (ch === "'") inString = true;
         else if (ch === '(' || ch === '[') depth++;
-        else if (ch === ']') depth--;
+        // An unmatched `]` or `)` never takes depth below zero, so commas still split and the call still closes.
+        else if (ch === ']') { if (depth > 0) depth--; }
         else if (ch === ')') {
-            if (depth === 0) { close = i; break; }
+            if (depth <= 0) { close = i; break; }
             depth--;
         } else if (ch === ',' && depth === 0) {
             args.push(text.substring(start, i));

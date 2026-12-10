@@ -21,6 +21,7 @@ import { ClarionSourcerFileServer } from '../solution/clarionSourceFileServer';
 import { SolutionManager } from '../solution/solutionManager';
 import { StructureDeclarationIndexer } from '../utils/StructureDeclarationIndexer';
 import { countParametersInCall } from '../utils/ClassMemberScan';
+import { scanCallArguments } from '../utils/CallArguments';
 import { MapProcedureResolver } from '../utils/MapProcedureResolver';
 import { serverSettings } from '../serverSettings';
 
@@ -60,6 +61,13 @@ suite('Call arguments are counted outside string literals (#1002)', () => {
 
     test('callArgumentTexts: a multi-dimension subscript is one argument', () => {
         assert.deepStrictEqual(MapProcedureResolver.callArgumentTexts('Shut', "  Shut(Grid[1,2], 'x')"), ['Grid[1,2]', " 'x'"]);
+    });
+
+    test('scanCallArguments: an unmatched ] or ) does not stop the split or the close', () => {
+        const scan = scanCallArguments('f(a], b)', 2);
+        assert.deepStrictEqual(scan.args, ['a]', ' b']);
+        assert.strictEqual(scan.close, 7);
+        assert.strictEqual(countParametersInCall('  ThisX.Shut(a], b)', 'Shut'), 2);
     });
 });
 
