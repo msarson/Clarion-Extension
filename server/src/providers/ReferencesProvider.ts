@@ -784,6 +784,29 @@ export class ReferencesProvider {
     // ─── Member access (SELF.Order, mgr.Order) ───────────────────────────────
 
     /**
+     * #1008 — the INTERFACE whose method prototype is at `file`:`line`: its name, the document
+     * declaring it, and the overload the prototype is, when the interface declares the method more
+     * than once. Null when no INTERFACE body holds that line.
+     */
+    private async interfacePrototypeAt(
+        file: string,
+        line: number,
+        methodName: string,
+        document: TextDocument
+    ): Promise<{ ifaceName: string; doc: TextDocument; overload?: { signature: string; arity: Arity } } | null> {
+        const sameFile = toCanonicalUri(file).toLowerCase() === toCanonicalUri(document.uri).toLowerCase();
+        const loaded = sameFile ? null : await this.memberLocator.loadDocumentForPath(toFsPath(file));
+        const doc = sameFile ? document : loaded?.doc;
+        if (!doc) return null;
+        const tokens = sameFile ? this.tokenCache.getTokens(document) : loaded!.tokens;
+        const iface = tokens.find(t =>
+            t.type === TokenType.Structure && t.subType === TokenType.Interface &&
+            t.line < line && (t.finishesAt ?? -1) > line);
+        if (!iface?.label) return null;
+        return { ifaceName: iface.label, doc, overload: this.interfaceOverloadAt(tokens, iface, methodName, doc, line) };
+    }
+
+    /**
      * #1003 — the overload the cursor is on, when it is on the prototype of a method the INTERFACE
      * declares more than once: its signature (read whole) and the argument counts it takes.
      * Undefined for a method declared once, or a cursor elsewhere in the body.
@@ -806,52 +829,18 @@ export class ReferencesProvider {
     }
 
     /**
-     * Handle Find All References for a method declared inside an INTERFACE body.
-     * Finds: the declaration, 3-part implementations (Class.IFace.Method), VIRTUAL declarations
-     * in implementing classes, and call sites across all project files.
-     * #1003: from one of several overloads (`overload`), only that overload's declarations,
-     * implementations and the calls whose argument count it takes.
+     * The files an interface method's references can be in, and what is known of them before any
+     * is tokenized: `methodFiles` may hold the method (the #934 name-index prune), `interfaceFiles`
+     * those of them that also name the interface, `referenceNames` the names declared `&ifaceName`
+     * (#939). Null when cancelled. #1008: shared by Find All References from the INTERFACE body and
+     * Go to Implementation's search for the implementing bodies.
      */
-    private async provideInterfaceMethodReferences(
+    private async interfaceMethodFiles(
         methodName: string,
         ifaceName: string,
         document: TextDocument,
-        includeDeclaration: boolean,
-        token?: CancellationToken,
-        overload?: { signature: string; arity: Arity }
-    ): Promise<Location[] | null> {
-        const methodLower = methodName.toLowerCase();
-        const ifaceLower = ifaceName.toLowerCase();
-        const locations: Location[] = [];
-        // #1003: a file's lines, read once, for the overload checks below.
-        const linesByUri = new Map<string, string[]>();
-        const linesOf = (uri: string): string[] => {
-            let lines = linesByUri.get(uri);
-            if (!lines) {
-                lines = (uri === document.uri ? document.getText() : (this.getFileContent(uri) ?? '')).split(/\r?\n/);
-                linesByUri.set(uri, lines);
-            }
-            return lines;
-        };
-        /** A declaration or implementation header of the overload asked about (any, for no overload). */
-        const isTheOverload = (uri: string, line: number): boolean =>
-            !overload || this.overloadResolver.signaturesMatch(overload.signature, logicalLine(linesOf(uri), line).trim());
-        const callShape = new RegExp(`^${ReferencesProvider.escapeForRegExp(methodName)}\\s*\\(`, 'i');
-        /**
-         * A call the overload asked about takes, by its argument count (any, for no overload): the
-         * call at the reference's own column, read over its continuation lines, so two calls on one
-         * line are counted apart. A reference with no parentheses is no call, and passes.
-         */
-        const callsTheOverload = (loc: Location): boolean => {
-            if (!overload) return true;
-            const lines = linesOf(loc.uri);
-            const { line, character } = loc.range.start;
-            const call = [(lines[line] ?? '').slice(character)];
-            for (let l = line; l + 1 < lines.length && ClarionTokenizer.endsWithContinuation(lines[l]); l++) call.push(lines[l + 1]);
-            const text = withContinuations(call, 0);
-            return !callShape.test(text) || acceptsArgCount(overload.arity, countParametersInCall(text, methodName));
-        };
-
+        token?: CancellationToken
+    ): Promise<{ methodFiles: string[]; interfaceFiles: Set<string>; referenceNames: Set<string> } | null> {
         // Collect all files to search: project files + current file
         const filesToSearch: string[] = [document.uri];
         // #934 — a Set beside the list: includes() made collecting the files quadratic.
@@ -964,6 +953,114 @@ export class ReferencesProvider {
             if (holdsInterface) interfaceFiles.add(fileUri);
         }
 
+        return { methodFiles, interfaceFiles, referenceNames };
+    }
+
+    /**
+     * A body of the interface's method, `Class.IFace.Method PROCEDURE` with IFace the interface
+     * itself: its location at the method name. Undefined for any other token: a class's own
+     * `Class.Method` is another method (#1010).
+     */
+    private static interfaceBodyAt(fileUri: string, token: Token, ifaceLower: string, methodLower: string): Location | undefined {
+        if (token.subType !== TokenType.MethodImplementation || !token.label) return undefined;
+        const parts = token.label.toLowerCase().split('.');
+        if (parts.length !== 3 || parts[1] !== ifaceLower || parts[2] !== methodLower) return undefined;
+        const methodCol = token.label.lastIndexOf('.') + 1;
+        return Location.create(fileUri, Range.create(token.line, methodCol, token.line, methodCol + parts[2].length));
+    }
+
+    /**
+     * #1008 — Go to Implementation for an interface method, from its prototype at `file`:`line`
+     * (the declaration a call through an interface reference resolves to, or the cursor's own
+     * line): the bodies the implementing classes write for it (`Impl.IFace.Method`), searched in
+     * the files Find All References searches. Of several overloads, only that prototype's bodies.
+     * Null when no INTERFACE body holds the line.
+     */
+    public async findInterfaceMethodBodies(
+        file: string,
+        line: number,
+        methodName: string,
+        document: TextDocument,
+        token?: CancellationToken
+    ): Promise<Location[] | null> {
+        const declared = await this.interfacePrototypeAt(file, line, methodName, document);
+        if (!declared) return null;
+        const files = await this.interfaceMethodFiles(methodName, declared.ifaceName, declared.doc, token);
+        if (!files) return [];
+        const ifaceLower = declared.ifaceName.toLowerCase();
+        const methodLower = methodName.toLowerCase();
+        const signature = declared.overload?.signature;
+        const bodies: Location[] = [];
+        let yc = 0;
+        for (const fileUri of files.methodFiles) {
+            if (await this.yieldIfNeeded(yc++, token)) return [];
+            let lines: string[] | undefined;
+            for (const t of this.getTokensForUri(fileUri) ?? []) {
+                const body = ReferencesProvider.interfaceBodyAt(fileUri, t, ifaceLower, methodLower);
+                if (!body) continue;
+                if (signature) {
+                    lines ??= (fileUri === declared.doc.uri ? declared.doc.getText() : (this.getFileContent(fileUri) ?? '')).split(/\r?\n/);
+                    if (!this.overloadResolver.signaturesMatch(signature, logicalLine(lines, t.line).trim())) continue;
+                }
+                bodies.push(body);
+            }
+        }
+        logger.info(`🔌 ${declared.ifaceName}.${methodName}: ${bodies.length} implementing bod${bodies.length === 1 ? 'y' : 'ies'}`);
+        return bodies;
+    }
+
+    /**
+     * Handle Find All References for a method declared inside an INTERFACE body.
+     * Finds: the declaration, 3-part implementations (Class.IFace.Method), VIRTUAL declarations
+     * in implementing classes, and call sites across all project files.
+     * #1003: from one of several overloads (`overload`), only that overload's declarations,
+     * implementations and the calls whose argument count it takes.
+     */
+    private async provideInterfaceMethodReferences(
+        methodName: string,
+        ifaceName: string,
+        document: TextDocument,
+        includeDeclaration: boolean,
+        token?: CancellationToken,
+        overload?: { signature: string; arity: Arity }
+    ): Promise<Location[] | null> {
+        const methodLower = methodName.toLowerCase();
+        const ifaceLower = ifaceName.toLowerCase();
+        const locations: Location[] = [];
+        // #1003: a file's lines, read once, for the overload checks below.
+        const linesByUri = new Map<string, string[]>();
+        const linesOf = (uri: string): string[] => {
+            let lines = linesByUri.get(uri);
+            if (!lines) {
+                lines = (uri === document.uri ? document.getText() : (this.getFileContent(uri) ?? '')).split(/\r?\n/);
+                linesByUri.set(uri, lines);
+            }
+            return lines;
+        };
+        /** A declaration or implementation header of the overload asked about (any, for no overload). */
+        const isTheOverload = (uri: string, line: number): boolean =>
+            !overload || this.overloadResolver.signaturesMatch(overload.signature, logicalLine(linesOf(uri), line).trim());
+        const callShape = new RegExp(`^${ReferencesProvider.escapeForRegExp(methodName)}\\s*\\(`, 'i');
+        /**
+         * A call the overload asked about takes, by its argument count (any, for no overload): the
+         * call at the reference's own column, read over its continuation lines, so two calls on one
+         * line are counted apart. A reference with no parentheses is no call, and passes.
+         */
+        const callsTheOverload = (loc: Location): boolean => {
+            if (!overload) return true;
+            const lines = linesOf(loc.uri);
+            const { line, character } = loc.range.start;
+            const call = [(lines[line] ?? '').slice(character)];
+            for (let l = line; l + 1 < lines.length && ClarionTokenizer.endsWithContinuation(lines[l]); l++) call.push(lines[l + 1]);
+            const text = withContinuations(call, 0);
+            return !callShape.test(text) || acceptsArgCount(overload.arity, countParametersInCall(text, methodName));
+        };
+
+        // #1008: the files to read, shared with Go to Implementation.
+        const files = await this.interfaceMethodFiles(methodName, ifaceName, document, token);
+        if (!files) return null;
+        const { methodFiles, interfaceFiles, referenceNames } = files;
+
         // #939 — the owner of a declaration: the interface asked about, or one it derives from
         // (a class implementing IChild writes `Cls.IChild.Method` for a method IParent declares).
         const owners = new Set(await this.memberLocator.interfaceAncestry(ifaceName, document));
@@ -1028,16 +1125,10 @@ export class ReferencesProvider {
                 }
 
                 // MethodImplementation: only 3-part (Class.IFace.Method) where IFace matches exactly
-                if (token.subType === TokenType.MethodImplementation) {
-                    const parts = labelLower.split('.');
-                    if (parts.length === 3 && parts[1] === ifaceLower && parts[2] === methodLower) {
-                        if (!isTheOverload(fileUri, token.line)) continue;
-                        // Point at the method-name segment, not the PROCEDURE keyword
-                        const dotPos = (token.label ?? '').lastIndexOf('.');
-                        const methodCol = dotPos >= 0 ? dotPos + 1 : token.start;
-                        locations.push(Location.create(fileUri, Range.create(token.line, methodCol, token.line, methodCol + methodName.length)));
-                        continue;
-                    }
+                const body = ReferencesProvider.interfaceBodyAt(fileUri, token, ifaceLower, methodLower);
+                if (body) {
+                    if (isTheOverload(fileUri, token.line)) locations.push(body);
+                    continue;
                 }
 
                 // MethodDeclaration (VIRTUAL) in a CLASS body — only if the enclosing class
@@ -1334,6 +1425,16 @@ export class ReferencesProvider {
                 // typed-variable lookup below read a local `ThisWindow CLASS(Base)` as Base, #642; they
                 // stay as the fallback for what the resolver does not name.)
                 const access = await resolveAnchor();
+                // #1008 — a call through an interface reference (`I &IShut`, `I.Shut(1)`) is a
+                // use of the interface's method: it lists what its prototype lists, bodies included.
+                if (access?.receiverKind === 'interface') {
+                    const declared = await this.interfacePrototypeAt(access.member.file, access.member.line, memberName, document);
+                    if (declared) {
+                        this.trace({ route: 'interface-call', word });
+                        return this.provideInterfaceMethodReferences(
+                            memberName, declared.ifaceName, declared.doc, context.includeDeclaration, token, declared.overload);
+                    }
+                }
                 if (access) {
                     declarationFile = access.member.file;
                     declarationLine = access.member.line;

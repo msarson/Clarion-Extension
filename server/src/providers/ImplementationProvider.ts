@@ -38,6 +38,7 @@ import { getLocalMapScope } from '../utils/LocalMapScopeHelper';
 import { MemberLocatorService } from '../services/MemberLocatorService';
 import { DottedAccessResolver } from '../services/DottedAccessResolver';
 import { DefinitionProvider } from './DefinitionProvider';
+import { ReferencesProvider } from './ReferencesProvider'; // #1008
 import { cooperativeCheckpoint } from '../utils/cooperativeScan';
 import * as fs from 'fs';
 import * as path from 'path';
@@ -62,6 +63,8 @@ export class ImplementationProvider {
     private userPrototypes: UserPrototypes;
     /** Created on first use — only a weak argument reference that names a real procedure needs it. */
     private definitionProvider?: DefinitionProvider;
+    /** #1008 — created on first use: an interface method's bodies are searched as References searches them. */
+    private referencesProvider?: ReferencesProvider;
 
     constructor() {
         this.tokenCache = TokenCache.getInstance();
@@ -534,7 +537,7 @@ export class ImplementationProvider {
         position: Position,
         line: string,
         token?: CancellationToken
-    ): Promise<Location | null> {
+    ): Promise<Location | Location[] | null> {
         // #995: on the method name of an implementation header (`Base.Open PROCEDURE(*STRING s)`)
         // the body is this one. The member-access branch below read it as `Base.Open` with no
         // arguments, and opened the first overload's body.
@@ -574,6 +577,12 @@ export class ImplementationProvider {
                         const access = await this.dottedAccess.resolve(receiver, memberName, document, position.line, paramCount);
                         if (access) {
                             const member = access.member;
+                            // #1008: a call through an interface reference runs the bodies the
+                            // implementing classes write for the interface's method.
+                            if (access.receiverKind === 'interface') {
+                                const bodies = await this.interfaceMethodBodies(member.file, member.line, memberName, document, token);
+                                if (bodies) return bodies;
+                            }
                             if (ProcedureUtils.containsProcedureKeyword(member.type)) { // #247
                                 const body = await this.findMethodImplementationCrossFile(
                                     member.className, memberName, document, paramCount ?? 0,
@@ -600,6 +609,14 @@ export class ImplementationProvider {
 
         // Pattern 2: Method declaration in a class (use SolutionManager for cross-file lookup)
         const tokens = this.tokenCache.getTokens(document);
+
+        // #1008: a method prototype in an INTERFACE body - its implementing classes' bodies. The
+        // in-file fallback below took the first `X.Method` body, a class's own same-named method.
+        const prototypeLabel = /^[A-Za-z_][\w:]*/.exec(line)?.[0];
+        if (prototypeLabel && position.character <= prototypeLabel.length &&
+            tokens.some(t => t.line === position.line && t.subType === TokenType.InterfaceMethod)) {
+            return await this.interfaceMethodBodies(document.uri, position.line, prototypeLabel, document, token);
+        }
         
         // First try to detect using subType
         let tokenAtPosition = tokens.find(t =>
@@ -680,6 +697,23 @@ export class ImplementationProvider {
         }
 
         return null;
+    }
+
+    /**
+     * #1008 — the bodies of the interface method whose prototype is at `file`:`line`: one, several
+     * (each implementing class writes its own), or null for none, and for a line no INTERFACE holds.
+     */
+    private async interfaceMethodBodies(
+        file: string,
+        line: number,
+        methodName: string,
+        document: TextDocument,
+        token?: CancellationToken
+    ): Promise<Location | Location[] | null> {
+        this.referencesProvider ??= new ReferencesProvider();
+        const bodies = await this.referencesProvider.findInterfaceMethodBodies(file, line, methodName, document, token);
+        if (!bodies?.length) return null;
+        return bodies.length === 1 ? bodies[0] : bodies;
     }
 
     /**
