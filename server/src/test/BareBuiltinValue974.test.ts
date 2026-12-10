@@ -112,9 +112,9 @@ suite('#974 the undeclared-variable check reads the same boundaries', () => {
     }
 
     // A value is checked as any undeclared name is: the same code with the ordinary name
-    // Amount2 in its place is the control. (The check does not look at every position: a value
-    // after THEN or ELSE, or on a continuation line, is not checked for any name. The control
-    // keeps these tests about the built-in reading, not about that.)
+    // Amount2 in its place is the control. (Since #984 a value after THEN or ELSE, or on a
+    // continuation line, is checked too; the control keeps these tests about the built-in
+    // reading.)
     for (const [what, code, name] of [
         ['`X = Today;`', ['  X = Today; YIELD'], 'Today'],
         ['`x = today` in lower case', ['  x = today'], 'today'],

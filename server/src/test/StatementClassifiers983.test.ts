@@ -220,8 +220,8 @@ suite('#984 the undeclared-variable check reads every statement of a line', () =
     };
 
     for (const [what, code, at] of [
-        ['after THEN on the IF line', ['  IF X THEN B = Amount2.'], '4:17'],
-        ['after ELSE on the same line', ['  IF X THEN B = 1 ELSE B = Amount2.'], '4:28'],
+        ['after THEN on the IF line', ['  IF X THEN B = Amount2.'], '4:16'],
+        ['after ELSE on the same line', ['  IF X THEN B = 1 ELSE B = Amount2.'], '4:27'],
         ['after ELSE on a line of its own', ['  IF X', '    B = 1', '  ELSE B = Amount2', '  END'], '6:11'],
         ['on a continuation line', ['  B = |', '    Amount2'], '5:4'],
         ['on a continuation line after THEN', ['  IF X THEN B = |', '    Amount2.'], '5:4'],

@@ -5,7 +5,8 @@ import { TokenHelper } from '../../utils/TokenHelper';
 import { KeywordService } from '../../utils/KeywordService';
 import { BuiltinFunctionService } from '../../utils/BuiltinFunctionService';
 import { isBuiltinCallOrStatementAt } from '../../utils/BuiltinUse'; // #967, #974
-import { documentLines } from '../../utils/ContinuedReceiver';
+import { documentLines, LineReader } from '../../utils/ContinuedReceiver';
+import { continuesLineAbove } from '../../utils/StatementPosition'; // #984
 import { CompilerFlagService } from '../../utils/CompilerFlagService'; // #420
 import { SymbolFinderService, resetSymbolFinderPerfStats, readSymbolFinderPerfStats } from '../../services/SymbolFinderService';
 import { StructureDeclarationIndexer } from '../../utils/StructureDeclarationIndexer';
@@ -244,7 +245,8 @@ async function augmentDeclaredViaSymbolFinder(
         // (`thisStartup.Module`) tokenize as TokenType.StructureField — the Variable-only gate
         // here meant the COLLECT pass flagged their leading name while this AUGMENT pass never
         // attempted to resolve it: the diagnostic condemned names it never looked up.
-        if (t.type !== TokenType.Variable && t.type !== TokenType.StructureField && t.type !== TokenType.Property) continue;
+        if (t.type !== TokenType.Variable && t.type !== TokenType.StructureField && t.type !== TokenType.Property &&
+            t.type !== TokenType.Class) continue; // #984: `Amount2.` (detectCheckableName decides)
         if (!ctx.isInsideCode(t.line)) continue;
         const candidate = detectCheckableName(t, document);
         if (!candidate) continue;
@@ -370,12 +372,13 @@ function collectUndeclaredDiagnostics(ctx: ScopeContext, document: TextDocument)
         bucket.push(t);
     }
 
-    for (const [line, lineTokens] of tokensByLine) {
-        if (!isInsideCode(line)) continue;
-
+    // #984: each statement, not each line: a value after THEN, ELSE or `;`, or on a line that
+    // continues the one above, is read as on a line of its own.
+    const docLines = document.getText().split(/\r?\n/);
+    for (const lineTokens of codeStatements(tokensByLine, isInsideCode, n => docLines[n])) {
         // Assignment check: LHS (v1 + v2 sub-feature 3 dotted) + RHS
-        // (v2 sub-feature 1) fire when the first significant token on the
-        // line resolves to a checkable name shape — bare identifier OR
+        // (v2 sub-feature 1) fire when the first significant token of the
+        // statement resolves to a checkable name shape — bare identifier OR
         // dotted-access scope.
         const first = firstSignificant(lineTokens, 0);
         const lhsCandidate = first ? detectCheckableName(first, document) : null;
@@ -419,6 +422,41 @@ function collectUndeclaredDiagnostics(ctx: ScopeContext, document: TextDocument)
 
     logger.info(`[#62] scanned ${startLen} tokens, ${ctx.codeRanges.length} code ranges, ${diagnostics.length} diagnostics`);
     return diagnostics;
+}
+
+/**
+ * #984 - the statements of the code lines, each as its tokens in order. A line splits at `;`,
+ * THEN and ELSE (`IF X THEN B = 1 ELSE B = 2.` is the condition and two statements), and a
+ * line that continues the one above (`B = |` then `Amount2`) joins the statement that line
+ * ends with. The `|` itself and comments are left out.
+ */
+function codeStatements(tokensByLine: Map<number, Token[]>, isInsideCode: (line: number) => boolean, lineOf: LineReader): Token[][] {
+    const statements: Token[][] = [];
+    let current: Token[] = [];
+    let lastLine = -2;
+    const lines = [...tokensByLine.keys()].sort((a, b) => a - b);
+    for (const line of lines) {
+        if (!isInsideCode(line)) continue;
+        if (!(lastLine === line - 1 && continuesLineAbove(lineOf, line))) {
+            current = [];
+            statements.push(current);
+        }
+        lastLine = line;
+        const lineTokens = tokensByLine.get(line)!;
+        const lastCode = [...lineTokens].reverse().find(t => t.type !== TokenType.Comment);
+        for (const t of lineTokens) {
+            if (t.type === TokenType.Comment || t.type === TokenType.LineContinuation) continue;
+            if (t === lastCode && t.value === '|') continue;
+            const upper = t.value.toUpperCase();
+            if (t.value === ';' || upper === 'THEN' || upper === 'ELSE') {
+                current = [];
+                statements.push(current);
+                continue;
+            }
+            current.push(t);
+        }
+    }
+    return statements.filter(s => s.length > 0);
 }
 
 function firstSignificant(lineTokens: Token[], fromIndex: number): Token | undefined {
@@ -477,12 +515,22 @@ interface CheckableName {
     name: string;
     length: number;
 }
+/** #984 - a Class token that is a bare word closed by a terminating period: `Amount2.`, not `Amount2.Field`. */
+function isTerminatedName(token: Token, document: TextDocument): boolean {
+    if (token.type !== TokenType.Class || !/^[A-Za-z_][A-Za-z0-9_]*$/.test(token.value)) return false;
+    const end = token.start + token.value.length;
+    const after = document.getText({ start: { line: token.line, character: end }, end: { line: token.line, character: end + 2 } });
+    return /^\.(?![A-Za-z0-9_:])/.test(after);
+}
+
 function detectCheckableName(token: Token, document: TextDocument): CheckableName | null {
     // Bare-identifier shape — `TokenType.Variable`, and since #967 the Property words (Size,
     // Width, Text...) the tokenizer sets apart: bare in code, they are names like any other. Dotted shapes
     // (`Obj.Field`) tokenise as `TokenType.StructureField` so the dotted
     // branch below also accepts that type.
-    if (token.type === TokenType.Variable || token.type === TokenType.Property) {
+    // #984: a capitalised word right before a terminating period (`B = Amount2.`) arrives as a
+    // Class token; it is the same bare name.
+    if (token.type === TokenType.Variable || token.type === TokenType.Property || isTerminatedName(token, document)) {
         if (!containsSpecialChars(token.value)) {
             if (BUILT_IN_IDENTIFIERS.has(token.value.toUpperCase())) return null;
             // #124 — Clarion operator/control-flow keywords (AND/OR/XOR/NOT/TO/BY/...)
