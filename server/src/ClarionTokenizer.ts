@@ -920,7 +920,11 @@ export class ClarionTokenizer {
                     // structure passes still expect absent here (signatures are read from raw line
                     // text, so overload resolution is unaffected). Keeping the old single-char
                     // advance there leaves declaration tokenization untouched.
-                    const identMatch = inCodeSection ? /^[A-Za-z_]\w*/.exec(line.slice(position)) : null;
+                    //
+                    // #996 — a word straight after a '.' is a member name in any section, never a
+                    // structure keyword: `Bag.Queue PROCEDURE` read as `Bag.ueue` without this.
+                    const afterDot = position > 0 && line[position - 1] === '.';
+                    const identMatch = inCodeSection || afterDot ? /^[A-Za-z_]\w*/.exec(line.slice(position)) : null;
                     if (identMatch) {
                         this.tokens.push({
                             type: TokenType.Variable,
