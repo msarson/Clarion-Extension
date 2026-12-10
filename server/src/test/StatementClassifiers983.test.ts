@@ -4,7 +4,7 @@ import { CallHierarchyItem, Diagnostic, Location } from 'vscode-languageserver/n
 import { ClarionTokenizer, Token } from '../ClarionTokenizer';
 import { TokenCache } from '../TokenCache';
 import { setServerInitialized } from '../serverState';
-import { validateUnresolvedProcedureCalls } from '../providers/diagnostics/UnresolvedProcedureCallDiagnostics';
+import { isCall, validateUnresolvedProcedureCalls } from '../providers/diagnostics/UnresolvedProcedureCallDiagnostics';
 import { validateUndeclaredVariables } from '../providers/diagnostics/UndeclaredVariableDiagnostics';
 import { ProcedureCallDetector } from '../providers/utils/ProcedureCallDetector';
 import { ReferencesProvider } from '../providers/ReferencesProvider';
@@ -244,5 +244,63 @@ suite('#984 the undeclared-variable check reads every statement of a line', () =
             '    X',
             '  X = 1; B = X',
         ]), []);
+    });
+});
+
+suite('#983 a column-0 data declaration is no call', () => {
+    // A label at column 0 starts a statement only in CODE: in a data section (a procedure's, or a
+    // ROUTINE's DATA) `Thing  SomeClass` declares Thing, it calls nothing.
+    const SRC = [
+        'Work PROCEDURE()',     // 0
+        'Fm       OtherClass',  // 1  procedure data
+        '  CODE',               // 2
+        '  DO Tidy',            // 3
+        '  DO Other',           // 4
+        '  RETURN',             // 5
+        'Tidy ROUTINE',         // 6
+        '  DATA',               // 7
+        'Thing    SomeClass',   // 8  routine data
+        '  CODE',               // 9
+        'Lbl  Foo',             // 10 a call: the routine's code
+        'Other ROUTINE',        // 11
+        'Lbl2  Foo',            // 12 a call: a routine without DATA is all code
+    ];
+    const text = SRC.join('\r\n');
+    const tokens = () => new ClarionTokenizer(text).tokenize();
+    const callAt = (line: number, word: string): boolean => {
+        const toks = tokens();
+        const i = toks.findIndex(t => t.line === line && t.value === word);
+        assert.ok(i >= 0, `no ${word} token on line ${line}`);
+        return isCall(toks, i, n => SRC[n]);
+    };
+    const detectorAt = (line: number, word: string): boolean => {
+        const doc = TextDocument.create('file:///t983data.clw', 'clarion', 1, text);
+        const character = SRC[line].indexOf(word);
+        const at = { line, character };
+        return ProcedureCallDetector.isProcedureCallOrReference(doc, at,
+            { start: at, end: { line, character: character + word.length } }).isProcedure;
+    };
+
+    for (const [what, line, word] of [
+        ["in a procedure's data", 1, 'OtherClass'],
+        ["in a ROUTINE's DATA", 8, 'SomeClass'],
+    ] as Array<[string, number, string]>) {
+        test(`the type of a declaration ${what} is no call (unresolved and PRIVATE checks, call hierarchy)`, () => {
+            assert.strictEqual(callAt(line, word), false);
+        });
+        test(`the type of a declaration ${what} is no call (hover, Go to Definition)`, () => {
+            assert.strictEqual(detectorAt(line, word), false);
+        });
+    }
+
+    test('control: a bare call after a label in the code of a ROUTINE, with or without DATA, is a call', () => {
+        assert.deepStrictEqual([callAt(10, 'Foo'), callAt(12, 'Foo'), detectorAt(10, 'Foo'), detectorAt(12, 'Foo')],
+            [true, true, true, true]);
+    });
+
+    test('the unresolved check flags the calls and neither declaration', async () => {
+        const doc = TextDocument.create('file:///t983data.clw', 'clarion', 1, text);
+        const d = await validateUnresolvedProcedureCalls(tokens(), doc, () => false, true, async () => 'unresolved');
+        assert.deepStrictEqual(d.map(x => `${x.range.start.line}:${x.range.start.character}`).sort(), ['10:5', '12:6']);
     });
 });
