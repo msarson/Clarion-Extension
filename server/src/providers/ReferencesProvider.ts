@@ -171,10 +171,10 @@ export class ReferencesProvider {
     /** #924 — the MAP lookup Go to Definition uses at a procedure call. */
     private mapResolver = new MapProcedureResolver();
     /**
-     * #994 — the child → parent pairs a family was built from, for the PARENT rule
+     * #994 — every parent of each class label a family was built from, for the PARENT rule
      * (findMemberReferencesInFile's isInTargetClass).
      */
-    private familyParents = new WeakMap<Set<string>, Map<string, string>>();
+    private familyParents = new WeakMap<Set<string>, Map<string, Set<string>>>();
 
     constructor() {
         this.tokenCache = TokenCache.getInstance();
@@ -2482,8 +2482,10 @@ export class ReferencesProvider {
      * the same signature hides it - static binding: its calls, its SELF calls and those through
      * its own receivers run its method - so it leaves the family with its whole subtree. A class
      * label declared more than once (a module's many `ThisWindow`) leaves only when every
-     * declaration of it hides the member. The child → parent pairs are kept for the PARENT rule
-     * (familyParents).
+     * declaration of it hides the member. Every parent of each label is kept (a generated app's
+     * ThisWindow derives from WindowManager in one procedure and from ReportManager in another):
+     * a label joins the family when any of its parents is in it, leaves with a hidden subtree
+     * only when all of them leave, and its parents serve the PARENT rule (familyParents).
      */
     private async buildClassFamily(
         declaringClass: string,
@@ -2493,7 +2495,7 @@ export class ReferencesProvider {
     ): Promise<Set<string>> {
         const refIdx = ReferenceCountIndex.getInstance();
         const family = new Set<string>([declaringClass.toLowerCase()]);
-        const pairs = new Map<string, string>(); // childLower → parentLower, accumulated
+        const pairs = new Map<string, Set<string>>(); // childLower → every parentLower read, accumulated
         // #994: per class label, how many declarations were read and how many redeclare the member.
         const declarations = new Map<string, number>();
         const hidingDeclarations = new Map<string, number>();
@@ -2529,7 +2531,9 @@ export class ReferencesProvider {
                 let cm: RegExpExecArray | null;
                 while ((cm = CLASS_DERIVATION_RE.exec(text)) !== null) {
                     const child = cm[1].toLowerCase();
-                    pairs.set(child, cm[2].toLowerCase());
+                    const parents = pairs.get(child) ?? new Set<string>();
+                    parents.add(cm[2].toLowerCase());
+                    pairs.set(child, parents);
                     if (hidden && memberRe) {
                         declarations.set(child, (declarations.get(child) ?? 0) + 1);
                         if (this.classBodyDeclares(text, cm.index, memberRe, hidden.signature)) {
@@ -2544,8 +2548,8 @@ export class ReferencesProvider {
             let changed = true;
             while (changed) {
                 changed = false;
-                for (const [child, parentLower] of pairs) {
-                    if (family.has(parentLower) && !family.has(child)) {
+                for (const [child, parents] of pairs) {
+                    if (!family.has(child) && [...parents].some(p => family.has(p))) {
                         family.add(child);
                         changed = true;
                     }
@@ -2570,8 +2574,11 @@ export class ReferencesProvider {
                 let grew = true;
                 while (grew) {
                     grew = false;
-                    for (const [child, parentLower] of pairs) {
-                        if (gone.has(parentLower) && !gone.has(child) && child !== declaringLower) {
+                    for (const [child, parents] of pairs) {
+                        if (gone.has(child) || child === declaringLower || !family.has(child)) continue;
+                        // Below the hider through every parent it has in the family.
+                        const inFamily = [...parents].filter(p => family.has(p));
+                        if (inFamily.length > 0 && inFamily.every(p => gone.has(p))) {
                             gone.add(child);
                             grew = true;
                         }
@@ -3060,8 +3067,8 @@ export class ReferencesProvider {
             const scope = methodScopes.find(s => line >= s.startLine && line <= s.endLine);
             if (!scope) return false; // not inside any known method
             if (viaParent && classFamily && familyParents) {
-                const parent = familyParents.get(scope.classLower);
-                return !!parent && classFamily.has(parent);
+                const parents = familyParents.get(scope.classLower);
+                return !!parents && [...parents].some(p => classFamily.has(p));
             }
             // Accept if the method's class is the declaring class or any subclass
             return classFamily ? classFamily.has(scope.classLower) : scope.classLower === classLower;
@@ -3779,13 +3786,14 @@ export class ReferencesProvider {
         // Read the declaration line from the in-memory TextDocument when possible
         // (declaration is in the same file as the cursor); fall back to disk read.
         let declLineText: string | null = null;
+        // #994: read whole (logicalLine), as findReferencesInFile reads the declarations it
+        // compares this signature with; a prototype continued with `|` keeps its comment out.
         if (document && document.uri === symbolInfo.location.uri) {
-            const docLines = document.getText().split(/\r?\n/);
-            declLineText = docLines[symbolInfo.location.line] ?? null;
+            declLineText = logicalLine(document.getText().split(/\r?\n/), symbolInfo.location.line) || null;
         }
         if (!declLineText) {
-            const declFile = decodeURIComponent(symbolInfo.location.uri.replace(/^file:\/\/\//i, '')).replace(/\//g, '\\');
-            declLineText = getDeclarationLineText(declFile, symbolInfo.location.line);
+            const diskText = this.readFileTextForUri(symbolInfo.location.uri);
+            declLineText = diskText === null ? null : logicalLine(diskText.split(/\r?\n/), symbolInfo.location.line) || null;
         }
         if (!declLineText || !ProcedureUtils.containsProcedureKeyword(declLineText)) return undefined; // #247: PROCEDURE ≡ FUNCTION
 
@@ -3804,13 +3812,12 @@ export class ReferencesProvider {
         const declTokens = this.getTokensForUri(symbolInfo.location.uri);
         if (declTokens && declTokens.length > 0) {
             const nameLower = symbolInfo.token.value.toLowerCase();
-            const declFsPath = decodeURIComponent(symbolInfo.location.uri.replace(/^file:\/\/\//i, '')).replace(/\//g, '\\');
             const sameDocLines = (document && document.uri === symbolInfo.location.uri)
                 ? document.getText().split(/\r?\n/)
                 : null;
+            const declFileLines = sameDocLines ?? this.readFileTextForUri(symbolInfo.location.uri)?.split(/\r?\n/) ?? null;
             const readDeclLine = (line: number): string | null =>
-                sameDocLines ? (sameDocLines[line] ?? null)
-                             : getDeclarationLineText(declFsPath, line);
+                declFileLines ? (logicalLine(declFileLines, line) || null) : null; // #994: read whole
             const candidates: Array<{ signature: string; declarationLine: number }> = [];
             for (const t of declTokens) {
                 if (!TokenHelper.isProcedureOrFunction(t)) continue;
