@@ -266,8 +266,12 @@ export function isCall(tokens: Token[], i: number): boolean {
     if (t.type !== TokenType.Variable) return false;
     const prev = tokens[i - 1];
     if (prev && prev.line === t.line) return false;
-    if (!next || next.line !== t.line) return true;
-    return next.type === TokenType.EndStatement && (!tokens[i + 2] || tokens[i + 2].line !== t.line);
+    // A comment after a bare call (`Tidy  ! note`) leaves it a call.
+    let n = i + 1;
+    while (tokens[n]?.line === t.line && tokens[n].type === TokenType.Comment) n++;
+    const after = tokens[n];
+    if (!after || after.line !== t.line) return true;
+    return after.type === TokenType.EndStatement && (!tokens[n + 1] || tokens[n + 1].line !== t.line);
 }
 
 /**

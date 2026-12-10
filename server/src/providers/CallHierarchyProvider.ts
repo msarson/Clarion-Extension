@@ -62,7 +62,11 @@ function isCallable(t: Token): boolean {
  */
 function memberCallAt(tokens: Token[], i: number, lineOf: (n: number) => string): { name: string; start: number } | null {
     const t = tokens[i];
-    const dotBefore = (k: number) => lineOf(tokens[k].line)[tokens[k].start - 1] === '.';
+    // A dot right after `)` ends a statement (`IF a THEN b().Close(1)`): no member's.
+    const dotBefore = (k: number) => {
+        const text = lineOf(tokens[k].line);
+        return text[tokens[k].start - 1] === '.' && text[tokens[k].start - 2] !== ')';
+    };
     let name: string;
     let start: number;
     if (t.type === TokenType.StructureField && t.value.includes('.')) {
@@ -76,25 +80,32 @@ function memberCallAt(tokens: Token[], i: number, lineOf: (n: number) => string)
         return null;
     }
     if (!/^[A-Za-z_]/.test(name)) return null;
-    const next = tokens[i + 1];
-    if (next && next.line === t.line && next.value === '(') return { name, start };
+    if (tokens[i + 1]?.line === t.line && tokens[i + 1].value === '(') return { name, start };
 
-    // A bare statement: nothing but a terminator follows the member on its line...
-    const endsStatement = !next || next.line !== t.line ||
-        (next.type === TokenType.EndStatement && (!tokens[i + 2] || tokens[i + 2].line !== t.line));
+    // A bare statement: nothing follows the member on its line but a comment, or a terminator
+    // (`.` before an ELSE or another statement, `;`)...
+    let n = i + 1;
+    while (tokens[n]?.line === t.line && tokens[n].type === TokenType.Comment) n++;
+    const next = tokens[n];
+    const endsStatement = !next || next.line !== t.line || next.type === TokenType.EndStatement || next.value === ';';
     if (!endsStatement) return null;
-    // ...and its receiver starts the statement (back over the chain and any `|` continuation).
+    // ...and its receiver starts the statement (back over the chain, any `|` continuation and
+    // a comment beside it).
     let head = i;
-    while (head > 0 && (tokens[head].type === TokenType.LineContinuation || dotBefore(head))) head--;
+    while (head > 0 && (tokens[head].type === TokenType.LineContinuation || tokens[head].type === TokenType.Comment || dotBefore(head))) head--;
     const before = tokens[head - 1];
     const startsStatement = !before ||
         (before.line !== tokens[head].line && before.type !== TokenType.LineContinuation) ||
-        before.value === ';' || /^(THEN|ELSE)$/i.test(before.value);
+        before.value === ';' || before.type === TokenType.EndStatement || /^(THEN|ELSE)$/i.test(before.value);
     return startsStatement ? { name, start } : null;
 }
 
-/** The argument list written after `from` on the line, upper-cased (`(1, X)`), or ''. */
-function argumentText(lineText: string, from: number): string {
+/**
+ * The argument list written after `from` on the line, upper-cased (`(1, X)`); '' with none, and
+ * null when it does not close on the line: what follows a `|` is not on it, so two such calls
+ * read alike here and must not share a memo key.
+ */
+function argumentText(lineText: string, from: number): string | null {
     let i = from;
     while (lineText[i] === ' ' || lineText[i] === '\t') i++;
     if (lineText[i] !== '(') return '';
@@ -103,7 +114,19 @@ function argumentText(lineText: string, from: number): string {
         if (lineText[j] === '(') depth++;
         else if (lineText[j] === ')' && --depth === 0) return lineText.slice(i, j + 1).toUpperCase();
     }
-    return lineText.slice(i).toUpperCase();
+    return null;
+}
+
+/**
+ * #977 review — the memo key of the member call at tokens[i]: calls with one key resolve alike.
+ * A one-token member call (`SELF.Open(1)`) is known by its receiver, member and arguments, in
+ * `scope`; a chain's tail or a continued member, whose receiver is not in its token, and a call
+ * whose arguments run onto the next line, only by its place.
+ */
+function memberCallKey(tokens: Token[], i: number, member: { name: string; start: number }, lineOf: (n: number) => string, scope: string): string {
+    const t = tokens[i];
+    const args = t.type === TokenType.StructureField ? argumentText(lineOf(t.line), member.start + member.name.length) : null;
+    return args === null ? `@${t.line}:${t.start}` : `${scope}|${t.value.toUpperCase()}${args}`;
 }
 
 export class CallHierarchyProvider {
@@ -197,11 +220,25 @@ export class CallHierarchyProvider {
             for (const r of refs ?? []) byUri.set(r.uri, [...(byUri.get(r.uri) ?? []), r]);
             const sameFile = (a: string, b: string) => decodeURIComponent(a).toLowerCase() === decodeURIComponent(b).toLowerCase();
             for (const [uri, locs] of byUri) {
+                if (cancel?.isCancellationRequested) break;
                 const target = await this.load(uri);
                 if (!target) continue;
                 const { tokens } = target;
                 const lineOf = this.lineReader(target.document);
+                // #981 review: a member site resolves once per key in a file (see memberCallKey). SELF
+                // and PARENT mean one class in all its methods here; any other receiver is a name
+                // the procedure may declare for itself, so its scope is that procedure.
+                const memo = new Map<string, Promise<CallHierarchyItem | null>>();
+                const scopeOf = (t: Token) => {
+                    const owner = this.procedureOwning(tokens, t.line);
+                    const label = owner?.label ?? '';
+                    const receiver = t.value.slice(0, t.value.indexOf('.')).toUpperCase();
+                    return receiver === 'SELF' || receiver === 'PARENT'
+                        ? `class ${label.includes('.') ? label.slice(0, label.lastIndexOf('.')).toUpperCase() : label.toUpperCase()}`
+                        : `proc ${label.toUpperCase()}@${owner?.line ?? -1}`;
+                };
                 for (const loc of locs) {
+                    if (cancel?.isCancellationRequested) break;
                     const { line, character } = loc.range.start;
                     // A prototype / implementation line declares the name; it is not a call.
                     // (isProcedureOrFunction alone also matches a Function CALL token — the
@@ -213,7 +250,13 @@ export class CallHierarchyProvider {
                     const holder = tokens.findIndex(t => t.line === line && t.start <= character && character < t.start + t.value.length);
                     const member = holder >= 0 ? memberCallAt(tokens, holder, lineOf) : null;
                     if (member && member.start === character) {
-                        const to = await this.resolveCallee(target.document, { line, character: character + 1 }, cancel);
+                        const key = memberCallKey(tokens, holder, member, lineOf, scopeOf(tokens[holder]));
+                        let resolving = memo.get(key);
+                        if (!resolving) {
+                            resolving = this.resolveCallee(target.document, { line, character: character + 1 }, cancel);
+                            memo.set(key, resolving);
+                        }
+                        const to = await resolving;
                         if (!to || !sameFile(to.uri, item.uri) || to.range.start.line !== item.range.start.line) continue;
                         const from = this.containerOf(tokens, line);
                         const fromItem = from ? this.itemFor(uri, tokens, from) : this.programItem(uri, tokens);
@@ -259,19 +302,17 @@ export class CallHierarchyProvider {
         };
 
         for (let i = 0; i < tokens.length; i++) {
+            if (cancel?.isCancellationRequested) break;
             const t = tokens[i];
             if (t.line < (data?.kind === 'program' ? first : first + 1) || t.line > last) continue;
             const routine = this.routineCalledByDo(tokens, i);
             if (routine) { add(this.itemFor(item.uri, tokens, routine), this.rangeOf(t)); continue; }
             // #977: a member call is resolved at the member, as Go to Implementation / Definition
-            // resolve it there; it is never a built-in or a MAP procedure. One written as a single
-            // token is remembered by its receiver, member and arguments; a chain's tail or a
-            // continued member, whose receiver is not in its token, by its place.
+            // resolve it there; it is never a built-in or a MAP procedure. One item is one scope
+            // (its SELF, its locals), so the key needs none (see memberCallKey).
             const member = memberCallAt(tokens, i, lineOf);
             if (member) {
-                const memberKey = t.type === TokenType.StructureField
-                    ? `.${t.value.toUpperCase()}${argumentText(lineOf(t.line), member.start + member.name.length)}`
-                    : `@${t.line}:${t.start}`;
+                const memberKey = memberCallKey(tokens, i, member, lineOf, '');
                 let resolving = memo.get(memberKey);
                 if (!resolving) {
                     resolving = this.resolveCallee(document, { line: t.line, character: member.start + 1 }, cancel);
@@ -290,12 +331,11 @@ export class CallHierarchyProvider {
             // under it is the callee; a genuine built-in call resolves to nothing, once per name.
             if (t.type !== TokenType.Attribute && !builtins.isBuiltin(name) && (keywords.isKeyword(name) || directives.isDirective(name))) continue;
             if (name.toUpperCase() === 'DO') continue;
-            const receiver = tokens[i - 1]?.line === t.line && (tokens[i - 1].type === TokenType.StructureField || tokens[i - 1].value === '.')
-                ? tokens[i - 1].value : '';
             // #967: a built-in's name is read by its argument count: `CLIP(T)` beside a user
-            // `Clip(STRING,LONG)` is the built-in, no call of the procedure.
+            // `Clip(STRING,LONG)` is the built-in, no call of the procedure. (A call with a
+            // receiver is a member call, answered above.)
             let count = '';
-            if (!receiver && builtins.isBuiltin(name)) {
+            if (builtins.isBuiltin(name)) {
                 const lineText = lineOf(t.line);
                 count = String(callArgumentCount(name, lineText, t.start) ?? '');
                 const countKey = `${name.toUpperCase()}/${count}`;
@@ -306,7 +346,7 @@ export class CallHierarchyProvider {
                 }
                 if (builtin) continue;
             }
-            const key = `${receiver}|${name.toUpperCase()}|${count}`;
+            const key = `${name.toUpperCase()}|${count}`;
             let pending = memo.get(key);
             if (!pending) { pending = this.resolveCallee(document, { line: t.line, character: t.start + 1 }, cancel); memo.set(key, pending); }
             const to = await pending;
