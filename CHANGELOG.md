@@ -110,6 +110,7 @@ All notable changes to the Clarion Extension are documented here.
 
 - **Introduce EQUATE sees a `|` continuation that is followed by a comment.** On a continuation line of a data declaration, the EQUATE went between the declaration's lines instead of before its first line when the line above ended `| ! note`. [#905](https://github.com/msarson/Clarion-Extension/issues/905)
 - **Introduce EQUATE and the MAP declaration quick fixes place their edit by the text the editor holds.** When the program file they edit was open with unsaved changes, the new line was placed by the saved file's line numbers and could land in the wrong place. [#941](https://github.com/msarson/Clarion-Extension/issues/941)
+- **Rename on a prefixed field offers the field name only.** On `REC:Qty` the rename box held the whole `REC:Qty` while the rename rewrote only `Qty`, so keeping the prefix wrote `REC:REC:NewQty`. The box now holds `Qty`, and a new name that includes the prefix is refused. [#964](https://github.com/msarson/Clarion-Extension/issues/964)
 
 #### Performance
 

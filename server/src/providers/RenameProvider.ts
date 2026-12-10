@@ -131,9 +131,10 @@ export class RenameProvider {
             const info = await this.memberLocator.resolveDotAccess(receiver, member, document).catch(() => null);
             if (info?.file) declarationUris.push(info.file);
         }
+        let definitions: Location[] = [];
         if (declarationUris.length === 0) {
-            const def = await this.definitionProvider.provideDefinition(document, position).catch(() => null);
-            for (const loc of def ? (Array.isArray(def) ? def : [def]) : []) declarationUris.push(loc.uri);
+            definitions = await this.definitionsAt(document, position);
+            for (const loc of definitions) declarationUris.push(loc.uri);
         }
         // #528 — a symbol declared in a generated file is refused from anywhere.
         const generatedReason = this.generatedDeclarationRefusal(declarationUris, word);
@@ -182,7 +183,47 @@ export class RenameProvider {
             };
         }
 
+        // #964 - a prefixed field written with its prefix (`REC:Qty`, cursor on either part):
+        // the rename rewrites the field's name only, so only that name is offered. Offered the
+        // whole `REC:Qty`, a user who kept the prefix got `REC:REC:NewQty`. Narrowed only when
+        // the declaration is a field of a PRE structure whose label is the part after the
+        // colon: a procedure whose own label holds a colon (#922) keeps its whole name. With
+        // the cursor on the prefix the range does not hold the cursor; VS Code asks only that
+        // it is on the cursor's line.
+        const lastColon = word.lastIndexOf(':');
+        if (lastColon > 0) {
+            const field = this.prefixedFieldAt(definitions, document);
+            if (field && field.label.toLowerCase() === word.slice(lastColon + 1).toLowerCase()) {
+                return {
+                    start: { line: wordRange.start.line, character: wordRange.start.character + lastColon + 1 },
+                    end: wordRange.end,
+                };
+            }
+        }
+
         return wordRange;
+    }
+
+    /** #964 - the Go to Definition answer at `position`, as locations; empty when there is none. */
+    private async definitionsAt(document: TextDocument, position: { line: number; character: number }): Promise<Location[]> {
+        const def = await this.definitionProvider.provideDefinition(document, position).catch(() => null);
+        return (def ? (Array.isArray(def) ? def : [def]) : []) as Location[];
+    }
+
+    /**
+     * #964 - the field of a PRE structure that `definitions` lands on: its label and its prefix.
+     * Null when the declaration is anything else, a procedure whose label holds a colon included.
+     */
+    private prefixedFieldAt(definitions: Location[], document: TextDocument): { label: string; prefix: string } | null {
+        for (const loc of definitions) {
+            const tokens = loc.uri === document.uri
+                ? this.tokenCache.getTokens(document)
+                : this.tokenCache.getTokensForClosedFile(loc.uri);
+            const field = tokens.find(t =>
+                t.line === loc.range.start.line && t.start === loc.range.start.character && !!t.structurePrefix);
+            if (field) return { label: field.value, prefix: field.structurePrefix! };
+        }
+        return null;
     }
 
     /**
@@ -217,6 +258,21 @@ export class RenameProvider {
         const overrideReason = await this.overrideRefusal(document, position, oldName);
         if (overrideReason) {
             throw new ResponseError(ErrorCodes.InvalidRequest, overrideReason);
+        }
+
+        // #964 - a field's label cannot carry its prefix: `REC:NewQty` typed for `Qty` would be
+        // written as `REC:REC:NewQty` at each prefixed use. Asked only when the new name holds a
+        // colon, so an ordinary rename pays nothing; a colon-named procedure (#922) is no field.
+        // On the declaration itself Go to Definition answers nothing: the word there is the label.
+        if (newName.includes(':')) {
+            const definitions = await this.definitionsAt(document, position);
+            const field = this.prefixedFieldAt(
+                definitions.length > 0 ? definitions : [{ uri: document.uri, range: wordRange }], document);
+            if (field) {
+                throw new ResponseError(ErrorCodes.InvalidRequest,
+                    `Cannot rename '${field.label}' to '${newName}': a field name cannot include its prefix. ` +
+                    `Type the new name without '${field.prefix}:'; each ${field.prefix}: use keeps its prefix.`);
+            }
         }
 
         // Gather all reference locations (include declaration so it gets renamed too).
