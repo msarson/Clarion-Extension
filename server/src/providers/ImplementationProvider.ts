@@ -577,9 +577,10 @@ export class ImplementationProvider {
                         const access = await this.dottedAccess.resolve(receiver, memberName, document, position.line, paramCount);
                         if (access) {
                             const member = access.member;
-                            // #1008: a call through an interface reference runs the bodies the
+                            // #1008: a call through an interface reference - a variable, or a class
+                            // member read as a chain (`SELF.I.Shut`) - runs the bodies the
                             // implementing classes write for the interface's method.
-                            if (access.receiverKind === 'interface') {
+                            if (member.isInterface) {
                                 const bodies = await this.interfaceMethodBodies(member.file, member.line, memberName, document, token);
                                 // Cancelled: no answer at all. The fallback below could name a
                                 // class's own method of the same name.

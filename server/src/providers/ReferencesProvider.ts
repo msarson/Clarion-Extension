@@ -847,10 +847,14 @@ export class ReferencesProvider {
         // Collect all files to search: project files + current file
         const filesToSearch: string[] = [document.uri];
         // #934 — a Set beside the list: includes() made collecting the files quadratic.
-        const listed = new Set<string>(filesToSearch);
+        // #1008 — keyed by the canonical, case-folded URI: the project's files and the include
+        // scan's MODULE files spell one file differently, and it was searched twice.
+        const fileKey = (uri: string) => toCanonicalUri(uri).toLowerCase();
+        const listed = new Set<string>(filesToSearch.map(fileKey));
         const addFile = (uri: string): boolean => {
-            if (listed.has(uri)) return false;
-            listed.add(uri);
+            const key = fileKey(uri);
+            if (listed.has(key)) return false;
+            listed.add(key);
             filesToSearch.push(uri);
             return true;
         };
@@ -1429,9 +1433,10 @@ export class ReferencesProvider {
                 // typed-variable lookup below read a local `ThisWindow CLASS(Base)` as Base, #642; they
                 // stay as the fallback for what the resolver does not name.)
                 const access = await resolveAnchor();
-                // #1008 — a call through an interface reference (`I &IShut`, `I.Shut(1)`) is a
-                // use of the interface's method: it lists what its prototype lists, bodies included.
-                if (access?.receiverKind === 'interface') {
+                // #1008 — a call through an interface reference (`I &IShut`, `I.Shut(1)`, or a
+                // class member `SELF.I.Shut(1)`, read as a chain) is a use of the interface's
+                // method: it lists what its prototype lists, bodies included.
+                if (access?.member.isInterface) {
                     const declared = await this.interfacePrototypeAt(access.member.file, access.member.line, memberName, document);
                     if (declared) {
                         this.trace({ route: 'interface-call', word });
