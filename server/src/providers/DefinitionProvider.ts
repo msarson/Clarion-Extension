@@ -19,7 +19,7 @@ import { controlsOf, resolveFieldEquate } from '../utils/FieldEquateResolver';
 import { TokenHelper } from '../utils/TokenHelper';
 import { resolveEnclosingClassName } from '../utils/EnclosingClassResolver';
 import { BuiltinFunctionService } from '../utils/BuiltinFunctionService'; // #374
-import { isBuiltinCallAt } from '../utils/BuiltinUse'; // #963
+import { isBuiltinCallAt, mayBeBuiltinUse } from '../utils/BuiltinUse'; // #963, #974
 import { UserPrototypes } from '../utils/UserPrototypes'; // #967
 import { pathToCanonicalUri } from '../utils/UriUtils';
 import { labelLocation, labelRange } from '../utils/ProcedureNameRange'; // #690, #697
@@ -1368,7 +1368,9 @@ export class DefinitionProvider {
         // cold cross-file walk below (the one-time ~12-20s first-ever build) —
         // it would only prove the miss the hard way. The cheap in-file label
         // fallback further down still runs.
-        const wordIsBuiltin = BuiltinFunctionService.getInstance().isBuiltin(word);
+        // #974: only where the built-in may be meant; `X = Today` names the program's own Today.
+        const wordIsBuiltin = BuiltinFunctionService.getInstance().isBuiltin(word) &&
+            mayBeBuiltinUse(documentLines(document), position.line, position.character, word);
 
         // MEMBER parent chain (including the parent's INCLUDE chain) — reaches
         // further than findSymbol's direct-parent global step.

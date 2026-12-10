@@ -30,7 +30,7 @@ import { continuesPreviousLine } from '../../utils/PrefixChain';
 import { BranchInfo } from '../../tokenizer/TokenTypes';
 import { TextDocument } from 'vscode-languageserver-textdocument';
 import { documentLines } from '../../utils/ContinuedReceiver';
-import { isMemberStart, isWrittenAsCall } from '../../utils/BuiltinUse'; // #963
+import { isBuiltinCallOrStatementAt, isMemberStart, isWrittenAsCall } from '../../utils/BuiltinUse'; // #963, #974
 import * as path from 'path';
 import LoggerManager from '../../logger';
 
@@ -1566,6 +1566,10 @@ export class HoverRouter {
         const callableBare = this.builtinService.canCallWithoutArguments(word);
         const kind = callableBare && !this.builtinService.returnsValue(word) ? 'statement' as const : 'function' as const;
         if (!isActualCall && callableBare) {
+            // #974 — only as the whole statement (`YIELD`) or a call continued past a line break.
+            // As a value (`X = Today`, `IF ERRORCODE THEN`) the name is an ordinary one: the
+            // variable tiers answer, and nothing does when the program declares none.
+            if (!isBuiltinCallOrStatementAt(documentLines(document), position.line, wordRange.start.character, word)) return null;
             return this.formatter.formatBuiltin(word, signatures, 0, undefined, undefined, kind);
         }
         if (!isActualCall) {

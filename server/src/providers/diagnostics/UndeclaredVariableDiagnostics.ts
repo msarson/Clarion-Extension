@@ -4,7 +4,8 @@ import { Token, TokenType } from '../../ClarionTokenizer';
 import { TokenHelper } from '../../utils/TokenHelper';
 import { KeywordService } from '../../utils/KeywordService';
 import { BuiltinFunctionService } from '../../utils/BuiltinFunctionService';
-import { isWrittenAsCall } from '../../utils/BuiltinUse'; // #967
+import { isBuiltinCallOrStatementAt } from '../../utils/BuiltinUse'; // #967, #974
+import { documentLines } from '../../utils/ContinuedReceiver';
 import { CompilerFlagService } from '../../utils/CompilerFlagService'; // #420
 import { SymbolFinderService, resetSymbolFinderPerfStats, readSymbolFinderPerfStats } from '../../services/SymbolFinderService';
 import { StructureDeclarationIndexer } from '../../utils/StructureDeclarationIndexer';
@@ -476,17 +477,8 @@ function makeDiagnostic(token: Token, name: string, length: number): Diagnostic 
  * which only a declaration of the program's own can answer.
  */
 function isBuiltinCallOrStatement(token: Token, document: TextDocument): boolean {
-    if (!BuiltinFunctionService.getInstance().isBuiltin(token.value)) return false;
-    const line = document.getText({ start: { line: token.line, character: 0 }, end: { line: token.line + 1, character: 0 } });
-    if (isWrittenAsCall(line, token.start, token.value)) return true;
-    const before = line.slice(0, token.start);
-    const after = line.slice(token.start + token.value.length);
-    // A name the line continues after (`X = CLIP |` then `(T)` below; a `|` that ends the line,
-    // before any comment, not the OR operator of `Size | Y`) may be a call written
-    // across the break; the built-in reading is kept.
-    if (/^\s*\|\s*(?:!.*)?\s*$/.test(after)) return true;
-    // A whole statement: alone on its line, or after a `;` that ends the one before (`OF 1 ; YIELD`).
-    return /(?:^|;)\s*$/.test(before) && /^\s*(?:[;!]|$)/.test(after);
+    // #974: the one reading hover, Go to Definition and references share (utils/BuiltinUse).
+    return isBuiltinCallOrStatementAt(documentLines(document), token.line, token.start, token.value);
 }
 
 interface CheckableName {
