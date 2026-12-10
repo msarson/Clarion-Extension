@@ -5,7 +5,8 @@ import { ClarionTokenizer, Token } from '../ClarionTokenizer';
 import { TokenCache } from '../TokenCache';
 import { setServerInitialized } from '../serverState';
 import { isCall, validateUnresolvedProcedureCalls } from '../providers/diagnostics/UnresolvedProcedureCallDiagnostics';
-import { validateUndeclaredVariables } from '../providers/diagnostics/UndeclaredVariableDiagnostics';
+import { validateUndeclaredVariables, validateUndeclaredVariablesAsync } from '../providers/diagnostics/UndeclaredVariableDiagnostics';
+import { SymbolFinderService } from '../services/SymbolFinderService';
 import { ProcedureCallDetector } from '../providers/utils/ProcedureCallDetector';
 import { ReferencesProvider } from '../providers/ReferencesProvider';
 import { CallHierarchyProvider } from '../providers/CallHierarchyProvider';
@@ -234,6 +235,16 @@ suite('#984 the undeclared-variable check reads every statement of a line', () =
 
     test('an assignment target after THEN is flagged', () => {
         assert.deepStrictEqual(flagged(['  IF X THEN Amount2 = 1.']), ['Amount2@4:12']);
+    });
+
+    test('a bare call closed by its period (`Tidy.`) is not looked up as a variable; a value closed by one is', async () => {
+        const text = procedure(['  IF X THEN Tidy.', '  IF X', '    Tidy2.', '  END', '  IF X THEN B = Amount2.']);
+        const doc = TextDocument.create('file:///u984s.clw', 'clarion', 1, text);
+        const queried: string[] = [];
+        const finder = { findSymbol: async (word: string) => { queried.push(word.toUpperCase()); return null; } } as unknown as SymbolFinderService;
+        setServerInitialized(true);
+        await validateUndeclaredVariablesAsync(new ClarionTokenizer(text).tokenize(), doc, finder);
+        assert.deepStrictEqual(queried.filter(w => /^(TIDY|TIDY2|AMOUNT2)$/.test(w)).sort(), ['AMOUNT2']);
     });
 
     test('control: declared names on the same shapes are not flagged', () => {
