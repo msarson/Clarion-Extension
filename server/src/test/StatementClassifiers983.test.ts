@@ -1,0 +1,248 @@
+import * as assert from 'assert';
+import { TextDocument } from 'vscode-languageserver-textdocument';
+import { CallHierarchyItem, Diagnostic, Location } from 'vscode-languageserver/node';
+import { ClarionTokenizer, Token } from '../ClarionTokenizer';
+import { TokenCache } from '../TokenCache';
+import { setServerInitialized } from '../serverState';
+import { validateUnresolvedProcedureCalls } from '../providers/diagnostics/UnresolvedProcedureCallDiagnostics';
+import { validateUndeclaredVariables } from '../providers/diagnostics/UndeclaredVariableDiagnostics';
+import { ProcedureCallDetector } from '../providers/utils/ProcedureCallDetector';
+import { ReferencesProvider } from '../providers/ReferencesProvider';
+import { CallHierarchyProvider } from '../providers/CallHierarchyProvider';
+
+/**
+ * #983, #984, #990 - every feature reads a line's statements the same way, as the compiler does.
+ *
+ * Each shape below compiles and runs on Clarion 10.0.12567 and 12.0.14204 (see the issues'
+ * comments). A bare call (a procedure with no parameters, no brackets) is a whole statement: it
+ * starts at the start of a line that does not continue the one above, after a column-0 label,
+ * after `;`, or after THEN or ELSE; it ends at the end of the line, a comment, `;`, a terminating
+ * period (with or without a space before it), or ELSE. ELSIF and OF need a `;` first. A `|`
+ * continues the statement onto the next line, so the first word there starts none; a call may
+ * have its argument list after the break (`Foo |` then `(1)`).
+ */
+
+const CALLS: Array<[string, string[], string]> = [
+    ['after THEN, ELSE after it', ['  IF X THEN Foo ELSE Shut(1).'], 'Foo'],
+    ['after ELSE, ended by the period', ['  IF X THEN X = 1 ELSE Foo.'], 'Foo'],
+    ['after THEN, ended by the period', ['  IF X THEN Foo.'], 'Foo'],
+    ['after `OF 1;` in a one-line CASE', ['  CASE X; OF 1; Foo; OF 2; X = 1.'], 'Foo'],
+    ['after `OF 2;`, ended by the period', ['  CASE X; OF 1; X = 1; OF 2; Foo.'], 'Foo'],
+    ['ended by a period after a space', ['  IF X', '    Foo .'], 'Foo'],
+    ['after a column-0 label', ['Lbl  Foo'], 'Foo'],
+    ['after a column-0 label, a comment after it', ['Lbl  Foo  ! note'], 'Foo'],
+];
+
+/** The line and column of the word `word` in the last line of `code` that holds it. */
+function positionOf(code: string[], word: string, firstLine: number): { line: number; character: number } {
+    for (let i = code.length - 1; i >= 0; i--) {
+        const m = new RegExp(`(?<![A-Za-z0-9_])${word}(?![A-Za-z0-9_])`).exec(code[i]);
+        if (m) return { line: firstLine + i, character: m.index };
+    }
+    throw new Error(`no ${word} in ${JSON.stringify(code)}`);
+}
+
+suite('#983/#990 the unresolved-procedure check reads every bare call statement', () => {
+    const procedure = (code: string[]) => [
+        'Work PROCEDURE()',
+        'X        LONG',
+        'Loc      LONG',
+        '  CODE',
+        ...code,
+        '  RETURN',
+    ].join('\n');
+    async function flagged(code: string[]): Promise<string[]> {
+        const text = procedure(code);
+        const doc = TextDocument.create('file:///t983u.clw', 'clarion', 1, text);
+        const tokens = new ClarionTokenizer(text).tokenize();
+        const d = await validateUnresolvedProcedureCalls(tokens, doc, name => /^(Shut)$/i.test(name), true, async () => 'unresolved');
+        return d.map(x => String(x.message).replace(/^Procedure '/, '').replace(/'.*$/, '')).sort();
+    }
+
+    for (const [what, code] of CALLS) {
+        test(`a bare call ${what} is flagged`, async () => {
+            assert.deepStrictEqual(await flagged(code), ['Foo']);
+        });
+    }
+
+    test('a call with its argument list after a `|` (`Foo |` then `(1)`) is flagged', async () => {
+        assert.deepStrictEqual(await flagged(['  Foo |', '    (1)']), ['Foo']);
+    });
+
+    test('both bare calls of a one-line CASE are flagged', async () => {
+        assert.deepStrictEqual(await flagged(['  CASE X; OF 1; Foo; OF 2; Bar.']), ['Bar', 'Foo']);
+    });
+
+    test('the first word of a continuation line is no call (#990)', async () => {
+        assert.deepStrictEqual(await flagged(['  IF X THEN Loc = Loc + |', '    Total.']), []);
+    });
+
+    test('a continuation line in a plain block is no call either (#990)', async () => {
+        assert.deepStrictEqual(await flagged(['  IF X', '    Loc = Loc + |', '      Total.']), []);
+    });
+
+    test('control: a value is no call', async () => {
+        assert.deepStrictEqual(await flagged(['  X = Foo']), []);
+    });
+});
+
+suite('#983 Go to Definition and hover read every bare call statement (ProcedureCallDetector)', () => {
+    const isProcedure = (code: string[], word: string) => {
+        const lines = ['Work PROCEDURE()', 'X        LONG', 'Loc      LONG', '  CODE', ...code, '  RETURN'];
+        const doc = TextDocument.create('file:///t983d.clw', 'clarion', 1, lines.join('\r\n'));
+        const at = positionOf(code, word, 4);
+        const range = { start: at, end: { line: at.line, character: at.character + word.length } };
+        return ProcedureCallDetector.isProcedureCallOrReference(doc, at, range).isProcedure;
+    };
+
+    for (const [what, code, word] of CALLS) {
+        test(`a bare call ${what} is a call`, () => {
+            assert.strictEqual(isProcedure(code, word), true);
+        });
+    }
+
+    test('a bare call ended by the period (`Foo.`) is a call', () => {
+        assert.strictEqual(isProcedure(['  IF X', '    Foo.'], 'Foo'), true);
+    });
+
+    test('a call with its argument list after a `|` (`Foo |` then `(1)`) is a call', () => {
+        assert.strictEqual(isProcedure(['  Foo |', '    (1)'], 'Foo'), true);
+    });
+
+    test('the first word of a continuation line is no call (#990)', () => {
+        assert.strictEqual(isProcedure(['  IF X THEN Loc = Loc + |', '    Total.'], 'Total'), false);
+    });
+
+    test('control: a value is no call', () => {
+        assert.strictEqual(isProcedure(['  X = Foo'], 'Foo'), false);
+    });
+});
+
+suite('#983 Find All References reads every bare call statement (usedAsProcedure)', () => {
+    const provider = new ReferencesProvider() as any;
+    const mayBe = (ReferencesProvider as any).mayBeUsedAsProcedure as (tokens: Token[], loc: Location) => boolean;
+    const read = (code: string[], word: string) => {
+        const lines = ['  PROGRAM', '  MAP', '  END', 'Foo LONG', 'X   LONG', 'Loc LONG', '  CODE', ...code, '  X = 2'];
+        const doc = TextDocument.create('file:///c:/t983r/refs.clw', 'clarion', 1, lines.join('\r\n'));
+        const tokens = new ClarionTokenizer(doc.getText()).tokenize();
+        const at = positionOf(code, word, 7);
+        const loc = Location.create(doc.uri, { start: at, end: { line: at.line, character: at.character + word.length } });
+        return { used: provider.usedAsProcedure(doc, loc) as boolean, mayBe: mayBe(tokens, loc) };
+    };
+
+    for (const [what, code, word] of CALLS) {
+        test(`a bare call ${what} is a call, to the token pre-check too`, () => {
+            assert.deepStrictEqual(read(code, word), { used: true, mayBe: true });
+        });
+    }
+
+    test('a call with its argument list after a `|` (`Foo |` then `(1)`) is a call', () => {
+        assert.deepStrictEqual(read(['  Foo |', '    (1)'], 'Foo'), { used: true, mayBe: true });
+    });
+
+    test('a name continued into an assignment (`Foo |` then `= 5`) is no call', () => {
+        assert.strictEqual(read(['  Foo |', '    = 5'], 'Foo').used, false);
+    });
+
+    test('the first word of a continuation line is no call', () => {
+        assert.strictEqual(read(['  IF X THEN Loc = Loc + |', '    Foo.'], 'Foo').used, false);
+    });
+});
+
+suite('#990 call hierarchy: outgoing calls read every bare call statement', () => {
+    const SRC = [
+        '  PROGRAM',                              // 0
+        '  MAP',                                  // 1
+        'Helper      PROCEDURE()',                // 2
+        'Helper2     PROCEDURE()',                // 3
+        'Shut        PROCEDURE(LONG)',            // 4
+        '  END',                                  // 5
+        'ObjType     CLASS,TYPE',                 // 6
+        'Reset         PROCEDURE()',              // 7
+        '          END',                          // 8
+        'Obj         ObjType',                    // 9
+        'X           LONG',                       // 10
+        '  CODE',                                 // 11
+        '  RETURN',                               // 12
+        'Main        PROCEDURE()',                // 13
+        '  CODE',                                 // 14
+        '  IF X THEN Helper ELSE Shut(1).',       // 15
+        '  CASE X; OF 1; Helper; OF 2; Helper2.', // 16
+        'Lbl  Helper',                            // 17
+        'Lbl2 Obj.Reset',                         // 18
+        '  RETURN',                               // 19
+        'Helper      PROCEDURE()',                // 20
+        '  CODE',                                 // 21
+        'Helper2     PROCEDURE()',                // 22
+        '  CODE',                                 // 23
+        'Shut        PROCEDURE(LONG n)',          // 24
+        '  CODE',                                 // 25
+        'ObjType.Reset PROCEDURE()',              // 26
+        '  CODE',                                 // 27
+    ].join('\n');
+
+    let doc: TextDocument;
+    let provider: CallHierarchyProvider;
+    suiteSetup(() => {
+        setServerInitialized(true);
+        doc = TextDocument.create('file:///c:/callhier983/main.clw', 'clarion', 1, SRC);
+        TokenCache.getInstance().getTokens(doc);
+        provider = new CallHierarchyProvider();
+    });
+
+    test('outgoing calls of Main list each call site', async () => {
+        const main = (await provider.prepare(doc, { line: 13, character: 1 }))![0] as CallHierarchyItem;
+        const calls = await provider.outgoingCalls(main);
+        const sites = calls.map(c => `${c.to.name}: ${c.fromRanges.map(r => `${r.start.line}:${r.start.character}`).sort().join(' ')}`).sort();
+        assert.deepStrictEqual(sites, [
+            'Helper: 15:12 16:17 17:5',
+            'Helper2: 16:32',
+            'ObjType.Reset: 18:9',
+            'Shut: 15:24',
+        ]);
+    });
+});
+
+suite('#984 the undeclared-variable check reads every statement of a line', () => {
+    const procedure = (code: string[]) => [
+        'Work PROCEDURE()',
+        'X        LONG',
+        'B        LONG',
+        '  CODE',
+        ...code,
+        '  RETURN',
+    ].join('\n');
+    const flagged = (code: string[]) => {
+        const text = procedure(code);
+        const doc = TextDocument.create('file:///u984.clw', 'clarion', 1, text);
+        return validateUndeclaredVariables(new ClarionTokenizer(text).tokenize(), doc)
+            .map((d: Diagnostic) => `${String(d.message).match(/'([^']+)'/)?.[1] ?? ''}@${d.range.start.line}:${d.range.start.character}`).sort();
+    };
+
+    for (const [what, code, at] of [
+        ['after THEN on the IF line', ['  IF X THEN B = Amount2.'], '4:17'],
+        ['after ELSE on the same line', ['  IF X THEN B = 1 ELSE B = Amount2.'], '4:28'],
+        ['after ELSE on a line of its own', ['  IF X', '    B = 1', '  ELSE B = Amount2', '  END'], '6:11'],
+        ['on a continuation line', ['  B = |', '    Amount2'], '5:4'],
+        ['on a continuation line after THEN', ['  IF X THEN B = |', '    Amount2.'], '5:4'],
+        ['after a `;`', ['  X = 1; B = Amount2'], '4:13'],
+    ] as Array<[string, string[], string]>) {
+        test(`a value ${what} is flagged`, () => {
+            assert.deepStrictEqual(flagged(code), [`Amount2@${at}`]);
+        });
+    }
+
+    test('an assignment target after THEN is flagged', () => {
+        assert.deepStrictEqual(flagged(['  IF X THEN Amount2 = 1.']), ['Amount2@4:12']);
+    });
+
+    test('control: declared names on the same shapes are not flagged', () => {
+        assert.deepStrictEqual(flagged([
+            '  IF X THEN B = X.',
+            '  IF X THEN B = 1 ELSE B = X.',
+            '  B = |',
+            '    X',
+            '  X = 1; B = X',
+        ]), []);
+    });
+});

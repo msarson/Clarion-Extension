@@ -186,20 +186,22 @@ suite('#982 the token pre-check is a superset of the text test', () => {
         ['  X = 1; Foo', true],
         ['  Foo ! a comment', true],
         ['  IF X THEN Foo.', true],
-        ['  IF X THEN Foo ELSE X = 1.'],    // the text test reads no call here (#983)
+        ['  IF X THEN Foo ELSE X = 1.', true], // ELSE may follow a bare call on its line (#983)
         ['  IF X THEN X = 1 ELSE Foo.', true],
         ['  IF X THEN Foo ; X = 1.', true],
         ['  Foo(1)', true],
         ['  Foo (1)', true],
         ['  START(Foo)', true],
         ['  START( Foo )', true],
-        ['  Foo |', true],
-        ['  Foo | ! a comment', true],
-        ['  Foo|!a comment', true],
+        // A `|` continues the statement: a call only with its argument list on the next line (#983).
+        ['  Foo |\r\n    (1)', true],
+        ['  Foo | ! a comment\r\n    (1)', true],
+        ['  Foo|!a comment\r\n    (1)', true],
+        ['  Foo |\r\n    = 5'],
         ['  Foo.', true],
-        ['  Foo .'],                        // the text test reads no call here (#983)
-        ['Lbl Foo'],
-        ['Lbl  Foo;'],
+        ['  Foo .', true],                  // a space before the terminating period (#983)
+        ['Lbl Foo', true],                  // a column-0 label before the call (#983)
+        ['Lbl  Foo;', true],
         ['  Foo = 1'],
         ['  X = Foo'],
         ['  X = Foo &|'],

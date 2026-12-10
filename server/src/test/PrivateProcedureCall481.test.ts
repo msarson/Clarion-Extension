@@ -158,6 +158,22 @@ suite('#481 — a call to a PRIVATE MAP prototype from another module is reporte
         assertOneWarningFor(await diagnose('modB.clw'), 'HiddenProc', 4, 2);
     });
 
+    // #990: the check reads a bare call wherever a statement may start, as the unresolved-call
+    // check does (compiled, C10/C12: each is a call). It kept a call test of its own that read
+    // only a name alone on its line.
+    for (const [what, statements, line, character] of [
+        ['after THEN, ELSE after it', ['  IF X THEN HiddenProc ELSE X = 1.'], 4, 12],
+        ['after ELSE', ['  IF X THEN X = 1 ELSE HiddenProc.'], 4, 23],
+        ['after `OF 1;` in a one-line CASE', ['  CASE X; OF 1; HiddenProc; OF 2; X = 1.'], 4, 17],
+        ['ended by the period that closes an IF', ['  IF X', '    HiddenProc.'], 5, 4],
+        ['after a column-0 label', ['Lbl  HiddenProc'], 4, 5],
+    ] as Array<[string, string[], number, number]>) {
+        test(`a bare statement call ${what} is reported (#990)`, async () => {
+            build({ modB: modBCalling(statements) });
+            assertOneWarningFor(await diagnose('modB.clw'), 'HiddenProc', line, character);
+        });
+    }
+
     test('a PRIVATE prototype with no MODULE() wrapper belongs to the PROGRAM file', async () => {
         build({
             map: ['LocalPriv  PROCEDURE(),PRIVATE', ...DEFAULT_MAP],
