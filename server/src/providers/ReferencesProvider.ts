@@ -3022,8 +3022,11 @@ export class ReferencesProvider {
         const chainReceiverMayMatch = (receiverLower: string): boolean =>
             typeChecksChains || !chainPrefixLower || receiverLower === chainPrefixLower;
         const addChainHit = (location: Location, receiver: string): void => {
-            if (pendingChains && (typeChecksChains || !chainPrefixLower)) pendingChains.push({ location, receiver, line: location.range.start.line });
-            else locations.push(location);
+            if (pendingChains && (typeChecksChains || !chainPrefixLower)) {
+                pendingChains.push({ location, receiver, line: location.range.start.line });
+            } else {
+                locations.push(location);
+            }
         };
 
         /**
