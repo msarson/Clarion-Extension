@@ -160,6 +160,72 @@ suite('A label named like a control, attribute or keyword, as a receiver (#980)'
         assert.ok(!onLine(tokens, 10).some(t => t.type === TokenType.StructureField), at(10));
     });
 
+    test('SELECT(?Box) keeps the field equate', () => {
+        const tokens = tokenize(['  PROGRAM', '  MAP', '  END', '  CODE', '  SELECT(?Box)']);
+        assert.strictEqual(onLine(tokens, 4).map(show).join(' '), 'Function:SELECT@2 Delimiter:(@8 FieldEquateLabel:?Box@9 Delimiter:)@13');
+    });
+
+    test('a one-line IF whose statement is a call through Box ends at its own period', () => {
+        const lines = [
+            '  PROGRAM',                             // 0
+            '  MAP',                                 // 1
+            '  END',                                 // 2
+            'Box        CLASS',                      // 3
+            'Go           PROCEDURE',                // 4
+            '           END',                        // 5
+            'y          LONG',                       // 6
+            '  CODE',                                // 7
+            '  IF y THEN Box.Go.',                   // 8
+            '  IF y THEN Box.Go().',                 // 9
+            '  y = 1',                               // 10
+        ];
+        const tokens = tokenize(lines);
+        for (const line of [8, 9]) {
+            const at = onLine(tokens, line).map(show).join(' ');
+            const ifs = onLine(tokens, line).find(t => t.type === TokenType.Structure);
+            assert.strictEqual(ifs?.finishesAt, line, `the IF closes on its own line: ${at}`);
+            assert.ok(onLine(tokens, line).some(t => t.type === TokenType.StructureField && t.value === 'Box.Go'), at);
+            assert.strictEqual(TokenType[onLine(tokens, line).slice(-1)[0].type], 'EndStatement', at);
+        }
+    });
+
+    test('structures closed by periods still open and close around uses through Module', () => {
+        const lines = [
+            '  PROGRAM',                             // 0
+            '  MAP',                                 // 1
+            '  END',                                 // 2
+            'Module     CLASS',                      // 3
+            'Dims         GROUP',                    // 4
+            'Wide           LONG',                   // 5
+            '             .',                        // 6
+            'Go           PROCEDURE',                // 7
+            '           .',                          // 8
+            'Grp        GROUP',                      // 9
+            'n            LONG',                     // 10
+            '           .',                          // 11
+            'z          LIKE(Module.Dims.Wide)',     // 12
+            '  CODE',                                // 13
+            '  Module.Dims.Wide = 1',                // 14
+            '  LOOP 2 TIMES',                        // 15
+            '    n = Module.Dims.Wide',              // 16
+            '  .',                                   // 17
+            '  Module.Go()',                         // 18
+        ];
+        const tokens = tokenize(lines);
+        const opener = (line: number) => onLine(tokens, line).find(t => t.type === TokenType.Structure);
+        for (const [line, value, closes] of [[3, 'CLASS', 8], [4, 'GROUP', 6], [9, 'GROUP', 11], [15, 'LOOP', 17]] as Array<[number, string, number]>) {
+            const s = opener(line);
+            assert.ok(s, `a structure on line ${line}: ${onLine(tokens, line).map(show).join(' ')}`);
+            assert.strictEqual(s!.value.toUpperCase(), value);
+            assert.strictEqual(s!.finishesAt, closes, `${value} on line ${line} closes on line ${closes}`);
+        }
+        for (const line of [12, 14, 16, 18]) {
+            assert.ok(onLine(tokens, line).some(t => t.type === TokenType.StructureField && /^Module\./.test(t.value)),
+                `Module is a receiver on line ${line}: ${onLine(tokens, line).map(show).join(' ')}`);
+            assert.ok(!onLine(tokens, line).some(t => t.type === TokenType.Structure), `no structure opens on line ${line}`);
+        }
+    });
+
     // What the split broke: the uses through the receiver, found from the member.
 
     const sources = (w: string): Sources => ({
