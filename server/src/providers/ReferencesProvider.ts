@@ -1192,7 +1192,8 @@ export class ReferencesProvider {
                 locations.push(...byName.filter(callsTheOverload));
                 continue;
             }
-            const callDoc = callSite && toCanonicalUri(fileUri).toLowerCase() === callSiteKey ? callSite.document : document;
+            const callDoc = callSite && (fileUri === callSite.document.uri || toCanonicalUri(fileUri).toLowerCase() === callSiteKey)
+                ? callSite.document : document;
             const calls = await this.interfaceCallsInFile(fileUri, callDoc, methodName, referenceNames, owners, byName, token);
             if (calls === null) return null;
             locations.push(...calls.filter(callsTheOverload));
@@ -1456,6 +1457,8 @@ export class ReferencesProvider {
                     const declared = await this.interfacePrototypeAt(access.member.file, access.member.line, memberName, document);
                     if (declared) {
                         this.trace({ route: 'interface-call', word });
+                        // The receiver's last segment joins referenceNames. For `SELF.IFace.F()`
+                        // that is the interface name itself, which names no reference - harmless.
                         return this.provideInterfaceMethodReferences(
                             memberName, declared.ifaceName, declared.doc, context.includeDeclaration, token, declared.overload,
                             { document, receiverName: beforeDot.substring(beforeDot.lastIndexOf('.') + 1) });

@@ -583,7 +583,10 @@ export class ImplementationProvider {
                             if (member.isInterface) {
                                 // `SELF.IFace.F()` (or `Cls.IFace.F()`) in a class implementing IFace
                                 // dispatches to that class's own `Cls.IFace.F`; through a reference
-                                // (`I.F()`, `SELF.I.F()`) it may be any implementer's.
+                                // (`I.F()`, `SELF.I.F()`) it may be any implementer's. `obj.IFace.F()`
+                                // with obj a variable does not narrow: segments[0] names a variable,
+                                // not a class, so no body matches it and every implementer's body is
+                                // listed - on purpose, as obj's class is not looked up here.
                                 const segments = receiver.split('.');
                                 const owner = segments.length === 2 && segments[1].toLowerCase() === member.className.toLowerCase()
                                     ? (/^self$/i.test(segments[0]) ? resolveEnclosingClassName(document, position.line) ?? undefined : segments[0])
