@@ -181,6 +181,7 @@ const SOURCES: Sources = {
         '  PARENT.Run(n)',                          // 8
     ],
 };
+
 /** Each implementation header, with the column of its method name, and its own prototype. */
 const HEADERS: Array<{ file: string; line: number; character: number; prototype: string; item: string }> = [
     { file: 'base.clw', line: 3, character: 6, prototype: 'base.inc:1', item: 'Base.Open@base.clw:3' },
@@ -256,16 +257,28 @@ suite('Derived methods implemented in a MEMBER module (#993, #991)', () => {
     // #993 review: the class-body scan behind F12 and hover reads a method named Queue, Group or
     // Record as a method; taken for a structure that never closes, it skipped the rest of the body.
     // F12 reaches these through a later fallback too, so the scan is asked directly.
-    test('the class-body scan finds the methods of a class that has methods named Queue, Group and Record', () => {
-        const doc = fx.open('bag.clw');
+    /** Each header of the file, with the prototype the class-body scan finds for it, and the one it should. */
+    const scanned = (file: string): { found: string[]; expected: string[] } => {
+        const doc = fx.open(file);
         const tokens = TokenCache.getInstance().getTokens(doc);
         const lines = doc.getText().split(/\r?\n/);
-        const found = HEADERS.filter(h => h.file === 'bag.clw').map(h => {
+        const headers = HEADERS.filter(h => h.file === file);
+        const found = headers.map(h => {
             const [cls, method] = lines[h.line].split(/\s+/)[0].split('.');
             const d = new MethodOverloadResolver().findMethodDeclaration(cls, method, doc, tokens, 1, lines[h.line]);
             return `${cls}.${method} -> ${d ? showLocation(d.file, d.line) : 'none'}`;
         });
-        assert.deepStrictEqual(found, HEADERS.filter(h => h.file === 'bag.clw').map(h => `${h.item.split('@')[0]} -> ${h.prototype}`));
+        return { found, expected: headers.map(h => `${h.item.split('@')[0]} -> ${h.prototype}`) };
+    };
+
+    test('the class-body scan finds the methods of a class that has methods named Queue, Group and Record', () => {
+        const { found, expected } = scanned('bag.clw');
+        assert.deepStrictEqual(found, expected);
+    });
+
+    test('the class-body scan reads past a one-line GROUP, END with a comment and a lone period', () => {
+        const { found, expected } = scanned('tidy.clw');
+        assert.deepStrictEqual(found, expected);
     });
 
     // #991
