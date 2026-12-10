@@ -24,7 +24,7 @@ interface DllProjectLike {
 import { TokenHelper } from '../utils/TokenHelper';
 import { ChainedPropertyResolver, ChainedMemberInfo } from '../utils/ChainedPropertyResolver';
 import { documentLines, LineReader, textBeforeDot as receiverTextBeforeDot } from '../utils/ContinuedReceiver';
-import { classBodyNesting, countParametersInCall, countParametersInDeclaration, getDeclarationLineText, isVirtualPrototype, logicalLine } from '../utils/ClassMemberScan';
+import { classBodyNesting, countParametersInCall, countParametersInDeclaration, isVirtualPrototype, logicalLine } from '../utils/ClassMemberScan';
 import { MemberLocatorService } from '../services/MemberLocatorService';
 import { DottedAccessResolver } from '../services/DottedAccessResolver';
 import { resolveEnclosingClassName } from '../utils/EnclosingClassResolver';
@@ -1831,22 +1831,20 @@ export class ReferencesProvider {
         const docFsNorm = decodeURIComponent(document.uri.replace(/^file:\/\/\//i, ''))
             .replace(/\//g, '\\').replace(/\\/g, '/').toLowerCase();
 
+        // #998: each declaration read whole (logicalLine), so a prototype continued with `|` gives
+        // its full signature, as every other signature comparison here reads it.
         let lookupTokens: Token[] | null = null;
         let getLineText: (line: number) => string;
         if (declFsNorm === docFsNorm) {
             lookupTokens = this.tokenCache.getTokens(document);
             const docLines = document.getText().split(/\r?\n/);
-            getLineText = (line) => docLines[line] ?? '';
+            getLineText = (line) => logicalLine(docLines, line);
         } else {
             lookupTokens = this.getTokensForUri(declUri);
             // Try TokenCache for in-memory documents first; fall back to disk for production-loaded files.
-            const cachedText = this.tokenCache.getDocumentTextByUriCaseInsensitive(declUri);
-            if (cachedText) {
-                const declLines = cachedText.split(/\r?\n/);
-                getLineText = (line) => declLines[line] ?? '';
-            } else {
-                getLineText = (line) => getDeclarationLineText(declFsPath, line) ?? '';
-            }
+            const declText = this.tokenCache.getDocumentTextByUriCaseInsensitive(declUri) ?? this.readFileTextForUri(declUri);
+            const declLines = declText === null ? [] : declText.split(/\r?\n/);
+            getLineText = (line) => logicalLine(declLines, line);
         }
         if (!lookupTokens || lookupTokens.length === 0) return result;
 

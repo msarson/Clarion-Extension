@@ -14,7 +14,7 @@ import { MemberLocatorService } from '../services/MemberLocatorService';
 import { DefinitionProvider } from './DefinitionProvider';
 import { DottedAccessResolver } from '../services/DottedAccessResolver';
 import { MethodOverloadResolver } from '../utils/MethodOverloadResolver';
-import { countParametersInCall, countParametersInDeclaration, getDeclarationLineText, isVirtualPrototype } from '../utils/ClassMemberScan';
+import { countParametersInCall, countParametersInDeclaration, isVirtualPrototype, logicalLine } from '../utils/ClassMemberScan';
 import { toCanonicalUri } from '../utils/UriUtils';
 import { ChainedPropertyResolver } from '../utils/ChainedPropertyResolver';
 import { documentLines, textBeforeDot as receiverTextBeforeDot } from '../utils/ContinuedReceiver';
@@ -427,13 +427,15 @@ export class RenameProvider {
             return signature ? { className: info.className, signature } : null;
         }
 
-        // A prototype in a class body: the innermost CLASS around the line.
+        // A prototype in a class body: the innermost CLASS around the line. Read whole (#998): a
+        // VIRTUAL or DERIVED on a `|` continuation line counts.
         const label = onLine.find(t => t.type === TokenType.Label && t.start === 0 && t.value.toLowerCase() === memberLower);
         if (label) {
             const owner = tokens.filter(t =>
                 t.type === TokenType.Structure && t.line < label.line &&
                 t.finishesAt !== undefined && t.finishesAt >= label.line).pop();
-            return owner?.subType === TokenType.Class && owner.label ? { className: owner.label, signature: cursorLine } : null;
+            const signature = logicalLine(document.getText().split(/\r?\n/), position.line);
+            return owner?.subType === TokenType.Class && owner.label ? { className: owner.label, signature } : null;
         }
 
         // A dotted access: `SELF.Open(...)`, `SELF.Ref.Open(...)`, `obj.Open`.
@@ -455,14 +457,21 @@ export class RenameProvider {
         return signature ? { className: access.member.className, signature } : null;
     }
 
-    /** A line of a file: the open document's text, a cached buffer, else the file on disk. */
+    /**
+     * A declaration of a file read whole (logicalLine, #853/#998: an attribute or parameters on a
+     * `|` continuation line count): the open document's text, a cached buffer, else the file on
+     * disk.
+     */
     private lineOf(file: string, line: number, document: TextDocument): string | null {
         const uri = /^file:/i.test(file) ? file : 'file:///' + file.replace(/\\/g, '/');
-        const text = toCanonicalUri(uri).toLowerCase() === toCanonicalUri(document.uri).toLowerCase()
+        let text = toCanonicalUri(uri).toLowerCase() === toCanonicalUri(document.uri).toLowerCase()
             ? document.getText()
             : this.tokenCache.getDocumentTextByUriCaseInsensitive(uri);
-        if (text) return text.split(/\r?\n/)[line] ?? null;
-        return getDeclarationLineText(file, line);
+        if (!text) {
+            try { text = readSourceText(/^file:/i.test(file) ? this.uriToPath(file) : file); }
+            catch { return null; }
+        }
+        return logicalLine(text.split(/\r?\n/), line) || null;
     }
 
     /** #528 — the reference set gathered by the last pre-flight, reused by provideRename. */

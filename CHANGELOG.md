@@ -75,6 +75,7 @@ All notable changes to the Clarion Extension are documented here.
 - **Find All References and Rename on a method that is not virtual leave out a derived class's method of the same name.** Calls that reach the derived class's own method no longer appear in the parent method's list, and a rename of the parent method no longer renames them. [#994](https://github.com/msarson/Clarion-Extension/issues/994)
 - **Class members are no longer hidden by a member named Queue, Group or Record, or by a prefixed GROUP.** Hover, Go to Definition and completion now read every member declared after a method named `Queue`, a data member named `Group` or a `Pre:G GROUP`, and none of the next class's. [#997](https://github.com/msarson/Clarion-Extension/issues/997)
 - **A method named like a structure keyword keeps its whole name on its implementation line.** The outline and the call hierarchy showed a clipped name for a method such as `Queue`, `Group` or `Record`. [#996](https://github.com/msarson/Clarion-Extension/issues/996)
+- **Find All References and Rename read a method prototype continued with `|` whole.** A `VIRTUAL` or `DERIVED` on the continuation line now makes a rename from the override refused as one from an override, and References from a continued overload's implementation lists that overload's calls. [#998](https://github.com/msarson/Clarion-Extension/issues/998)
 
 #### Diagnostics
 
