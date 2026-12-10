@@ -12,6 +12,7 @@ import * as assert from 'assert';
 import * as path from 'path';
 import { ReferencesProvider } from '../providers/ReferencesProvider';
 import { setServerInitialized } from '../serverState';
+import { TokenCache } from '../TokenCache';
 import { createReferencesFixture, ReferencesFixture, Sources } from './support/referencesFixture';
 
 const SOURCES: Sources = {
@@ -80,3 +81,73 @@ for (const withSolution of [false, true]) {
         });
     });
 }
+
+/**
+ * #982 review - the filter is decided from the tokens the search already holds. A file whose
+ * hits are all plain data uses (`X = Clip + 1`, `Clip = X`, `IF Clip > 2`) has its text read
+ * by no one: a global's hits span the program, and reading (and tokenizing again) every such
+ * file nearly doubled the search on a real solution.
+ */
+suite('#982 a file whose hits are all data uses is not read again for the call filter', () => {
+    const SKIP: Sources = {
+        'main.clw': [
+            '  PROGRAM',
+            '  MAP',
+            "    MODULE('dat.clw')",
+            'Dat PROCEDURE()',
+            '    END',
+            "    MODULE('cal.clw')",
+            'Cal PROCEDURE()',
+            '    END',
+            '  END',
+            'Clip     LONG',                     // 9
+            '  CODE',
+        ],
+        'dat.clw': [
+            "  MEMBER('main.clw')",
+            'Dat PROCEDURE()',
+            'X        LONG',
+            '  CODE',
+            '  X = Clip + 1',
+            '  Clip = X',
+            '  IF Clip > 2 THEN X = 1.',
+            '  X = Clip',
+        ],
+        'cal.clw': [
+            "  MEMBER('main.clw')",
+            'Cal PROCEDURE()',
+            'T        STRING(20)',
+            '  CODE',
+            '  Clip = 1',
+            '  T = CLIP(T)',
+        ],
+    };
+    let fx: ReferencesFixture;
+    suiteSetup(async () => {
+        setServerInitialized(true);
+        fx = await createReferencesFixture(SKIP, { App: Object.keys(SKIP) });
+    });
+    suiteTeardown(async () => { await fx.dispose(); setServerInitialized(false); });
+
+    test('the data-only file is never read for its text; the file with a call is (control)', async () => {
+        const cache = TokenCache.getInstance() as any;
+        const provider = ReferencesProvider.prototype as any;
+        const realDoc = cache.closedFileDocumentFor;
+        const realRead = provider.readFileTextForUri;
+        const read: string[] = [];
+        const note = (uri: string) => read.push(path.basename(decodeURIComponent(uri)).toLowerCase());
+        cache.closedFileDocumentFor = function (uri: string) { note(uri); return realDoc.call(this, uri); };
+        provider.readFileTextForUri = function (uri: string) { note(uri); return realRead.call(this, uri); };
+        let got: string[];
+        try {
+            got = ((await new ReferencesProvider().provideReferences(fx.open('main.clw'), { line: 9, character: 1 }, { includeDeclaration: true })) ?? [])
+                .map(l => `${path.basename(decodeURIComponent(l.uri)).toLowerCase()}:${l.range.start.line}`).sort();
+        } finally {
+            cache.closedFileDocumentFor = realDoc;
+            provider.readFileTextForUri = realRead;
+        }
+        assert.deepStrictEqual(got, ['cal.clw:4', 'dat.clw:4', 'dat.clw:5', 'dat.clw:6', 'dat.clw:7', 'main.clw:9'], 'the list');
+        assert.ok(!read.includes('dat.clw'), `dat.clw was read: ${JSON.stringify(read)}`);
+        assert.ok(read.includes('cal.clw'), `the control was not read: ${JSON.stringify(read)}`);
+    });
+});
