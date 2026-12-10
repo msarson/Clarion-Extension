@@ -489,7 +489,7 @@ suite('#1008 Find All References from SELF.I.Method keeps the calls, the class t
     test('from the prototype: the body (the calls through I are not found yet)', async () => {
         // Pre-existing, as before #1008: from the prototype the names declared `&IShut` are read
         // only from .inc files beside the interface's own and on the redirection path, so the
-        // class's .inc that declares I is not read, and its calls are not listed. To be filed.
+        // class's .inc that declares I is not read, and its calls are not listed (#1016).
         assert.deepStrictEqual(await fx.refs('iface/ishut.inc', 1, 1), ['impl.clw:1', 'ishut.inc:1']);
     });
 });
