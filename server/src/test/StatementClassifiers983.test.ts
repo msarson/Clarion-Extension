@@ -247,6 +247,73 @@ suite('#984 the undeclared-variable check reads every statement of a line', () =
     });
 });
 
+suite('#983 guards: shapes the shared statement reading must not move', () => {
+    // Each is valid Clarion and none of the words is a call: a separator or keyword inside a
+    // string is text, a comment after `|` still continues the line, a keyword statement after
+    // THEN is no bare call, and a property assignment after THEN is no value use of its parts.
+    const GUARDS: Array<[string, string[], string]> = [
+        ['after a `;` inside a string', ["  S = 'y; ' & Foo"], 'Foo'],
+        ['after THEN inside a string', ["  S = 'x THEN ' & Foo"], 'Foo'],
+        ['after ELSE inside a string', ["  S = 'z ELSE ' & Foo"], 'Foo'],
+        ['after a `|` inside a string', ["  S = 'w |' & Foo"], 'Foo'],
+        ['first on a line continued by a `|` with a comment after it', ['  X = 1 + |  ! note', '    Foo'], 'Foo'],
+        ['RETURN after THEN', ['  IF X THEN RETURN.'], 'RETURN'],
+        ['the routine of DO after THEN', ['  IF X THEN DO R.'], 'R'],
+        ['a control property assigned after THEN', ["  IF X THEN ?Ctrl{PROP:Text} = 'x'."], '?Ctrl'],
+    ];
+    const lines = (code: string[]) => [
+        'Work PROCEDURE()',                                  // 0
+        'X        LONG',                                     // 1
+        'Foo      LONG',                                     // 2
+        'S        STRING(20)',                               // 3
+        "Win      WINDOW('t'),AT(,,100,100)",                // 4
+        "           BUTTON('Go'),AT(1,1,20,10),USE(?Ctrl)",  // 5
+        '         END',                                      // 6
+        '  CODE',                                            // 7
+        '  OPEN(Win)',                                       // 8
+        ...code,                                             // 9..
+        '  RETURN',
+        'R ROUTINE',
+        '  X = 1',
+    ];
+
+    for (const [what, code, word] of GUARDS) {
+        test(`${word} ${what} is no call (isCall, the detector)`, () => {
+            const src = lines(code);
+            const text = src.join('\r\n');
+            const at = positionOf(code, word.replace('?', '\\?'), 9);
+            const toks = new ClarionTokenizer(text).tokenize();
+            const i = toks.findIndex(t => t.line === at.line && t.start === at.character);
+            const viaIsCall = i >= 0 && isCall(toks, i, n => src[n]);
+            const doc = TextDocument.create('file:///t983g.clw', 'clarion', 1, text);
+            const viaDetector = ProcedureCallDetector.isProcedureCallOrReference(doc, at,
+                { start: at, end: { line: at.line, character: at.character + word.length } }).isProcedure;
+            // The detector reads shapes, not keywords: its callers take a keyword first, and it
+            // answers for `THEN RETURN.` as it always has for `RETURN` alone on its line.
+            const keyword = /^RETURN$/.test(word);
+            const lone = keyword && ProcedureCallDetector.isProcedureCallOrReference(
+                TextDocument.create('file:///t983g1.clw', 'clarion', 1, lines([`  ${word}`]).join('\r\n')),
+                { line: 9, character: 2 }, { start: { line: 9, character: 2 }, end: { line: 9, character: 2 + word.length } }).isProcedure;
+            assert.deepStrictEqual({ viaIsCall, viaDetector }, { viaIsCall: false, viaDetector: keyword ? lone : false });
+        });
+    }
+
+    test('the undeclared check flags none of them', () => {
+        const text = lines(GUARDS.flatMap(([, code]) => code)).join('\r\n');
+        const doc = TextDocument.create('file:///t983g.clw', 'clarion', 1, text);
+        const d = validateUndeclaredVariables(new ClarionTokenizer(text).tokenize(), doc);
+        assert.deepStrictEqual(d.map((x: Diagnostic) => `${x.message}@${x.range.start.line}`), []);
+    });
+
+    test('the undeclared check flags no column-0 data declaration, in a procedure or a ROUTINE', () => {
+        const text = ['Work PROCEDURE()', 'Fm       OtherClass', '  CODE', '  DO Tidy', 'Tidy ROUTINE', '  DATA',
+            'Thing    SomeClass', '  CODE', '  X# = 1'].join('\r\n');
+        const doc = TextDocument.create('file:///t983g2.clw', 'clarion', 1, text);
+        const d = validateUndeclaredVariables(new ClarionTokenizer(text).tokenize(), doc);
+        assert.deepStrictEqual(d.map((x: Diagnostic) => `${x.message}@${x.range.start.line}`), []);
+    });
+});
+
 suite('#983 a column-0 data declaration is no call', () => {
     // A label at column 0 starts a statement only in CODE: in a data section (a procedure's, or a
     // ROUTINE's DATA) `Thing  SomeClass` declares Thing, it calls nothing.
