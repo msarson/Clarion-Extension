@@ -28,7 +28,8 @@ import { serverSettings } from '../serverSettings';
  *
  * Compiled and run on C10 and C12: `&PBase` holding a PKid reaches PBase.Shut; `&PKid` and
  * `&PGrand` reach PKid.Shut; `&PSib` reaches PBase.Shut; SELF in PBase.Run reaches PBase.Shut on
- * a PKid; SELF in PKid.Go reaches PKid.Shut; PARENT.Shut in PKid.Shut reaches PBase.Shut.
+ * a PKid; SELF in PKid.Go reaches PKid.Shut; PARENT.Shut in PKid.Shut reaches PBase.Shut. GKid
+ * (a GROUP member before its Shut) and CKid (its Shut continued with `|`) hide it the same way.
  */
 const FILES: { [rel: string]: string[] } = {
     'app.clw': [
@@ -59,6 +60,16 @@ const FILES: { [rel: string]: string[] } = {
         "PNew      CLASS(PBase),TYPE,MODULE('base.clw'),LINK('base.clw')",     // 16
         'Shut        PROCEDURE(*STRING s)',                                    // 17
         '          END',                                                       // 18
+        "GKid      CLASS(PBase),TYPE,MODULE('base.clw'),LINK('base.clw')",     // 19
+        'G           GROUP',                                                   // 20
+        'A             LONG',                                                  // 21
+        '            END',                                                     // 22
+        'Shut        PROCEDURE(LONG n)',                                       // 23
+        '          END',                                                       // 24
+        "CKid      CLASS(PBase),TYPE,MODULE('base.clw'),LINK('base.clw')",     // 25
+        'Shut        PROCEDURE(|',                                             // 26
+        '              LONG n)',                                               // 27
+        '          END',                                                       // 28
     ],
     'base.clw': [
         "  MEMBER('app.clw')",                      // 0
@@ -83,6 +94,10 @@ const FILES: { [rel: string]: string[] } = {
         '  PARENT.Shut(n)',                         // 19
         'PNew.Shut      PROCEDURE(*STRING s)',      // 20
         '  CODE',                                   // 21
+        'GKid.Shut      PROCEDURE(LONG n)',         // 22
+        '  CODE',                                   // 23
+        'CKid.Shut      PROCEDURE(LONG n)',         // 24
+        '  CODE',                                   // 25
     ],
     'outer.inc': [
         "Outer     CLASS,TYPE,MODULE('outer.clw'),LINK('outer.clw')",          // 0
@@ -92,8 +107,10 @@ const FILES: { [rel: string]: string[] } = {
         'PS          &PSib',                                                   // 4
         'PSK         &PSibKid',                                                // 5
         'PN          &PNew',                                                   // 6
-        'Run         PROCEDURE()',                                             // 7
-        '          END',                                                       // 8
+        'PGK         &GKid',                                                   // 7
+        'PCK         &CKid',                                                   // 8
+        'Run         PROCEDURE()',                                             // 9
+        '          END',                                                       // 10
     ],
     'outer.clw': [
         "  MEMBER('app.clw')",                      // 0
@@ -109,10 +126,13 @@ const FILES: { [rel: string]: string[] } = {
         '  SELF.PSK.Shut(5)',                       // 10
         '  SELF.PN.Shut(6)',                        // 11
         '  k.Shut(7)',                              // 12
+        '  SELF.PGK.Shut(8)',                       // 13
+        '  SELF.PCK.Shut(9)',                       // 14
     ],
 };
 
-suite('References and Rename: a subclass method that hides a method that is not virtual (#994)', () => {
+/** A one-project solution on disk holding `files`, set up before each test. */
+function useSolution(files: { [rel: string]: string[] }) {
     let dir: string;
     let savedSm: SolutionManager | null;
     let savedLibsrc: string[] = [];
@@ -134,7 +154,7 @@ suite('References and Rename: a subclass method that hides a method that is not 
         docs.clear();
         const project = new ClarionProjectServer('app', 'app', dir, '{APP-994}');
         const seedPaths: string[] = [];
-        for (const [rel, lines] of Object.entries(FILES)) {
+        for (const [rel, lines] of Object.entries(files)) {
             const content = lines.join('\r\n');
             const p = path.join(dir, rel);
             fs.writeFileSync(p, content);
@@ -183,6 +203,11 @@ suite('References and Rename: a subclass method that hides a method that is not 
         const changes = (edit?.documentChanges ?? []) as Array<{ textDocument: { uri: string }; edits: Array<{ range: { start: { line: number } } }> }>;
         return [...new Set(changes.flatMap(dc => dc.edits.map(e => where(dc.textDocument.uri, e.range.start.line))))].sort();
     };
+    return { refs, renamed };
+}
+
+suite('References and Rename: a subclass method that hides a method that is not virtual (#994)', () => {
+    const { refs, renamed } = useSolution(FILES);
 
     // PBase.Shut: its prototype and implementation, SELF.Shut in its own Run and in PSib.Hop
     // (PSib declares no Shut), PARENT.Shut in PKid.Shut and in PSibKid.Shut (PSib's parent's), and
@@ -233,5 +258,140 @@ suite('References and Rename: a subclass method that hides a method that is not 
 
     test('a rename of the hiding method edits its own subtree', async () => {
         assert.deepStrictEqual(await renamed('base.inc', 5, 0), PKID_SHUT);
+    });
+
+    test('a class whose GROUP member comes before its method hides it the same way', async () => {
+        assert.deepStrictEqual(await refs('base.inc', 23, 0), ['base.clw:22', 'base.inc:23', 'outer.clw:13']);
+    });
+
+    test('a class whose method is continued with a bar hides it the same way', async () => {
+        assert.deepStrictEqual(await refs('base.inc', 26, 0), ['base.clw:24', 'base.inc:26', 'outer.clw:14']);
+    });
+});
+
+/**
+ * #994 — which declarations hide. A *STRING parameter and a STRING one are different prototypes:
+ * a child's `Put PROCEDURE(STRING s)` beside its parent's `Put PROCEDURE(*STRING s)` adds an
+ * overload, so a call with a variable still runs the parent's (compiled and run on C10 and C12).
+ * A local class label declared in several modules (here ThisW and ThisV) leaves the family only
+ * when every declaration of it redeclares the method.
+ */
+const DECLARATIONS: { [rel: string]: string[] } = {
+    'app.clw': [
+        '  PROGRAM',                                // 0
+        "  INCLUDE('q.inc'),ONCE",                  // 1
+        '  MAP',                                    // 2
+        '  END',                                    // 3
+        '  CODE',                                   // 4
+    ],
+    'q.inc': [
+        "QBase     CLASS,TYPE,MODULE('q.clw'),LINK('q.clw')",                  // 0
+        'Put         PROCEDURE(*STRING s)',                                    // 1
+        'Shut        PROCEDURE(LONG n)',                                       // 2
+        '          END',                                                       // 3
+        "QKid      CLASS(QBase),TYPE,MODULE('q.clw'),LINK('q.clw')",           // 4
+        'Put         PROCEDURE(STRING s)',                                     // 5
+        '          END',                                                       // 6
+    ],
+    'q.clw': [
+        "  MEMBER('app.clw')",                      // 0
+        '  MAP',                                    // 1
+        '  END',                                    // 2
+        'QBase.Put      PROCEDURE(*STRING s)',      // 3
+        '  CODE',                                   // 4
+        'QBase.Shut     PROCEDURE(LONG n)',         // 5
+        '  CODE',                                   // 6
+        'QKid.Put       PROCEDURE(STRING s)',       // 7
+        '  CODE',                                   // 8
+    ],
+    'use.clw': [
+        "  MEMBER('app.clw')",                      // 0
+        '  MAP',                                    // 1
+        '    U PROCEDURE()',                        // 2
+        '  END',                                    // 3
+        'U            PROCEDURE()',                 // 4
+        'k              &QKid',                     // 5
+        'S              STRING(10)',                // 6
+        '  CODE',                                   // 7
+        '  k.Put(S)',                               // 8
+    ],
+    // ThisW: declared twice, only win1's redeclares Shut, so it stays in the family.
+    'win1.clw': [
+        "  MEMBER('app.clw')",                      // 0
+        '  MAP',                                    // 1
+        '    W1 PROCEDURE()',                       // 2
+        '  END',                                    // 3
+        'ThisW        CLASS(QBase)',                // 4
+        'Shut           PROCEDURE(LONG n)',         // 5
+        '             END',                         // 6
+        'W1           PROCEDURE()',                 // 7
+        '  CODE',                                   // 8
+        '  ThisW.Shut(1)',                          // 9
+        'ThisW.Shut   PROCEDURE(LONG n)',           // 10
+        '  CODE',                                   // 11
+    ],
+    'win2.clw': [
+        "  MEMBER('app.clw')",                      // 0
+        '  MAP',                                    // 1
+        '    W2 PROCEDURE()',                       // 2
+        '  END',                                    // 3
+        'ThisW        CLASS(QBase)',                // 4
+        'Ping           PROCEDURE()',               // 5
+        '             END',                         // 6
+        'W2           PROCEDURE()',                 // 7
+        '  CODE',                                   // 8
+        '  ThisW.Shut(2)',                          // 9
+        'ThisW.Ping   PROCEDURE()',                 // 10
+        '  CODE',                                   // 11
+    ],
+    // ThisV: declared twice, both redeclare Shut, so it leaves the family.
+    'win3.clw': [
+        "  MEMBER('app.clw')",                      // 0
+        '  MAP',                                    // 1
+        '    W3 PROCEDURE()',                       // 2
+        '  END',                                    // 3
+        'ThisV        CLASS(QBase)',                // 4
+        'Shut           PROCEDURE(LONG n)',         // 5
+        '             END',                         // 6
+        'W3           PROCEDURE()',                 // 7
+        '  CODE',                                   // 8
+        '  ThisV.Shut(3)',                          // 9
+        'ThisV.Shut   PROCEDURE(LONG n)',           // 10
+        '  CODE',                                   // 11
+    ],
+    'win4.clw': [
+        "  MEMBER('app.clw')",                      // 0
+        '  MAP',                                    // 1
+        '    W4 PROCEDURE()',                       // 2
+        '  END',                                    // 3
+        'ThisV        CLASS(QBase)',                // 4
+        'Shut           PROCEDURE(LONG n)',         // 5
+        '             END',                         // 6
+        'W4           PROCEDURE()',                 // 7
+        '  CODE',                                   // 8
+        '  ThisV.Shut(4)',                          // 9
+        'ThisV.Shut   PROCEDURE(LONG n)',           // 10
+        '  CODE',                                   // 11
+    ],
+};
+
+suite('References: which declarations hide a method that is not virtual (#994)', () => {
+    const { refs } = useSolution(DECLARATIONS);
+
+    test("a STRING overload beside the parent's *STRING one does not hide it", async () => {
+        const list = await refs('q.inc', 1, 0);
+        assert.ok(list.includes('use.clw:8'), `the call with a variable runs QBase.Put: ${list.join(', ')}`);
+        assert.ok(!list.includes('q.inc:5') && !list.includes('q.clw:7'), `QKid.Put is another overload: ${list.join(', ')}`);
+    });
+
+    test('a local class label stays while one of its declarations does not redeclare the method', async () => {
+        const list = await refs('q.inc', 2, 0);
+        assert.ok(list.includes('win2.clw:9'), `ThisW in win2 runs QBase.Shut: ${list.join(', ')}`);
+    });
+
+    test('a local class label leaves when every declaration of it redeclares the method', async () => {
+        const list = await refs('q.inc', 2, 0);
+        const gone = ['win3.clw:9', 'win3.clw:10', 'win4.clw:9', 'win4.clw:10'].filter(w => list.includes(w));
+        assert.deepStrictEqual(gone, [], `ThisV runs its own Shut: ${list.join(', ')}`);
     });
 });
