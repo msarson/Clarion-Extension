@@ -68,6 +68,14 @@ export function logicalLineOf(doc: { getText(range: { start: { line: number; cha
 }
 
 /**
+ * #999 — the arguments of the call to `methodName` on a document's line, counted over the whole
+ * statement: `Obj.M(|` / `1, 2)` has two, where its first line alone counts the `|` as one.
+ */
+export function countCallArgumentsAt(doc: Parameters<typeof logicalLineOf>[0], line: number, methodName: string): number {
+    return countParametersInCall(logicalLineOf(doc, line), methodName);
+}
+
+/**
  * How one line of a CLASS (or GROUP, QUEUE) body moves the nesting of its member structures.
  * `code` is the line's code part (TokenCache.codePart, so a `!` in a string hides no END):
  * - 'open': a GROUP, QUEUE or RECORD member that opens a structure; its own END does not close

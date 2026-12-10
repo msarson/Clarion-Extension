@@ -24,7 +24,7 @@ interface DllProjectLike {
 import { TokenHelper } from '../utils/TokenHelper';
 import { ChainedPropertyResolver, ChainedMemberInfo } from '../utils/ChainedPropertyResolver';
 import { documentLines, LineReader, textBeforeDot as receiverTextBeforeDot } from '../utils/ContinuedReceiver';
-import { classBodyNesting, countParametersInCall, countParametersInDeclaration, isVirtualPrototype, logicalLine, logicalLineOf } from '../utils/ClassMemberScan';
+import { classBodyNesting, countCallArgumentsAt, countParametersInDeclaration, isVirtualPrototype, logicalLine, logicalLineOf } from '../utils/ClassMemberScan';
 import { MemberLocatorService } from '../services/MemberLocatorService';
 import { DottedAccessResolver } from '../services/DottedAccessResolver';
 import { resolveEnclosingClassName } from '../utils/EnclosingClassResolver';
@@ -1165,12 +1165,13 @@ export class ReferencesProvider {
 
         if (!memberName) return null;
 
-        // Count call args at cursor position for overload-specific resolution
+        // Count call args at cursor position for overload-specific resolution, over the whole
+        // statement (#999): a call continued with `|` has the arguments of its later lines.
         const cursorLineText = document.getText({
             start: { line: position.line, character: 0 },
             end: { line: position.line, character: 10000 }
         });
-        const callArgCount = countParametersInCall(cursorLineText, memberName);
+        const callArgCount = countCallArgumentsAt(document, position.line, memberName);
         logger.info(`📊 Call arg count at cursor: ${callArgCount} for "${memberName}"`);
 
         let declarationFile: string | null = null;

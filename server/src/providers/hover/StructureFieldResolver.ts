@@ -16,7 +16,7 @@ import { CallSiteArgumentClassifier } from '../../utils/CallSiteArgumentClassifi
 import { SolutionManager } from '../../solution/solutionManager';
 import { resolveViaProjectRedirection } from '../../utils/RedirectionResolution';
 import { StructureDeclarationIndexer } from '../../utils/StructureDeclarationIndexer';
-import { MemberOwnerKind } from '../../utils/ClassMemberScan'; // #668
+import { logicalLineOf, MemberOwnerKind } from '../../utils/ClassMemberScan'; // #668; #999
 import * as fs from 'fs';
 import * as path from 'path';
 import LoggerManager from '../../logger';
@@ -170,7 +170,7 @@ export class StructureFieldResolver {
             const receiver = beforeDot.includes('.') ? beforeDot.trim()
                 : isSelfMember ? 'SELF' : isParentMember ? 'PARENT' : beforeDot.match(/([\w:]+)\s*$/)?.[1];
             if (receiver) {
-                const paramCount = hasParentheses ? (countParametersInCall(line, fieldName) ?? undefined) : undefined;
+                const paramCount = hasParentheses ? (countParametersInCall(logicalLineOf(document, position.line), fieldName) ?? undefined) : undefined; // #999: the whole call
                 const access = await this.dottedAccess.resolve(receiver, fieldName, document, position.line, paramCount);
                 if (access) {
                     // #652 / #488: a GROUP / QUEUE field shows the one card a field has everywhere -
@@ -208,7 +208,7 @@ export class StructureFieldResolver {
                 logger.info(`Detected structure field access: ${structureName}.${word}`);
                 
                 const tokens = this.tokenCache.getTokens(document);
-                const callParamCount = hasParentheses ? (countParametersInCall(line, fieldName) ?? undefined) : undefined;
+                const callParamCount = hasParentheses ? (countParametersInCall(logicalLineOf(document, position.line), fieldName) ?? undefined) : undefined; // #999
 
                 // (#611: a CLASS receiver's member - the receiver's own class, then its ancestors,
                 // by argument count - is answered above by DottedAccessResolver, #651.)

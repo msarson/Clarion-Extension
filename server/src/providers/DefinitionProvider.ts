@@ -11,7 +11,7 @@ import LoggerManager from '../logger';
 import { Token, TokenType } from '../ClarionTokenizer';
 import { ClosedFileDates, TokenCache } from '../TokenCache';
 import { ClarionDocumentSymbolProvider } from './ClarionDocumentSymbolProvider';
-import { countParametersInCall } from '../utils/ClassMemberScan';
+import { countCallArgumentsAt, countParametersInCall } from '../utils/ClassMemberScan';
 import { ChainedPropertyResolver } from '../utils/ChainedPropertyResolver';
 import { documentLines, isContinuedMemberDot, textBeforeDot } from '../utils/ContinuedReceiver';
 import { SelfParentClassResolver } from '../utils/SelfParentClassResolver';
@@ -274,7 +274,7 @@ export class DefinitionProvider {
                     if (!beforeDot.includes('.') || isPureChain) {
                         const receiver = beforeDot.includes('.') ? beforeDot.trim() : beforeDot.match(/([\w:]+)\s*$/)?.[1];
                         if (receiver) {
-                            const paramCount = hasParentheses ? countParametersInCall(line, methodName) ?? undefined : undefined;
+                            const paramCount = hasParentheses ? countCallArgumentsAt(document, position.line, methodName) : undefined; // #999: the whole call
                             const access = await this.dottedAccess.resolve(receiver, methodName, document, position.line, paramCount);
                             if (access) {
                                 logger.info(`✅ ${receiver}.${methodName} → ${access.member.className} at ${access.member.file}:${access.member.line}`);
@@ -316,7 +316,7 @@ export class DefinitionProvider {
                                     }
                                 }
                                 const paramCount = hasParentheses
-                                    ? countParametersInCall(line, methodName) ?? undefined
+                                    ? countCallArgumentsAt(document, position.line, methodName) // #999
                                     : undefined;
                                 const result = await this.findClassMemberInType(tokens, classType, methodName, document, paramCount);
                                 if (result) {

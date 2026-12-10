@@ -31,7 +31,7 @@ import LoggerManager from '../logger';
 import { ProcedureCallDetector } from './utils/ProcedureCallDetector';
 import { findBodyOnlyProcedure } from '../utils/BodyOnlyProcedure';
 import { CrossFileCache } from './hover/CrossFileCache';
-import { countParametersInCall, logicalLineOf } from '../utils/ClassMemberScan';
+import { countCallArgumentsAt, countParametersInCall, logicalLineOf } from '../utils/ClassMemberScan';
 import { ChainedPropertyResolver } from '../utils/ChainedPropertyResolver';
 import { documentLines, isContinuedMemberDot, textBeforeDot } from '../utils/ContinuedReceiver';
 import { getLocalMapScope } from '../utils/LocalMapScopeHelper';
@@ -569,7 +569,7 @@ export class ImplementationProvider {
                     const beforeDot = ChainedPropertyResolver.extractChain(textBeforeDot(lineReader, position.line, dotBeforeIndex).trim());
                     const receiver = beforeDot.includes('.') ? beforeDot.trim() : beforeDot.match(/([\w:]+)\s*$/)?.[1];
                     const hasParens = /^\s*\(/.test(afterDot.substring(memberName.length));
-                    const paramCount = hasParens ? countParametersInCall(line, memberName) : undefined;
+                    const paramCount = hasParens ? countCallArgumentsAt(document, position.line, memberName) : undefined; // #999: the whole call
                     if (receiver) {
                         const access = await this.dottedAccess.resolve(receiver, memberName, document, position.line, paramCount);
                         if (access) {
