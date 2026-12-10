@@ -23,12 +23,15 @@
 import * as assert from 'assert';
 import { Location } from 'vscode-languageserver/node';
 import { setServerInitialized } from '../serverState';
+import { serverSettings } from '../serverSettings';
 import { DefinitionProvider } from '../providers/DefinitionProvider';
 import { HoverProvider } from '../providers/HoverProvider';
 import { CallHierarchyProvider } from '../providers/CallHierarchyProvider';
 import { createReferencesFixture, ReferencesFixture, showLocation, Sources } from './support/referencesFixture';
 
 const SOURCES: Sources = {
+    // A redirection file, as every solution has: PARENT in a MEMBER module is resolved through it.
+    'Clarion110.red': ['[Common]', '*.clw = .', '*.inc = .'],
     'app.clw': [
         '  PROGRAM',                                // 0
         "  INCLUDE('base.inc'),ONCE",               // 1
@@ -114,12 +117,18 @@ const where = (l: Location) => showLocation(l.uri, l.range.start.line);
 
 suite('Derived methods implemented in a MEMBER module (#993, #991)', () => {
     let fx: ReferencesFixture;
+    let savedRed: string;
 
     suiteSetup(async () => {
         setServerInitialized(true);
-        fx = await createReferencesFixture(SOURCES, { app: Object.keys(SOURCES) });
+        savedRed = serverSettings.redirectionFile;
+        serverSettings.redirectionFile = 'Clarion110.red';
+        fx = await createReferencesFixture(SOURCES, { app: Object.keys(SOURCES).filter(f => !f.endsWith('.red')) });
     });
-    suiteTeardown(async () => { await fx.dispose(); });
+    suiteTeardown(async () => {
+        await fx.dispose();
+        serverSettings.redirectionFile = savedRed;
+    });
 
     const definition = async (file: string, line: number, character: number): Promise<string[]> => {
         const r = await new DefinitionProvider().provideDefinition(fx.open(file), { line, character });
@@ -162,7 +171,7 @@ suite('Derived methods implemented in a MEMBER module (#993, #991)', () => {
 
     test("from Kid's prototype, the calls are those from its header: Grand.Open calls it, it calls Base.Open", async () => {
         const provider = new CallHierarchyProvider();
-        for (const [file, line, character] of [['base.inc', 5, 1], ['base.clw', 7, 5]] as Array<[string, number, number]>) {
+        for (const [file, line, character] of [['base.clw', 7, 5], ['base.inc', 5, 1]] as Array<[string, number, number]>) {
             const items = await provider.prepare(fx.open(file), { line, character });
             assert.strictEqual(items?.length, 1, `one item at ${file}:${line}`);
             const incoming = (await provider.incomingCalls(items![0])).map(c => item(c.from));
