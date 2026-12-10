@@ -73,7 +73,7 @@ All notable changes to the Clarion Extension are documented here.
 - **The call hierarchy starts from a method's prototype in its class.** On the prototype in an include file it gave no item; it now gives the method, as from its implementation header, with its calls. [#991](https://github.com/msarson/Clarion-Extension/issues/991)
 - **Go to Implementation and hover keep to an overloaded method's own body.** On the implementation header of a second overload, Go to Implementation opened the first overload's body, and hover on a prototype linked the first body of that name. [#995](https://github.com/msarson/Clarion-Extension/issues/995)
 - **Find All References and Rename on a method that is not virtual leave out a derived class's method of the same name.** Calls that reach the derived class's own method no longer appear in the parent method's list, and a rename of the parent method no longer renames them. [#994](https://github.com/msarson/Clarion-Extension/issues/994)
-- **Hover, Go to Definition and completion read a class's members past one named Queue, Group or Record, or a prefixed GROUP.** A method named `Queue`, a data member named `Group` or a `Pre:G GROUP` member no longer hides the members declared after it or brings in the next class's. [#997](https://github.com/msarson/Clarion-Extension/issues/997)
+- **Class members are no longer hidden by a member named Queue, Group or Record, or by a prefixed GROUP.** Hover, Go to Definition and completion now read every member declared after a method named `Queue`, a data member named `Group` or a `Pre:G GROUP`, and none of the next class's. [#997](https://github.com/msarson/Clarion-Extension/issues/997)
 
 #### Diagnostics
 
