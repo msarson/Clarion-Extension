@@ -50,6 +50,62 @@ function isCallable(t: Token): boolean {
         (t.subType === TokenType.GlobalProcedure || t.subType === TokenType.MethodImplementation);
 }
 
+/**
+ * #977 — a call of a member: `Obj.Open(1)`, `SELF.Reset()`, `PARENT.Calc(2)` inside an
+ * expression, the tail of a chain (`SELF.Inner.Open(1)`), a continued `SELF |` / `.Open(1)`,
+ * and a method with no parameters called by a bare statement (`SELF.Reset`: a call's
+ * parentheses are optional, `objectname.procname` for a method). A value use
+ * (`x = Obj.Count`, `IF SELF.Ready`) is none. The member's name and its column, or null.
+ *
+ * The tokenizer gives `Obj.Open` as one StructureField token, and the tail of a chain or a
+ * continued member as a Function or Variable token right after a dot the tokens leave out.
+ */
+function memberCallAt(tokens: Token[], i: number, lineOf: (n: number) => string): { name: string; start: number } | null {
+    const t = tokens[i];
+    const dotBefore = (k: number) => lineOf(tokens[k].line)[tokens[k].start - 1] === '.';
+    let name: string;
+    let start: number;
+    if (t.type === TokenType.StructureField && t.value.includes('.')) {
+        const dot = t.value.lastIndexOf('.');
+        name = t.value.slice(dot + 1);
+        start = t.start + dot + 1;
+    } else if ((t.type === TokenType.Function || t.type === TokenType.Variable) && dotBefore(i)) {
+        name = t.value;
+        start = t.start;
+    } else {
+        return null;
+    }
+    if (!/^[A-Za-z_]/.test(name)) return null;
+    const next = tokens[i + 1];
+    if (next && next.line === t.line && next.value === '(') return { name, start };
+
+    // A bare statement: nothing but a terminator follows the member on its line...
+    const endsStatement = !next || next.line !== t.line ||
+        (next.type === TokenType.EndStatement && (!tokens[i + 2] || tokens[i + 2].line !== t.line));
+    if (!endsStatement) return null;
+    // ...and its receiver starts the statement (back over the chain and any `|` continuation).
+    let head = i;
+    while (head > 0 && (tokens[head].type === TokenType.LineContinuation || dotBefore(head))) head--;
+    const before = tokens[head - 1];
+    const startsStatement = !before ||
+        (before.line !== tokens[head].line && before.type !== TokenType.LineContinuation) ||
+        before.value === ';' || /^(THEN|ELSE)$/i.test(before.value);
+    return startsStatement ? { name, start } : null;
+}
+
+/** The argument list written after `from` on the line, upper-cased (`(1, X)`), or ''. */
+function argumentText(lineText: string, from: number): string {
+    let i = from;
+    while (lineText[i] === ' ' || lineText[i] === '\t') i++;
+    if (lineText[i] !== '(') return '';
+    let depth = 0;
+    for (let j = i; j < lineText.length; j++) {
+        if (lineText[j] === '(') depth++;
+        else if (lineText[j] === ')' && --depth === 0) return lineText.slice(i, j + 1).toUpperCase();
+    }
+    return lineText.slice(i).toUpperCase();
+}
+
 export class CallHierarchyProvider {
     private readonly tokenCache = TokenCache.getInstance();
     /** #967 — the program's own prototypes of a built-in's name, to read a call by its argument count. */
@@ -79,7 +135,7 @@ export class CallHierarchyProvider {
             const doTarget = this.routineCalledByDo(tokens, idx);
             if (doTarget) return [this.itemFor(document.uri, tokens, doTarget)];
             if (isCall(tokens, idx) || tokens[idx - 1]?.value === '.') {
-                const target = await this.resolveCallee(document, tokens, at, cancel);
+                const target = await this.resolveCallee(document, { line: at.line, character: at.start + 1 }, cancel);
                 if (target) return [target];
             }
         }
@@ -179,6 +235,24 @@ export class CallHierarchyProvider {
             if (t.line < (data?.kind === 'program' ? first : first + 1) || t.line > last) continue;
             const routine = this.routineCalledByDo(tokens, i);
             if (routine) { add(this.itemFor(item.uri, tokens, routine), this.rangeOf(t)); continue; }
+            // #977: a member call is resolved at the member, as Go to Implementation / Definition
+            // resolve it there; it is never a built-in or a MAP procedure. One written as a single
+            // token is remembered by its receiver, member and arguments; a chain's tail or a
+            // continued member, whose receiver is not in its token, by its place.
+            const member = memberCallAt(tokens, i, lineOf);
+            if (member) {
+                const memberKey = t.type === TokenType.StructureField
+                    ? `.${t.value.toUpperCase()}${argumentText(lineOf(t.line), member.start + member.name.length)}`
+                    : `@${t.line}:${t.start}`;
+                let resolving = memo.get(memberKey);
+                if (!resolving) {
+                    resolving = this.resolveCallee(document, { line: t.line, character: member.start + 1 }, cancel);
+                    memo.set(memberKey, resolving);
+                }
+                const to = await resolving;
+                if (to) add(to, { start: { line: t.line, character: member.start }, end: { line: t.line, character: member.start + member.name.length } });
+                continue;
+            }
             if (!isCall(tokens, i)) continue;
             const name = t.value;
             // #960: a call that arrived as an Attribute token is a procedure named like an
@@ -206,7 +280,7 @@ export class CallHierarchyProvider {
             }
             const key = `${receiver}|${name.toUpperCase()}|${count}`;
             let pending = memo.get(key);
-            if (!pending) { pending = this.resolveCallee(document, tokens, t, cancel); memo.set(key, pending); }
+            if (!pending) { pending = this.resolveCallee(document, { line: t.line, character: t.start + 1 }, cancel); memo.set(key, pending); }
             const to = await pending;
             if (to) add(to, this.rangeOf(t));
         }
@@ -217,9 +291,8 @@ export class CallHierarchyProvider {
 
     // ── helpers ─────────────────────────────────────────────────────────────
 
-    /** The callee's item for a call token: implementation first (Ctrl+F12), then definition (F12). */
-    private async resolveCallee(document: TextDocument, _tokens: Token[], call: Token, cancel?: CancellationToken): Promise<CallHierarchyItem | null> {
-        const position = { line: call.line, character: call.start + 1 };
+    /** The callee's item for the call named at `position`: implementation first (Ctrl+F12), then definition (F12). */
+    private async resolveCallee(document: TextDocument, position: Position, cancel?: CancellationToken): Promise<CallHierarchyItem | null> {
         const pick = (r: Location | Location[] | null | undefined): Location | null =>
             !r ? null : Array.isArray(r) ? (r[0] ?? null) : r;
         let loc: Location | null = null;
