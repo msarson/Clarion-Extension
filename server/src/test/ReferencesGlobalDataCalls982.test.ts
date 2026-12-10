@@ -129,25 +129,43 @@ suite('#982 a file whose hits are all data uses is not read again for the call f
     });
     suiteTeardown(async () => { await fx.dispose(); setServerInitialized(false); });
 
-    test('the data-only file is never read for its text; the file with a call is (control)', async () => {
+    /**
+     * The text reads of each file during one request, through both paths a text can be read by
+     * (the provider's readFileTextForUri and TokenCache.closedFileDocumentFor). With
+     * `withoutFilter` the call filter is stubbed out, which is what the request cost before #982.
+     */
+    async function readsDuringRequest(withoutFilter: boolean): Promise<{ reads: Map<string, number>; list: string[] }> {
         const cache = TokenCache.getInstance() as any;
         const provider = ReferencesProvider.prototype as any;
         const realDoc = cache.closedFileDocumentFor;
         const realRead = provider.readFileTextForUri;
-        const read: string[] = [];
-        const note = (uri: string) => read.push(path.basename(decodeURIComponent(uri)).toLowerCase());
+        const realDrop = provider.dropCallsOfThatName;
+        const reads = new Map<string, number>();
+        const note = (uri: string) => {
+            const name = path.basename(decodeURIComponent(uri)).toLowerCase();
+            reads.set(name, (reads.get(name) ?? 0) + 1);
+        };
         cache.closedFileDocumentFor = function (uri: string) { note(uri); return realDoc.call(this, uri); };
         provider.readFileTextForUri = function (uri: string) { note(uri); return realRead.call(this, uri); };
-        let got: string[];
+        if (withoutFilter) provider.dropCallsOfThatName = (locations: unknown) => locations;
         try {
-            got = ((await new ReferencesProvider().provideReferences(fx.open('main.clw'), { line: 9, character: 1 }, { includeDeclaration: true })) ?? [])
+            const list = ((await new ReferencesProvider().provideReferences(fx.open('main.clw'), { line: 9, character: 1 }, { includeDeclaration: true })) ?? [])
                 .map(l => `${path.basename(decodeURIComponent(l.uri)).toLowerCase()}:${l.range.start.line}`).sort();
+            return { reads, list };
         } finally {
             cache.closedFileDocumentFor = realDoc;
             provider.readFileTextForUri = realRead;
+            provider.dropCallsOfThatName = realDrop;
         }
-        assert.deepStrictEqual(got, ['cal.clw:4', 'dat.clw:4', 'dat.clw:5', 'dat.clw:6', 'dat.clw:7', 'main.clw:9'], 'the list');
-        assert.ok(!read.includes('dat.clw'), `dat.clw was read: ${JSON.stringify(read)}`);
-        assert.ok(read.includes('cal.clw'), `the control was not read: ${JSON.stringify(read)}`);
+    }
+
+    test('the filter reads the data-only file no more than the search does; the file with a call it does (control)', async () => {
+        const base = await readsDuringRequest(true);
+        const real = await readsDuringRequest(false);
+        assert.deepStrictEqual(real.list, ['cal.clw:4', 'dat.clw:4', 'dat.clw:5', 'dat.clw:6', 'dat.clw:7', 'main.clw:9'], 'the list');
+        assert.strictEqual(real.reads.get('dat.clw') ?? 0, base.reads.get('dat.clw') ?? 0,
+            `the filter read dat.clw: ${JSON.stringify([...real.reads])} against ${JSON.stringify([...base.reads])}`);
+        assert.ok((real.reads.get('cal.clw') ?? 0) > (base.reads.get('cal.clw') ?? 0),
+            `the control was not read by the filter: ${JSON.stringify([...real.reads])} against ${JSON.stringify([...base.reads])}`);
     });
 });
