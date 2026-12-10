@@ -134,7 +134,15 @@ export class CallHierarchyProvider {
             const idx = tokens.indexOf(at);
             const doTarget = this.routineCalledByDo(tokens, idx);
             if (doTarget) return [this.itemFor(document.uri, tokens, doTarget)];
-            if (isCall(tokens, idx) || tokens[idx - 1]?.value === '.') {
+            // #981: on the member of a member call, the method it names (resolved at the member,
+            // as outgoing calls resolve it). On its receiver the cursor is on no call.
+            const member = memberCallAt(tokens, idx, this.lineReader(document));
+            if (member) {
+                if (position.character >= member.start) {
+                    const target = await this.resolveCallee(document, { line: at.line, character: member.start + 1 }, cancel);
+                    if (target) return [target];
+                }
+            } else if (isCall(tokens, idx) || tokens[idx - 1]?.value === '.') {
                 const target = await this.resolveCallee(document, { line: at.line, character: at.start + 1 }, cancel);
                 if (target) return [target];
             }
@@ -177,22 +185,43 @@ export class CallHierarchyProvider {
                 }
             }
         } else if (data?.kind === 'procedure') {
+            // #981: a method's label is `Class.Method`, and References is asked at the method's
+            // name: at the class name it finds the class.
+            const dot = item.name.lastIndexOf('.');
+            const asked = dot < 0 ? item.selectionRange.start
+                : { line: item.selectionRange.start.line, character: item.selectionRange.start.character + dot + 1 };
             const refs = await this.referencesProvider.provideReferences(
-                loaded.document, item.selectionRange.start, { includeDeclaration: false }, cancel
+                loaded.document, asked, { includeDeclaration: false }, cancel
             ).catch(() => null);
             const byUri = new Map<string, Location[]>();
             for (const r of refs ?? []) byUri.set(r.uri, [...(byUri.get(r.uri) ?? []), r]);
+            const sameFile = (a: string, b: string) => decodeURIComponent(a).toLowerCase() === decodeURIComponent(b).toLowerCase();
             for (const [uri, locs] of byUri) {
                 const target = await this.load(uri);
                 if (!target) continue;
                 const { tokens } = target;
+                const lineOf = this.lineReader(target.document);
                 for (const loc of locs) {
-                    const idx = tokens.findIndex(t => t.line === loc.range.start.line && t.start === loc.range.start.character);
-                    if (idx < 0) continue;
+                    const { line, character } = loc.range.start;
                     // A prototype / implementation line declares the name; it is not a call.
                     // (isProcedureOrFunction alone also matches a Function CALL token — the
                     // label is what marks a declaration.)
-                    if (tokens.some(t => t.line === loc.range.start.line && TokenHelper.isProcedureOrFunction(t) && !!t.label)) continue;
+                    if (tokens.some(t => t.line === line && TokenHelper.isProcedureOrFunction(t) && !!t.label)) continue;
+                    // #981: a member call (`Obj.Open(1)`, one token from its receiver on) whose member
+                    // starts here, kept when it resolves to this method: References lists the calls
+                    // of every override with it, and outgoing calls file those under the override.
+                    const holder = tokens.findIndex(t => t.line === line && t.start <= character && character < t.start + t.value.length);
+                    const member = holder >= 0 ? memberCallAt(tokens, holder, lineOf) : null;
+                    if (member && member.start === character) {
+                        const to = await this.resolveCallee(target.document, { line, character: character + 1 }, cancel);
+                        if (!to || !sameFile(to.uri, item.uri) || to.range.start.line !== item.range.start.line) continue;
+                        const from = this.containerOf(tokens, line);
+                        const fromItem = from ? this.itemFor(uri, tokens, from) : this.programItem(uri, tokens);
+                        if (fromItem) add(fromItem, { start: { line, character }, end: { line, character: character + member.name.length } });
+                        continue;
+                    }
+                    const idx = tokens.findIndex(t => t.line === line && t.start === character);
+                    if (idx < 0) continue;
                     if (!isCall(tokens, idx)) continue;
                     const from = this.containerOf(tokens, loc.range.start.line);
                     const fromItem = from ? this.itemFor(uri, tokens, from) : this.programItem(uri, tokens);
@@ -222,8 +251,7 @@ export class CallHierarchyProvider {
         const groups = new Map<string, CallHierarchyOutgoingCall>();
         const memo = new Map<string, Promise<CallHierarchyItem | null>>();
         const builtinByCount = new Map<string, boolean>();
-        const lines = document.getText().split(/\r?\n/);
-        const lineOf = (n: number) => lines[n] ?? '';
+        const lineOf = this.lineReader(document);
         const add = (to: CallHierarchyItem, range: Range) => {
             const key = `${to.uri}#${to.range.start.line}`;
             const g = groups.get(key);
@@ -380,6 +408,12 @@ export class CallHierarchyProvider {
             selectionRange: this.rangeOf(code),
             data: { kind: 'program' } as ItemData,
         };
+    }
+
+    /** A line of the document's text by number ('' past its end). */
+    private lineReader(document: TextDocument): (n: number) => string {
+        const lines = document.getText().split(/\r?\n/);
+        return n => lines[n] ?? '';
     }
 
     private tokenAt(tokens: Token[], position: Position): Token | undefined {
