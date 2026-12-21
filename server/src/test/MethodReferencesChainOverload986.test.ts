@@ -37,7 +37,9 @@ function useSolution(files: { [rel: string]: string[] }) {
         savedRed = serverSettings.redirectionFile;
         serverSettings.redirectionFile = 'Clarion110.red';
         serverSettings.libsrcPaths = [];
-        dir = fs.mkdtempSync(path.join(os.tmpdir(), 'refs986-'));
+        // The folder's long spelling: os.tmpdir() can be an 8.3 path, and the server names files by
+        // their on-disk spelling (#655).
+        dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'refs986-')));
         fs.writeFileSync(path.join(dir, 'Clarion110.red'), '[Common]\r\n*.clw = .\r\n*.inc = .\r\n');
         const tc = TokenCache.getInstance();
         tc.clearAllTokens();
