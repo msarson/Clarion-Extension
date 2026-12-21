@@ -110,13 +110,17 @@ export class HoverFormatter {
     formatParameter(name: string, info: ParameterInfo, scope: Token, documentUri?: string): Hover {
         // #617: the declaring PROCEDURE line as a link, like every other declaration card.
         // The procedure is the scope token's label; its value is the PROCEDURE keyword itself.
+        // The owner and the link get a line each, as on the routine card: a line holding only
+        // the 📍 link is what a client can pick out of the card as its location.
         const where = documentUri ? this.locationLink(documentUri, info.line) : `line ${info.line + 1}`;
         const markdown = [
             `**Parameter:** \`${name}\``,
             ``,
             `**Type:** \`${info.type}\``,
             ``,
-            `${scope.label ?? scope.value}, ${where}`
+            `🔧 Parameter of \`${scope.label ?? scope.value}\``,
+            ``,
+            `📍 ${where}`
         ].join('\n');
 
         return {

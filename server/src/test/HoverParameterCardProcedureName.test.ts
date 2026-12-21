@@ -6,9 +6,14 @@ import { TokenCache } from '../TokenCache';
 import { setServerInitialized } from '../serverState';
 
 /**
- * A parameter's card names the procedure that declares it, before the link to its PROCEDURE line
- * (#617: "<procedure>, line N"). It printed the scope token's value, which is the PROCEDURE keyword
- * itself, so every parameter card read "PROCEDURE, file:line".
+ * A parameter's card names the procedure that declares it, then links its PROCEDURE line (#617).
+ * It printed the scope token's value, which is the PROCEDURE keyword itself, so every parameter
+ * card read "PROCEDURE, file:line".
+ *
+ * The owner and the link are on lines of their own, as on the routine card: the link alone on a
+ * "📍 [file:line](uri)" line. With the owner on the same line ("Compute, [file:line](uri)") a
+ * client that lifts a card's location lines out of the card (and offers Find References beside
+ * them) did not see the parameter card's link.
  */
 
 const LINES = [
@@ -29,6 +34,10 @@ const LINES = [
     'Counter.Add PROCEDURE(LONG pStep)',
     '  CODE',
     '  SELF.Value += pStep',
+    '  DO Again',
+    '',
+    'Again   ROUTINE',
+    '  SELF.Value -= pStep',
 ];
 
 let counter = 0;
@@ -45,22 +54,58 @@ async function hoverOn(lineText: string, word: string): Promise<string> {
     return (h?.contents as { value?: string } | undefined)?.value ?? '';
 }
 
-/** The card's last line: "<procedure>, [file:line](link)". */
-const whereLine = (card: string) => card.split('\n').filter(l => l.trim()).pop() ?? '';
+/**
+ * The card's first line and its last two non-empty lines (the owner, then the location), with the
+ * fixture's numbered file name and its uri shortened so the expected values can be written out.
+ */
+function shape(card: string): string[] {
+    const lines = card.split('\n').filter(l => l.trim());
+    return [lines[0], ...lines.slice(-2)].map(l => l
+        .replace(/paramcard-\d+\.clw/g, 'F.clw')
+        .replace(/\(file:\/\/\/[^)#]*#/g, '(uri#'));
+}
 
 suite('Hover — a parameter card names its procedure', () => {
     suiteSetup(() => setServerInitialized(true));
 
-    test('a parameter in a procedure body names the procedure', async () => {
-        const card = await hoverOn('Total = pCount', 'pCount');
-        assert.ok(card.startsWith('**Parameter:** `pCount`'), `expected a parameter card, got: ${card}`);
-        assert.ok(whereLine(card).startsWith('Compute, ['), `expected "Compute, [link]", got: ${whereLine(card)}`);
-        assert.ok(whereLine(card).includes(':10]'), `expected the link to the PROCEDURE line 10, got: ${whereLine(card)}`);
+    test('a parameter in a procedure body names the procedure, the link on a line of its own', async () => {
+        assert.deepStrictEqual(shape(await hoverOn('Total = pCount', 'pCount')), [
+            '**Parameter:** `pCount`',
+            '🔧 Parameter of `Compute`',
+            '📍 [F.clw:10](uri#L10)',
+        ]);
+    });
+
+    test('a parameter on its own PROCEDURE line: the same card', async () => {
+        assert.deepStrictEqual(shape(await hoverOn('Compute PROCEDURE(LONG pCount, STRING pName)', 'pName')), [
+            '**Parameter:** `pName`',
+            '🔧 Parameter of `Compute`',
+            '📍 [F.clw:10](uri#L10)',
+        ]);
+    });
+
+    test('a parameter on a CLASS method prototype: the owner is the bare method label', async () => {
+        // Why the owner line carries no "procedure"/"method" noun: here the scope label is `Add`.
+        assert.deepStrictEqual(shape(await hoverOn('Add       PROCEDURE(LONG pStep)', 'pStep')), [
+            '**Parameter:** `pStep`',
+            '🔧 Parameter of `Add`',
+            '📍 [F.clw:6](uri#L6)',
+        ]);
     });
 
     test('a parameter in a method body names the method', async () => {
-        const card = await hoverOn('SELF.Value += pStep', 'pStep');
-        assert.ok(card.startsWith('**Parameter:** `pStep`'), `expected a parameter card, got: ${card}`);
-        assert.ok(whereLine(card).startsWith('Counter.Add, ['), `expected "Counter.Add, [link]", got: ${whereLine(card)}`);
+        assert.deepStrictEqual(shape(await hoverOn('SELF.Value += pStep', 'pStep')), [
+            '**Parameter:** `pStep`',
+            '🔧 Parameter of `Counter.Add`',
+            '📍 [F.clw:15](uri#L15)',
+        ]);
+    });
+
+    test('a parameter in a ROUTINE of a method names the method', async () => {
+        assert.deepStrictEqual(shape(await hoverOn('SELF.Value -= pStep', 'pStep')), [
+            '**Parameter:** `pStep`',
+            '🔧 Parameter of `Counter.Add`',
+            '📍 [F.clw:15](uri#L15)',
+        ]);
     });
 });
