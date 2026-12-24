@@ -104,6 +104,7 @@ import { SymbolFinderService } from './services/SymbolFinderService';
 import { ReferenceIndex } from './services/ReferenceIndex';
 import { ScopeAnalyzer } from './utils/ScopeAnalyzer';
 import { pathToCanonicalUri } from './utils/UriUtils';
+import { ShortPathTranslator, translateShortPaths } from './ShortPathWire';
 import { ClarionSolutionInfo } from 'common/types';
 import { URI } from 'vscode-languageserver';
 import { setServerInitialized, serverInitialized } from './serverState';
@@ -358,6 +359,9 @@ const completionProvider = new CompletionProvider();
 const documentLinkProvider = new DocumentLinkProvider();
 
 // ✅ Create Connection and Documents Manager
+// #1026: a file the client names by a short 8.3 path has its long name in here.
+const shortPaths = new ShortPathTranslator();
+translateShortPaths(shortPaths);
 const connection = createConnection(ProposedFeatures.all);
 
 // #297 fix 14 (audit): dispatch instrumentation — the decisive experiment. The server is
@@ -3808,6 +3812,9 @@ connection.languages.semanticTokens.on((params) => {
 // Note: Duplicate onInitialize/onInitialized handlers removed - see lines 89-172 for the active handlers
 
 // ✅ Start Listening
+// #1026: after the listener that handles the close, so what that sends still has the client's name.
+documents.onDidClose(event => shortPaths.closed(event.document.uri));
+
 documents.listen(connection);
 
 // Add shutdown handlers

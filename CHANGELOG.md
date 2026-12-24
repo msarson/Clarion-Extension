@@ -88,6 +88,7 @@ All notable changes to the Clarion Extension are documented here.
 - **Go to Definition, Find All References and Rename answer nothing for a `PRE:Name` that names no field of the structure.** `REC:Nope`, with `Rec GROUP,PRE(REC)` declaring no `Nope`, is an unknown identifier to the compiler, but Go to Definition went to the GROUP's line and References and Rename listed the use. [#972](https://github.com/msarson/Clarion-Extension/issues/972)
 - **Find All References on a PROCEDURE line answers for the word under the cursor.** On a line with a reference count above it, a search on a parameter could return the list of whichever word was searched first, and the count above the procedure then showed that word's total. The same happened with the class name in `Counter.Add` and the parent in `CLASS(Parent)`. [#1022](https://github.com/msarson/Clarion-Extension/pull/1022) @geircodes
 - **The hover card of a parameter shows its location on a line of its own.** The card names the procedure or method that declares the parameter, then links to its line, laid out like the card of a routine. [#1023](https://github.com/msarson/Clarion-Extension/pull/1023) @geircodes
+- **A file opened under a short 8.3 path is the same file as under its long one.** Hover ignored its unsaved edits, and Find All References and Rename missed places in it or listed them twice. Results name the file by the path it was opened with. [#1026](https://github.com/msarson/Clarion-Extension/issues/1026)
 
 #### Diagnostics
 
