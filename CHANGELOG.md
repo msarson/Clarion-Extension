@@ -132,7 +132,7 @@ All notable changes to the Clarion Extension are documented here.
 
 #### Maintenance
 
-- **glob, minimatch and semver are on versions with their published security fixes.** The language client keeps its own copy of minimatch 10, because its current version does not work with minimatch 11; it uses that copy only to match the file patterns the extension registers. [#1028](https://github.com/msarson/Clarion-Extension/issues/1028)
+- **glob, minimatch, semver and the language client are on versions with their published security fixes.** The language client moves from version 10 to 12, the first that works with the fixed minimatch, and a build from a checkout now has the same one as a release. [#1028](https://github.com/msarson/Clarion-Extension/issues/1028) [#1029](https://github.com/msarson/Clarion-Extension/issues/1029)
 
 ---
 

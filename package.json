@@ -2068,7 +2068,7 @@
     "minimatch": "^11.0.10",
     "minimist": "^1.2.6",
     "mkdirp": "^3.0.1",
-    "vscode-languageclient": "^10.1.2",
+    "vscode-languageclient": "^12.0.0",
     "vscode-languageserver": "^10.1.2",
     "vscode-languageserver-protocol": "^3.18.7",
     "vscode-languageserver-textdocument": "^1.0.16",
@@ -2078,9 +2078,6 @@
     "serialize-javascript": "^7.1.4",
     "diff": "^8.0.0",
     "glob": "^14.0.8",
-    "vscode-languageclient": {
-      "minimatch": "^10.2.6"
-    },
     "eslint": {
       "minimatch": "^3.1.5"
     },
