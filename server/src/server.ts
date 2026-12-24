@@ -3812,7 +3812,7 @@ connection.languages.semanticTokens.on((params) => {
 // Note: Duplicate onInitialize/onInitialized handlers removed - see lines 89-172 for the active handlers
 
 // ✅ Start Listening
-// #1026: after the listener that handles the close, so what that sends still has the client's name.
+// #1026: the close is handled: the client's name for the file is kept a while longer, then forgotten.
 documents.onDidClose(event => shortPaths.closed(event.document.uri));
 
 documents.listen(connection);

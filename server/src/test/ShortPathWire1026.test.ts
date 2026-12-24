@@ -261,6 +261,16 @@ for (const setupCase of SETUPS) {
             assert.strictEqual(path.normalize(found.path), path.join(announced, 'log.inc'));
         });
 
+        test('a pass the close cuts short is reported under the name the document had', async () => {
+            const late = uri('late.clw');
+            fs.writeFileSync(path.join(s.long, 'late.clw'), '');
+            const text = ["  MEMBER('app.clw')", '  MAP', '  END', ...Array.from({ length: 4000 }, (_, i) => `P${i} PROCEDURE()\r\n  CODE\r\n  RETURN`)].join('\r\n');
+            s.server.notify('textDocument/didOpen', { textDocument: { uri: late, languageId: 'clarion', version: 1, text } });
+            s.server.notify('textDocument/didClose', { textDocument: { uri: late } });
+            const cut = await s.server.waitFor('clarion/diagnosticsStatus', p => p.state === 'superseded' && /late/.test(p.uri));
+            assert.strictEqual(cut.uri, late);
+        });
+
         test('closed, the file is read as saved; opened again, as edited', async () => {
             const definition = async () => locs(await s.ask('textDocument/definition', spot('caller.clw', 7, 6)));
             s.server.notify('textDocument/didClose', { textDocument: { uri: uri('log.inc') } });

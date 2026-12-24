@@ -140,7 +140,9 @@ suite('Messages of a client that uses an 8.3 path (#1026)', () => {
         assert.strictEqual(change.params.contentChanges, changes);
     });
 
-    test('after the close the names are forgotten, unless the file was opened again before it was handled', () => {
+    test('some time after the close the names are forgotten, unless the file was opened again', async () => {
+        wire = new ShortPathTranslator(20);
+        const later = () => new Promise(r => setTimeout(r, 80));
         const client = vs(shortRoot, 'a.clw');
         const server = wire.incoming(didOpen(client)).params.textDocument.uri;
         const close = { method: 'textDocument/didClose', params: { textDocument: { uri: client } } };
@@ -148,10 +150,25 @@ suite('Messages of a client that uses an 8.3 path (#1026)', () => {
         assert.strictEqual(result(server), client, 'the close is not handled yet');
         wire.incoming(didOpen(client));
         wire.closed(server);
+        await later();
         assert.strictEqual(result(server), client, 'open again');
         wire.closed(server);
+        assert.strictEqual(result(server), client, 'a pass that ends late still names the file as the client does');
+        wire.incoming(didOpen(client));
+        await later();
+        assert.strictEqual(result(server), client, 'open again while the names lingered');
+        wire.closed(server);
+        await later();
         const answer = { result: sealed() };
         assert.strictEqual(wire.outgoing(answer), answer);
+    });
+
+    test('closed under one name and opened under the other, the file is one document', () => {
+        const client = vs(shortRoot, 'a.clw');
+        wire.closed(wire.incoming(didOpen(client)).params.textDocument.uri);
+        const open = didOpen(vs(root, 'a.clw'));
+        assert.strictEqual(wire.incoming(open), open);
+        assert.strictEqual(result(plain(root, 'a.clw')), plain(root, 'a.clw'));
     });
 
     test('a file open under both names is two documents, each with its own', () => {
@@ -189,6 +206,38 @@ suite('Messages of a client that uses an 8.3 path (#1026)', () => {
         const load = wire.incoming({ method: 'clarion/updatePaths', params: { solutionFilePath: path.join(root, 'App.sln'), projectPaths: [root], redirectionPaths: [shortRoot] } });
         assert.deepStrictEqual(load.params.redirectionPaths, [root]);
         assert.strictEqual(result(root), root);
+    });
+
+    test('a folder that is no part of the solution is long in the answers', () => {
+        const sln = 'C:\\Work\\App';
+        const load = wire.incoming({ method: 'clarion/updatePaths', params: { solutionFilePath: sln + '\\App.sln', projectPaths: [sln],
+            redirectionPaths: [shortRoot], libsrcPaths: [shortRoot + '\\libsrc'], macros: { root: shortRoot } } });
+        assert.deepStrictEqual([load.params.redirectionPaths, load.params.libsrcPaths, load.params.macros], [[root], [root + '\\libsrc'], { root }]);
+        const answer = { result: sealed() };
+        assert.strictEqual(wire.outgoing(answer), answer, 'passed as it is');
+        assert.strictEqual(param(shortRoot), root);
+    });
+
+    test('a folder given short above a solution given long stays long in the answers', () => {
+        const load = wire.incoming({ method: 'clarion/updatePaths', params: { solutionFilePath: path.join(root, 'App', 'App.sln'),
+            projectPaths: [path.join(root, 'App'), shortRoot] } });
+        assert.deepStrictEqual(load.params.projectPaths, [path.join(root, 'App'), root]);
+        assert.strictEqual(result(load.params.solutionFilePath), path.join(root, 'App', 'App.sln'));
+    });
+
+    test('a message that cannot be translated passes as it is, and that is said once', () => {
+        wire.incoming(didOpen(vs(shortRoot, 'a.clw')));
+        const said: string[] = [];
+        const write = process.stderr.write, log = console.error;
+        process.stderr.write = ((s: string) => { said.push(String(s)); return true; }) as typeof process.stderr.write;
+        console.error = () => { throw new Error('over stdio the console writes to the connection'); };
+        try {
+            for (const message of [{ id: 1, result: sealed() }, { id: 2, result: sealed() }]) assert.strictEqual(wire.outgoing(message), message);
+            const request = { id: 3, method: 'x', params: sealed() };
+            assert.strictEqual(wire.incoming(request), request);
+        } finally { process.stderr.write = write; console.error = log; }
+        assert.strictEqual(said.length, 1, said.join(''));
+        assert.ok(said[0].includes('#1026'), said[0]);
     });
 
     test('a short name below a link is expanded and the link kept', () => {

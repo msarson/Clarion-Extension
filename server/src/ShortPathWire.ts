@@ -12,8 +12,8 @@ import * as path from 'path';
 import { IPCMessageReader, IPCMessageWriter, StreamMessageReader, StreamMessageWriter } from 'vscode-languageserver/node';
 
 /** An open document: what the client and what the server call it, and how often it was opened and not yet closed. */
-interface OpenDocument { client: string; server: string; count: number }
-/** A folder announced under a short path; `back` unless the client also uses its long name. */
+interface OpenDocument { client: string; server: string; count: number; forget?: ReturnType<typeof setTimeout> }
+/** A folder announced under a short path; with `back` it is given back to the client under that path. */
 interface Folder { client: string; long: string; back: boolean }
 interface WireMessage { method?: string; params?: any }
 
@@ -69,15 +69,36 @@ export class ShortPathTranslator {
     private renamed = 0;
     private folders: Folder[] = [];
     private outPattern: RegExp | undefined;
+    private failed = false;
 
-    private get idle(): boolean { return this.renamed === 0 && this.folders.length === 0; }
+    /** `lingerMs`: how long a closed document keeps its names (closed). */
+    constructor(private readonly lingerMs = 60_000) { }
+
+    private get idleOut(): boolean { return this.renamed === 0 && !this.folders.some(f => f.back); }
+    private get idleIn(): boolean { return this.renamed === 0 && this.folders.length === 0; }
+
+    /** What `translate` makes of `message`, or the message as it is when that fails: a request must still be answered. */
+    private guarded<T>(message: T, translate: () => T): T {
+        try {
+            return translate();
+        } catch (error) {
+            // Straight to stderr: over stdio the console, and so the logger, writes to the connection.
+            if (!this.failed) process.stderr.write(`#1026: a message passed with its paths untranslated: ${error instanceof Error ? error.stack : String(error)}\n`);
+            this.failed = true;
+            return message;
+        }
+    }
 
     /** A message from the client, as the server is to read it. */
     public incoming<T>(message: T): T {
+        return this.guarded(message, () => this.translateIn(message));
+    }
+
+    private translateIn<T>(message: T): T {
         const { method, params } = message as WireMessage;
         if (method === 'textDocument/didOpen' && typeof params?.textDocument?.uri === 'string') this.opened(params.textDocument.uri);
         else if (method === 'clarion/updatePaths') this.announced(params ?? {});
-        if (this.idle) return message;
+        if (this.idleIn) return message;
         const toServer = (s: string) => this.toServer(s);
         if (!method || !TEXT_SYNC.test(method)) return this.walk(message, toServer) as T;
         const uri = params?.textDocument?.uri;
@@ -87,25 +108,41 @@ export class ShortPathTranslator {
 
     /** A message to the client, with every open document and announced folder under the client's name. */
     public outgoing<T>(message: T): T {
-        return this.idle ? message : this.walk(message, s => this.toClient(s)) as T;
+        return this.guarded(message, () => this.idleOut ? message : this.walk(message, s => this.toClient(s)) as T);
     }
 
-    /** The server has handled the close of the document it calls `server`. */
+    /**
+     * The server has handled the close of the document it calls `server`. A pass the close cut
+     * short reports it a little later (clarion/diagnosticsStatus `superseded`), and the client
+     * must know the file by that name: the names are kept for lingerMs.
+     */
     public closed(server: string): void {
         const doc = this.open.get(keyOf(server));
         // Opened again before this close was handled: the name is still in use.
         if (!doc || --doc.count > 0) return;
-        this.open.delete(keyOf(server));
+        if (this.idleIn) return this.forget(doc);
+        doc.forget = setTimeout(() => this.forget(doc), this.lingerMs);
+        doc.forget.unref();
+    }
+
+    private forget(doc: OpenDocument): void {
+        clearTimeout(doc.forget);
+        this.open.delete(keyOf(doc.server));
         this.serverNames.delete(doc.client);
         if (doc.server !== doc.client) this.renamed--;
         this.outPattern = undefined;
     }
 
     private opened(client: string): void {
+        // A closed document's names give way: the file may be opened under the other one now.
+        for (const doc of [...this.open.values()]) {
+            if (doc.count === 0 && (doc.client === client || keyOf(doc.server) === keyOf(client))) this.forget(doc);
+        }
         const known = this.serverNames.get(client);
         if (known !== undefined) { this.open.get(keyOf(known))!.count++; return; }
         let server = SHORT_NAME.test(client) ? longUri(client) : client;
-        const other = this.open.get(keyOf(server));
+        let other = this.open.get(keyOf(server));
+        if (other?.count === 0) { this.forget(other); other = undefined; }
         if (other) {
             // The file is open under its other name too: two documents for the client, and as
             // before two for the server. The one opened first has the long name there; this one
@@ -120,7 +157,12 @@ export class ShortPathTranslator {
         this.outPattern = undefined;
     }
 
-    /** The folders of a solution load (paths of its settings) that are given under a short path. */
+    /**
+     * The folders of a solution load that are given under a short path. The solution's own and its
+     * projects' are given back so; a library, redirection or macro folder is not, for the client
+     * may use no short path itself, only the Clarion settings do. Nor is one the client also
+     * names by its long path, or names a folder below by it.
+     */
     private announced(params: Record<string, unknown>): void {
         const paths = Object.entries(params)
             .flatMap(([name, v]) => Array.isArray(v) ? v
@@ -128,12 +170,14 @@ export class ShortPathTranslator {
                 : name === 'macros' && v ? Object.values(v) : [])
             .filter((v): v is string => typeof v === 'string' && DRIVE_PATH.test(v))
             .map(v => v.replace(/[\\/]+$/, ''));
+        const own = [path.win32.dirname(String(params.solutionFilePath ?? '')), ...(params.projectPaths as string[] ?? [])]
+            .map(v => String(v).replace(/[\\/]+$/, ''));
         const same = (p: string) => p.replace(/\\/g, '/').toLowerCase();
         const byName = new Map<string, Folder>();
         for (const client of paths) {
             const long = client.includes('~') ? longPath(client) : client;
             if (long !== client && !byName.has(same(client))) {
-                byName.set(same(client), { client, long, back: !paths.some(p => same(p) === same(long)) });
+                byName.set(same(client), { client, long, back: own.includes(client) && !paths.some(p => (same(p) + '/').startsWith(same(long) + '/')) });
             }
         }
         // The innermost folder first: it is the one a file is named by.
@@ -218,6 +262,8 @@ export class ShortPathTranslator {
 /**
  * Puts `translator` between the transport and the connection. Call before createConnection: it
  * makes the reader and writer itself, from the command line, and has no other place to step in.
+ * Covers --node-ipc and --stdio; --socket and --pipe use reader and writer classes the library does
+ * not share with these, and pass untranslated.
  */
 export function translateShortPaths(translator: ShortPathTranslator): void {
     for (const Reader of [IPCMessageReader, StreamMessageReader]) {
