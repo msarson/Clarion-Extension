@@ -130,6 +130,10 @@ All notable changes to the Clarion Extension are documented here.
 - **Memory no longer grows with each hover or Go to Definition into a file that is not open.** Those files were kept as if they were open in the editor, for as long as the session ran. They are now read through the bounded, date-checked cache, so a change to one on disk is also seen. [#937](https://github.com/msarson/Clarion-Extension/issues/937)
 - **Completion, quick fixes, call hierarchy, the MAP declaration check, the solution tree and Go to Symbol in Workspace no longer keep the files they read as if they were open in the editor.** A file that is not open is read through the bounded, date-checked cache, or for Go to Symbol in Workspace kept only as its list of symbols, so memory no longer grows with each of them and a change to the file on disk is seen. [#941](https://github.com/msarson/Clarion-Extension/issues/941)
 
+#### Maintenance
+
+- **glob, minimatch and semver are on versions with their published security fixes.** The language client keeps its own copy of minimatch 10, because its current version does not work with minimatch 11; it uses that copy only to match the file patterns the extension registers. [#1028](https://github.com/msarson/Clarion-Extension/issues/1028)
+
 ---
 
 ### [1.0.11] - 2026-11-26
