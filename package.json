@@ -2063,7 +2063,7 @@
     "typescript": "~6.0.3"
   },
   "dependencies": {
-    "glob": "^14.0.6",
+    "glob": "^14.0.8",
     "iconv-lite": "^0.7.3",
     "minimatch": "^11.0.10",
     "minimist": "^1.2.6",
@@ -2077,7 +2077,7 @@
   "overrides": {
     "serialize-javascript": "^7.1.4",
     "diff": "^8.0.0",
-    "glob": "^14.0.6",
+    "glob": "^14.0.8",
     "vscode-languageclient": {
       "minimatch": "^10.2.6"
     },
