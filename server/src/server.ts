@@ -80,7 +80,7 @@ import { UnicodeCodeActionProvider } from './providers/UnicodeCodeActionProvider
 import { GenerateRoutineCodeActionProvider } from './providers/GenerateRoutineCodeActionProvider';
 import { IntroduceEquateCodeActionProvider } from './providers/IntroduceEquateCodeActionProvider';
 import { SelectionRangeProvider } from './providers/SelectionRangeProvider';
-import { ClarionCodeLensProvider, formatReferenceCount, formatApproximateReferenceCount } from './providers/ClarionCodeLensProvider';
+import { ClarionCodeLensProvider, CodeLensData, findLensDataAt, formatReferenceCount, formatApproximateReferenceCount } from './providers/ClarionCodeLensProvider';
 import { DiagnosticProvider } from './providers/DiagnosticProvider';
 import { initializingHoverFallback, buildIndexingHover } from './utils/InitializingHover';
 import { SignatureHelpProvider } from './providers/SignatureHelpProvider';
@@ -221,31 +221,16 @@ let codeLensPrecomputeGeneration = 0;
 /**
  * #189 Phase 4 (initial) — declaration-position probe for FAR fast-path.
  *
- * If the cursor is on a line that has a CodeLens declaration symbol, return its
- * lens data so `onReferences` can hit the precomputed reference cache in O(1)
+ * If the cursor is on the declared name of a CodeLens declaration symbol, return
+ * its lens data so `onReferences` can hit the precomputed reference cache in O(1)
  * (same cache used by CodeLens resolve) before falling back to live FAR scans.
+ * Any other word on that line (a parameter, say) is not the declaration: null.
  */
 function findCodeLensDataAtPosition(
     document: TextDocument,
     position: { line: number; character: number }
-): { uri: string; line: number; character: number; symbolName: string } | null {
-    const lenses = codeLensProvider.provideCodeLenses(document);
-    const sameLine = lenses
-        .map(l => l.data as { uri: string; line: number; character: number; symbolName: string } | undefined)
-        .filter((d): d is { uri: string; line: number; character: number; symbolName: string } => !!d && d.line === position.line);
-    if (sameLine.length === 0) return null;
-
-    // Prefer a candidate whose method/proc segment range covers the cursor.
-    for (const data of sameLine) {
-        const shortName = (data.symbolName ?? '').split('.').pop() ?? '';
-        const start = data.character;
-        const end = start + shortName.length;
-        if (position.character >= start && position.character <= end) return data;
-    }
-
-    // Fallback: nearest declaration anchor on this line.
-    sameLine.sort((a, b) => Math.abs(position.character - a.character) - Math.abs(position.character - b.character));
-    return sameLine[0] ?? null;
+): CodeLensData | null {
+    return findLensDataAt(codeLensProvider.provideCodeLenses(document), position);
 }
 
 /**

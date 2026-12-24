@@ -119,6 +119,27 @@ export function buildCodeLenses(uri: string, tokens: Token[]): CodeLens[] {
 }
 
 /**
+ * The lens whose declared name is under the cursor, or null. Find All References keys its
+ * fast path (the lens reference cache) on this, and stores what it finds under the same key.
+ *
+ * Only the name itself counts: the label for a procedure, class or routine, the part after the
+ * last dot for a method implementation (where the lens anchors). Any other word on the line (a
+ * parameter, the class part of `Class.Method`, the PROCEDURE keyword) is a different symbol;
+ * answering with the declaration's lens returned the declaration's cached references for it,
+ * or, on a cache miss, stored that word's references as the declaration's.
+ * Exported for unit testing.
+ */
+export function findLensDataAt(lenses: CodeLens[], position: { line: number; character: number }): CodeLensData | null {
+    for (const lens of lenses) {
+        const data = lens.data as CodeLensData | undefined;
+        if (!data || data.line !== position.line) continue;
+        const shortName = (data.symbolName ?? '').split('.').pop() ?? '';
+        if (position.character >= data.character && position.character <= data.character + shortName.length) return data;
+    }
+    return null;
+}
+
+/**
  * LSP CodeLensProvider.
  *
  * - `provideCodeLenses` returns unresolved lenses (fast: token scan only).
