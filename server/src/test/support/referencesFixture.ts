@@ -34,7 +34,10 @@ export interface ReferencesFixture {
  * exactly the files listed for them, and a built file graph; without, no solution.
  */
 export async function createReferencesFixture(sources: Sources, projects?: Record<string, string[]>): Promise<ReferencesFixture> {
-    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'refs-fixture-'));
+    // The long spelling of the folder: os.tmpdir() can be an 8.3 path (C:\Users\RUNNER~1\... on a
+    // Windows CI runner), and the server names files by their on-disk spelling (#655), so the open
+    // documents and the server's locations would name the same file two ways.
+    const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'refs-fixture-')));
     for (const [rel, lines] of Object.entries(sources)) fs.writeFileSync(path.join(root, rel), lines.join('\r\n'));
     const savedSm = holder.instance;
     const savedLibsrc = serverSettings.libsrcPaths;
