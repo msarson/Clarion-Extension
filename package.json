@@ -2078,14 +2078,13 @@
     "serialize-javascript": "^7.1.4",
     "diff": "^8.0.0",
     "glob": "^14.0.6",
-    "minimatch": "^11.0.10",
     "vscode-languageclient": {
       "minimatch": "^10.2.6"
     },
     "eslint": {
       "minimatch": "^3.1.5"
     },
-    "@typescript-eslint/parser": {
+    "mocha": {
       "minimatch": "^11.0.10"
     }
   }
