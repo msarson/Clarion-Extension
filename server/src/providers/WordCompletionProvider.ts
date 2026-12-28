@@ -6,7 +6,7 @@ import { TokenCache } from '../TokenCache';
 import { FileRelationshipGraph } from '../FileRelationshipGraph';
 import { ScopeAnalyzer } from '../utils/ScopeAnalyzer';
 import { SolutionManager } from '../solution/solutionManager';
-import { StructureDeclarationIndexer } from '../utils/StructureDeclarationIndexer';
+import { StructureDeclarationIndexer, StructureDeclarationInfo } from '../utils/StructureDeclarationIndexer';
 import { Token, TokenType } from '../tokenizer/TokenTypes';
 import { TokenHelper } from '../utils/TokenHelper';
 import { ScopeResolver } from '../scope/ScopeResolver';
@@ -48,13 +48,16 @@ interface ProgramGlobals {
 logger.setLevel("error");
 
 /**
- * Minimum typed characters before project-wide EQUATEs join the candidate list.
- * The document's own EQUATEs are never gated this way.
+ * Minimum typed characters before project-wide EQUATEs and types join the candidate list.
+ * The document's own declarations are never gated this way.
  */
-const PROJECT_EQUATE_MIN_PREFIX = 2;
+const PROJECT_INDEX_MIN_PREFIX = 2;
 
 /** Upper bound on project-wide EQUATEs added to a single completion response. */
 const PROJECT_EQUATE_LIMIT = 300;
+
+/** Upper bound on project-wide types; separate, so a run of EQUATEs cannot crowd them out. */
+const PROJECT_TYPE_LIMIT = 300;
 
 /**
  * Completion ordering tiers (#555). Lower sorts first.
@@ -76,7 +79,7 @@ const SORT_TIER = {
     PROGRAM_DATA: 20,
     /** MAP procedures and file-level GlobalProcedures. */
     PROCEDURE: 30,
-    /** Project-wide declaration index entries — see collectProjectEquates. */
+    /** Project-wide declaration index entries — see collectProjectEquates and collectProjectTypes. */
     PROJECT_INDEX: 40,
     /** Keywords, built-ins, data types, controls, attributes, directives. */
     CATALOG: 50,
@@ -246,6 +249,13 @@ export class WordCompletionProvider {
             }
 
             // ----------------------------------------------------------------
+            // D2. Types declared elsewhere in the project. After every nearer collector:
+            // the first to claim a label fixes its kind and rank.
+            // ----------------------------------------------------------------
+            await this.collectProjectTypes(document, partial, seen, addIn(SORT_TIER.PROJECT_INDEX));
+            lap('project_types_ms');
+
+            // ----------------------------------------------------------------
             // E. Container structures (WINDOW, APPLICATION, REPORT) + controls
             // — collected before keywords so richer JSON entries take priority
             // ----------------------------------------------------------------
@@ -321,6 +331,9 @@ export class WordCompletionProvider {
                     .filter(item =>
                         (item.kind === CompletionItemKind.Variable ||
                          item.kind === CompletionItemKind.Constant ||
+                         item.kind === CompletionItemKind.Struct ||
+                         item.kind === CompletionItemKind.Class ||
+                         item.kind === CompletionItemKind.Interface ||
                          item.kind === CompletionItemKind.Method)
                     )
                     .filter(item => {
@@ -1239,27 +1252,8 @@ export class WordCompletionProvider {
         partial: string,
         add: (label: string, kind: CompletionItemKind, detail?: string, documentation?: string) => void
     ): Promise<void> {
-        if (partial.length < PROJECT_EQUATE_MIN_PREFIX) return;
-
-        const docPath = decodeURIComponent(document.uri.replace(/^file:\/\/\//i, '')).replace(/\//g, '\\');
-        const project = SolutionManager.getInstance()?.findProjectForFile(docPath);
-        if (!project?.path) return;
-
-        const sdi = StructureDeclarationIndexer.getInstance();
-        // Never make a keystroke wait on a cold scan. Consult the index only once
-        // it is already built — the diagnostics pass builds it shortly after the
-        // solution loads, and it is disk-cached across sessions, so in practice
-        // this is a Map read rather than a scan.
-        if (!sdi.isIndexed(project.path)) return;
-        const index = await sdi.getOrBuildIndex(project.path);
-
-        // byName keys are lowercased names; ITEMIZE_EQUATE entries are already
-        // PRE-expanded (`clr:red`), which is the form the caller types and the
-        // form the qualifier branch of the prefix filter expects.
-        const needle = partial.toLowerCase();
         let emitted = 0;
-        for (const [key, decls] of index.byName) {
-            if (!key.startsWith(needle)) continue;
+        for (const decls of await this.projectDeclarationsMatching(document, partial)) {
             const equate = decls.find(d =>
                 d.structureType === 'EQUATE' || d.structureType === 'ITEMIZE_EQUATE'
             );
@@ -1272,6 +1266,74 @@ export class WordCompletionProvider {
             );
             if (++emitted >= PROJECT_EQUATE_LIMIT) break;
         }
+    }
+
+    /**
+     * Types declared elsewhere in the project, from the same index and behind the same gate.
+     *
+     * The module's and the PROGRAM's INCLUDEs are read one level deep, so a `GROUP,TYPE` in a
+     * header that an included header INCLUDEs could be hovered and compiled, and was never
+     * offered. Only what can be named as a type is taken: a `,TYPE` structure or an INTERFACE,
+     * not a plain GROUP or QUEUE. A label already in `seen` is a nearer declaration and is left
+     * alone; `add` would still give it this type's detail and file.
+     */
+    private async collectProjectTypes(
+        document: TextDocument,
+        partial: string,
+        seen: ReadonlyMap<string, CompletionItem>,
+        add: (label: string, kind: CompletionItemKind, detail?: string, documentation?: string) => void
+    ): Promise<void> {
+        let emitted = 0;
+        for (const decls of await this.projectDeclarationsMatching(document, partial)) {
+            const types = decls.filter(d => d.isType || d.structureType === 'INTERFACE');
+            if (types.length === 0 || seen.has(types[0].name.toUpperCase())) continue;
+            // Versioned headers (`lib1.inc`, `lib2.inc`) can declare the same type, and which one
+            // compiles depends on the project's defines: name them all rather than guess.
+            const files = new Map(types.map(d => {
+                const file = path.basename(d.filePath);
+                return [file.toLowerCase(), file] as const;
+            }));
+            const { name, structureType, isType } = types[0];
+            add(
+                name,
+                structureType === 'CLASS' ? CompletionItemKind.Class
+                    : structureType === 'INTERFACE' ? CompletionItemKind.Interface
+                    : CompletionItemKind.Struct,
+                isType ? `${structureType},TYPE` : structureType,
+                `Declared in ${Array.from(files.values()).join(', ')}`
+            );
+            if (++emitted >= PROJECT_TYPE_LIMIT) break;
+        }
+    }
+
+    /** The project index's declarations whose name starts with `partial`, grouped by name. */
+    private async projectDeclarationsMatching(
+        document: TextDocument,
+        partial: string
+    ): Promise<StructureDeclarationInfo[][]> {
+        if (partial.length < PROJECT_INDEX_MIN_PREFIX) return [];
+
+        const docPath = decodeURIComponent(document.uri.replace(/^file:\/\/\//i, '')).replace(/\//g, '\\');
+        const project = SolutionManager.getInstance()?.findProjectForFile(docPath);
+        if (!project?.path) return [];
+
+        const sdi = StructureDeclarationIndexer.getInstance();
+        // Never make a keystroke wait on a cold scan. Consult the index only once
+        // it is already built — the diagnostics pass builds it shortly after the
+        // solution loads, and it is disk-cached across sessions, so in practice
+        // this is a Map read rather than a scan.
+        if (!sdi.isIndexed(project.path)) return [];
+        const index = await sdi.getOrBuildIndex(project.path);
+
+        // byName keys are lowercased names; ITEMIZE_EQUATE entries are already
+        // PRE-expanded (`clr:red`), which is the form the caller types and the
+        // form the qualifier branch of the prefix filter expects.
+        const needle = partial.toLowerCase();
+        const matching: StructureDeclarationInfo[][] = [];
+        for (const [key, decls] of index.byName) {
+            if (key.startsWith(needle)) matching.push(decls);
+        }
+        return matching;
     }
 
     /** `MAX_ROWS EQUATE(100)` -> `EQUATE(100)`; a valueless EQUATE -> `EQUATE`. */

@@ -49,14 +49,15 @@ function decl(
     name: string,
     structureType: StructureDeclarationInfo['structureType'],
     lineContent: string,
-    fileName = 'Constants.inc'
+    fileName = 'Constants.inc',
+    isType = false
 ): StructureDeclarationInfo {
     return {
         name,
         filePath: `${PROJECT_PATH}\\${fileName}`,
         line: 0,
         structureType,
-        isType: false,
+        isType,
         lineContent,
     };
 }
@@ -92,7 +93,13 @@ suite('WordCompletionProvider — project-wide EQUATEs', () => {
             decl('UI_DETAIL', 'EQUATE', 'UI_DETAIL  EQUATE(8)'),
             decl('UI_NOVALUE', 'EQUATE', 'UI_NOVALUE  EQUATE'),
             decl('Clr:Red', 'ITEMIZE_EQUATE', 'Red  EQUATE'),
-            decl('UI_Settings', 'GROUP', 'UI_Settings  GROUP,TYPE', 'Types.inc'),
+            decl('UI_Settings', 'GROUP', 'UI_Settings  GROUP,TYPE', 'Types.inc', true),
+            decl('UI_Settings', 'GROUP', 'UI_Settings  GROUP,TYPE', 'Types2.inc', true),
+            decl('UI_RowQ', 'QUEUE', 'UI_RowQ  QUEUE,TYPE', 'Types.inc', true),
+            decl('UI_Panel', 'CLASS', "UI_Panel  CLASS,TYPE,MODULE('Panel.clw')", 'Panel.inc', true),
+            decl('UI_IPanel', 'INTERFACE', 'UI_IPanel  INTERFACE', 'Panel.inc'),
+            decl('UI_State', 'GROUP', 'UI_State  GROUP', 'Types.inc'),
+            decl('Glo:Address', 'GROUP', 'Glo:Address  GROUP,TYPE', 'Types.inc', true),
         ];
 
         origIsIndexed = StructureDeclarationIndexer.prototype.isIndexed;
@@ -164,6 +171,71 @@ suite('WordCompletionProvider — project-wide EQUATEs', () => {
         assert.strictEqual(item!.detail, 'Clr:Red', `Expected detail 'Clr:Red', got '${item!.detail}'`);
     });
 
+    // A type in a header that an included header INCLUDEs: LIKE(UI_ offered nothing.
+    test('types from the index are offered, each with its kind and declaration', async () => {
+        const doc = makeDoc([
+            "  MEMBER('MyProgram.clw')",
+            'MyProc PROCEDURE()',
+            'Panel    LIKE(UI_)',
+            '  CODE',
+        ].join('\n'));
+        const items = await makeProvider(doc).provide(doc, { line: 2, character: 17 }, 'UI_');
+        const shown = (label: string) => {
+            const item = items.find(i => String(i.label) === label);
+            return item && [item.kind, item.detail, item.documentation];
+        };
+        assert.deepStrictEqual(shown('UI_Settings'),
+            [CompletionItemKind.Struct, 'GROUP,TYPE', 'Declared in Types.inc, Types2.inc']);
+        assert.deepStrictEqual(shown('UI_RowQ'), [CompletionItemKind.Struct, 'QUEUE,TYPE', 'Declared in Types.inc']);
+        assert.deepStrictEqual(shown('UI_Panel'), [CompletionItemKind.Class, 'CLASS,TYPE', 'Declared in Panel.inc']);
+        assert.deepStrictEqual(shown('UI_IPanel'), [CompletionItemKind.Interface, 'INTERFACE', 'Declared in Panel.inc']);
+    });
+
+    test('a type whose name holds a colon resolves through the qualifier branch', async () => {
+        const doc = makeDoc(MEMBER_SOURCE);
+        const items = await makeProvider(doc).provide(doc, { line: 4, character: 8 }, 'Glo:A');
+        const item = items.find(i => String(i.label) === 'Address');
+        assert.ok(item, `Expected Glo:Address. Got: ${items.map(i => i.label).join(', ')}`);
+        assert.strictEqual(item!.detail, 'Glo:Address');
+    });
+
+    test('a long run of EQUATEs does not crowd out a type', async () => {
+        declarations = [
+            ...Array.from({ length: 400 }, (_, n) => decl(`UI_E${n}`, 'EQUATE', `UI_E${n}  EQUATE(${n})`)),
+            decl('UI_Settings', 'GROUP', 'UI_Settings  GROUP,TYPE', 'Types.inc', true),
+        ];
+        const doc = makeDoc(MEMBER_SOURCE);
+        const items = await makeProvider(doc).provide(doc, { line: 4, character: 8 }, 'UI_');
+        assert.ok(items.some(i => String(i.label) === 'UI_Settings'));
+        assert.strictEqual(items.filter(i => i.kind === CompletionItemKind.Constant).length, 300);
+    });
+
+    test('a plain GROUP in the index is not offered as a type', async () => {
+        const doc = makeDoc(MEMBER_SOURCE);
+        const items = await makeProvider(doc).provide(doc, { line: 4, character: 8 }, 'UI_S');
+        assert.deepStrictEqual(items.map(i => String(i.label)), ['UI_Settings']);
+    });
+
+    test('a type in the index leaves a nearer declaration of the same name as it was', async () => {
+        const doc = makeDoc([
+            "  MEMBER('MyProgram.clw')",
+            'UI_RowQ     QUEUE,TYPE',
+            'Id            LONG',
+            '            END',
+            'MyProc PROCEDURE(LONG UI_Panel)',
+            'UI_Settings LONG',
+            '  CODE',
+            '  x = 1',
+        ].join('\n'));
+        const nearer = async () => (await makeProvider(doc).provide(doc, { line: 7, character: 6 }, 'UI_'))
+            .filter(i => ['UI_RowQ', 'UI_Panel', 'UI_Settings'].includes(String(i.label)));
+        const withIndex = await nearer();
+        declarations = [];
+        const withoutIndex = await nearer();
+        assert.strictEqual(withoutIndex.length, 3);
+        assert.deepStrictEqual(withIndex, withoutIndex);
+    });
+
     // ---------------------------------------------------------------------
     // Guards — these hold with or without the fix
     // ---------------------------------------------------------------------
@@ -204,14 +276,6 @@ suite('WordCompletionProvider — project-wide EQUATEs', () => {
         const items = await p.provide(doc, { line: 4, character: 8 }, 'U');
         const labels = items.map(i => String(i.label));
         assert.ok(!labels.includes('UI_MAIN'), `Expected no project EQUATEs for a 1-char prefix. Got: ${labels.join(', ')}`);
-    });
-
-    test('guard: non-EQUATE index entries are not offered as constants', async () => {
-        const doc = makeDoc(MEMBER_SOURCE);
-        const p = makeProvider(doc);
-        const items = await p.provide(doc, { line: 4, character: 8 }, 'UI_S');
-        const item = items.find(i => String(i.label) === 'UI_Settings');
-        assert.strictEqual(item, undefined, 'A GROUP declaration must not surface as an EQUATE constant');
     });
 
     test('guard: an unbuilt index is skipped rather than awaited', async () => {
