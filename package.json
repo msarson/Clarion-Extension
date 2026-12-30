@@ -2065,7 +2065,7 @@
   "dependencies": {
     "glob": "^14.0.8",
     "iconv-lite": "^0.7.3",
-    "minimatch": "^11.0.10",
+    "minimatch": "^11.0.31",
     "minimist": "^1.2.6",
     "mkdirp": "^3.0.1",
     "vscode-languageclient": "^12.0.0",
