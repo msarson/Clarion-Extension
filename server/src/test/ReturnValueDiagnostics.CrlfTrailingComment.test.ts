@@ -24,7 +24,7 @@ import * as path from 'path';
 import { TextDocument } from 'vscode-languageserver-textdocument';
 import { TokenCache } from '../TokenCache';
 import { MemberLocatorService } from '../services/MemberLocatorService';
-import { validateDiscardedReturnValues } from '../providers/diagnostics/ReturnValueDiagnostics';
+import { validateDiscardedReturnValues, validateDiscardedReturnValuesForPlainCalls } from '../providers/diagnostics/ReturnValueDiagnostics';
 import { setServerInitialized } from '../serverState';
 
 let tmpDir: string;
@@ -50,6 +50,43 @@ suite('ReturnValueDiagnostics — CRLF line + trailing same-line comment', () =>
 
     const discarded = (diags: { message: unknown }[]) =>
         diags.filter(d => /is discarded/.test(String(d.message)));
+
+    test('a ! in a method argument is part of the call, even before a real comment (#1013)', async () => {
+        const doc = createCrlfDoc('method.clw', [
+            '  PROGRAM',
+            '  MAP',
+            '  END',
+            'MyClass  CLASS',
+            'Shut       PROCEDURE(STRING s),LONG',
+            '         END',
+            'result   LONG',
+            '  CODE',
+            "  MyClass.Shut('done')",
+            "  MyClass.Shut('done!')   ! trailing comment",
+            "  result = MyClass.Shut('done!')",
+        ]);
+        const tokens = TokenCache.getInstance().getTokens(doc);
+        const diags = await validateDiscardedReturnValues(tokens, doc, new MemberLocatorService());
+        const calls = diags.filter(d => /is discarded/.test(String(d.message))).map(d => doc.getText(d.range));
+        assert.deepStrictEqual(calls, ["MyClass.Shut('done')", "MyClass.Shut('done!')"]);
+    });
+
+    const prototype = ['  PROGRAM', '  MAP', 'Shut  PROCEDURE(STRING s),LONG', '  END', '  CODE'];
+    const call = "Shut('it''s done!')";
+
+    test('a ! after a doubled quote is literal in a plain call (#1013)', () => {
+        const doc = createCrlfDoc('plain.clw', [...prototype, `  ${call}  ! trailing comment`]);
+        const diags = validateDiscardedReturnValuesForPlainCalls(TokenCache.getInstance().getTokens(doc), doc);
+        assert.deepStrictEqual(diags.map(d => doc.getText(d.range)), [call]);
+    });
+
+    test('a ! in an argument is literal when the prototype is in another file (#1013)', async () => {
+        const cache = TokenCache.getInstance();
+        cache.getTokens(createCrlfDoc('prog.clw', prototype));
+        const doc = createCrlfDoc('member.clw', ["  MEMBER('prog.clw')", 'Caller PROCEDURE()', '  CODE', `  ${call}`]);
+        const diags = await validateDiscardedReturnValues(cache.getTokens(doc), doc, new MemberLocatorService());
+        assert.deepStrictEqual(diags.map(d => doc.getText(d.range)), [call]);
+    });
 
     test('CRLF file, discarded call WITH a trailing comment on the same line still warns', async () => {
         const lines = [

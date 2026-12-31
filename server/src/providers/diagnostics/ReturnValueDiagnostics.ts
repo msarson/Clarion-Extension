@@ -1,6 +1,7 @@
 import { TextDocument } from 'vscode-languageserver-textdocument';
 import { Diagnostic, DiagnosticSeverity } from 'vscode-languageserver/node';
 import { Token, TokenType } from '../../ClarionTokenizer';
+import { DeclaredValueParser } from '../../tokenizer/DeclaredValueParser';
 import { isDataType } from '../../utils/AttributeKeywords';
 import { ProcedureSignatureUtils } from '../../utils/ProcedureSignatureUtils';
 import { MemberLocatorService } from '../../services/MemberLocatorService';
@@ -718,13 +719,8 @@ async function validateCrossFilePlainCalls(
         if (!inCode[lineIdx]) continue;
 
         const rawLine = docLines[lineIdx];
-        // CRLF: `docLines` comes from a plain split('\n'), so a CRLF file leaves
-        // a trailing '\r' on every line. `.` never matches '\r' and `$` (no /m)
-        // demands the literal string end, so on a line ending in a trailing
-        // comment `!.*$` never matches at all — the comment silently survives
-        // into `stripped`. Dropping the `$` fixes it: `.` already stops at any
-        // line terminator, so `!.*` strips to end-of-line either way.
-        const stripped = rawLine.replace(/!.*/, '').trim();
+        // Keep a quoted ! in the argument list. trim() also removes the CR left by split('\n').
+        const stripped = DeclaredValueParser.stripTrailingComment(rawLine).trim();
         if (!stripped) continue;
 
         if (ASSIGN_RE.test(stripped)) continue;
@@ -1115,7 +1111,7 @@ export function validateDiscardedReturnValuesForPlainCalls(
         if (!inCode[lineIdx]) continue;
 
         const rawLine = docLines[lineIdx];
-        const stripped = rawLine.replace(/!.*/, '').trim(); // CRLF-safe — see comment above the first occurrence
+        const stripped = DeclaredValueParser.stripTrailingComment(rawLine).trim();
         if (!stripped) continue;
 
         if (ASSIGN_RE.test(stripped)) continue;
@@ -1378,7 +1374,7 @@ export async function validateDiscardedReturnValues(
         if (!range) continue;
 
         const rawLine = docLines[lineIdx];
-        const stripped = rawLine.replace(/!.*/, '').trim(); // CRLF-safe — see comment above the first occurrence
+        const stripped = DeclaredValueParser.stripTrailingComment(rawLine).trim();
         if (!stripped) continue;
 
         const prefixMatch = stripped.match(DOTCALL_PREFIX);
